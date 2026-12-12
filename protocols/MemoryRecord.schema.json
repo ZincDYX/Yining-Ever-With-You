@@ -1,0 +1,255 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:MemoryRecord",
+  "$defs": {
+    "ObservedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "action_id": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Action Id",
+          "type": "string"
+        },
+        "actor": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Actor",
+          "type": "string"
+        },
+        "target_id": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Target Id",
+          "type": "string"
+        },
+        "action": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Action",
+          "type": "string"
+        },
+        "participants": {
+          "items": {
+            "pattern": "^[\\w:.-]{1,128}$",
+            "type": "string"
+          },
+          "title": "Participants",
+          "type": "array"
+        },
+        "world_revision": {
+          "minimum": 0,
+          "title": "World Revision",
+          "type": "integer"
+        },
+        "timestamp": {
+          "format": "date-time",
+          "title": "Timestamp",
+          "type": "string"
+        },
+        "result": {
+          "const": "succeeded",
+          "default": "succeeded",
+          "title": "Result",
+          "type": "string"
+        },
+        "source_kind": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Source Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "action_id",
+        "actor",
+        "target_id",
+        "action",
+        "participants",
+        "world_revision",
+        "timestamp",
+        "source_kind"
+      ],
+      "title": "ObservedEvent",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "pattern": "^[\\w:.-]{1,128}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "profile_id": {
+      "pattern": "^[\\w:.-]{1,128}$",
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "preference",
+        "episode",
+        "relationship",
+        "hypothesis"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "key": {
+      "pattern": "^[\\w:.-]{1,128}$",
+      "title": "Key",
+      "type": "string"
+    },
+    "value": {
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Value",
+      "type": "string"
+    },
+    "content": {
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Content",
+      "type": "string"
+    },
+    "source_kind": {
+      "pattern": "^[\\w:.-]{1,128}$",
+      "title": "Source Kind",
+      "type": "string"
+    },
+    "source_ref": {
+      "pattern": "^[\\w:.-]{1,128}$",
+      "title": "Source Ref",
+      "type": "string"
+    },
+    "session_id": {
+      "pattern": "^[\\w:.-]{1,128}$",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "turn_id": {
+      "pattern": "^[\\w:.-]{1,128}$",
+      "title": "Turn Id",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "title": "Updated At",
+      "type": "string"
+    },
+    "valid_from": {
+      "format": "date-time",
+      "title": "Valid From",
+      "type": "string"
+    },
+    "expires_at": {
+      "anyOf": [
+        {
+          "format": "date-time",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expires At"
+    },
+    "status": {
+      "default": "active",
+      "enum": [
+        "active",
+        "expired",
+        "superseded",
+        "corrected",
+        "unconfirmed"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "supersedes_id": {
+      "anyOf": [
+        {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Supersedes Id"
+    },
+    "related_event_ids": {
+      "items": {
+        "pattern": "^[\\w:.-]{1,128}$",
+        "type": "string"
+      },
+      "title": "Related Event Ids",
+      "type": "array"
+    },
+    "object_ids": {
+      "items": {
+        "pattern": "^[\\w:.-]{1,128}$",
+        "type": "string"
+      },
+      "title": "Object Ids",
+      "type": "array"
+    },
+    "importance": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Importance",
+      "type": "number"
+    },
+    "schema_version": {
+      "const": 1,
+      "default": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "observation": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ObservedEvent"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "required": [
+    "id",
+    "profile_id",
+    "kind",
+    "key",
+    "value",
+    "content",
+    "source_kind",
+    "source_ref",
+    "session_id",
+    "turn_id",
+    "created_at",
+    "updated_at",
+    "valid_from",
+    "confidence",
+    "importance"
+  ],
+  "title": "MemoryRecord",
+  "type": "object"
+}

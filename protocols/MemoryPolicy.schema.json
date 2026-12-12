@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:MemoryPolicy",
+  "$defs": {
+    "Weights": {
+      "additionalProperties": false,
+      "properties": {
+        "relevance": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Relevance",
+          "type": "number"
+        },
+        "recency": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Recency",
+          "type": "number"
+        },
+        "importance": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Importance",
+          "type": "number"
+        }
+      },
+      "required": [
+        "relevance",
+        "recency",
+        "importance"
+      ],
+      "title": "Weights",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "top_k": {
+      "maximum": 32,
+      "minimum": 1,
+      "title": "Top K",
+      "type": "integer"
+    },
+    "max_context_bytes": {
+      "maximum": 65536,
+      "minimum": 256,
+      "title": "Max Context Bytes",
+      "type": "integer"
+    },
+    "temporary_seconds": {
+      "exclusiveMinimum": 0,
+      "maximum": 86400,
+      "title": "Temporary Seconds",
+      "type": "integer"
+    },
+    "recency_tau_seconds": {
+      "exclusiveMinimum": 0,
+      "title": "Recency Tau Seconds",
+      "type": "number"
+    },
+    "weights": {
+      "$ref": "#/$defs/Weights"
+    },
+    "values": {
+      "additionalProperties": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "title": "Values",
+      "type": "object"
+    },
+    "aliases": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "title": "Aliases",
+      "type": "object"
+    }
+  },
+  "required": [
+    "version",
+    "top_k",
+    "max_context_bytes",
+    "temporary_seconds",
+    "recency_tau_seconds",
+    "weights",
+    "values",
+    "aliases"
+  ],
+  "title": "MemoryPolicy",
+  "type": "object"
+}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "top_k": 6,
+  "max_context_bytes": 6000,
+  "temporary_seconds": 43200,
+  "recency_tau_seconds": 604800,
+  "weights": {"relevance": 0.65, "recency": 0.2, "importance": 0.15},
+  "values": {
+    "drink": ["烏龍茶", "紅茶", "水", "綠茶", "奶茶", "咖啡", "不喝茶"],
+    "music": ["爵士樂", "古典樂", "流行樂"],
+    "book": ["小說", "散文", "詩集", "漫畫"]
+  },
+  "aliases": {
+    "烏龍": "烏龍茶", "白開水": "水", "開水": "水", "礦泉水": "水",
+    "古典音樂": "古典樂", "爵士": "爵士樂", "流行音樂": "流行樂",
+    "oolong tea": "烏龍茶", "black tea": "紅茶", "water": "水"
+  }
+}

@@ -1,0 +1,227 @@
+"""A transaction-scoped repository of attributed evidence and verified observations."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta
+from pathlib import Path
+from sqlite3 import Connection
+from uuid import uuid4
+
+from .db import Database
+from .models import (
+    POLICY, Clock, EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode, ObservedEvent,
+)
+from .retrieval import Candidate, rank
+from .statements import canonical_value, parse_statement
+
+
+def _id() -> str:
+    return "mem_" + uuid4().hex
+
+
+def _scope(db: Connection, profile: str, session: str) -> None:
+    db.execute("INSERT OR IGNORE INTO mem_profiles VALUES (?)", (profile,))
+    db.execute("INSERT OR IGNORE INTO mem_sessions VALUES (?,?)", (profile, session))
+
+
+def _write(db: Connection, m: MemoryRecord, operation: str, session: str, turn: str) -> None:
+    _scope(db, m.profile_id, m.session_id)
+    db.execute(
+        """INSERT INTO mem_records(id,profile_id,session_id,payload) VALUES (?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET payload=excluded.payload
+           WHERE mem_records.profile_id=excluded.profile_id""",
+        (m.id, m.profile_id, m.session_id, m.model_dump_json()),
+    )
+    db.execute("INSERT INTO mem_revisions VALUES (?,?,?,?,?)",
+               (m.id, operation, m.updated_at.isoformat(), session, turn))
+
+
+def _receipt(db: Connection, profile: str, category: str, ref: str) -> str | None:
+    row = db.execute(
+        "SELECT outcome FROM mem_seen WHERE profile_id=? AND category=? AND ref=?",
+        (profile, category, ref),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _remember(db: Connection, profile: str, category: str, ref: str, outcome: str) -> None:
+    db.execute("INSERT INTO mem_seen VALUES (?,?,?,?)", (profile, category, ref, outcome))
+
+
+def _describe(key: str, value: str, temporary: bool) -> str:
+    noun = {"drink": "飲品", "music": "音樂", "book": "書籍"}[key]
+    when = "暫時選擇" if temporary else "偏好"
+    return f"玩家自述{noun}{when}「{value}」"
+
+
+class MemoryStore(Database):
+    """Use 'with store.transaction() as db' and pass db to each method in a turn."""
+
+    def __init__(self, path: str | Path, clock: Clock | None = None, *,
+                 policy: MemoryPolicy = POLICY, embedding: EmbeddingProvider | None = None):
+        self.policy = policy
+        self.embedding = embedding
+        super().__init__(path, clock)
+
+    @staticmethod
+    def _all(db: Connection, profile_id: str) -> list[MemoryRecord]:
+        rows = db.execute(
+            "SELECT payload FROM mem_records WHERE profile_id=? ORDER BY rowid DESC",
+            (profile_id,),
+        )
+        return [MemoryRecord.model_validate_json(row[0]) for row in rows]
+
+    def list(self, db: Connection, profile_id: str, history: bool = False) -> list[MemoryRecord]:
+        """List records newest first. History includes invalid items for the editor only."""
+        self.expire(db, profile_id)
+        return [m for m in self._all(db, profile_id)
+                if history or m.status in ("active", "unconfirmed")]
+
+    def expire(self, db: Connection, profile_id: str) -> int:
+        """Mark elapsed choices and hypotheses. No temporary value replaces a stable one."""
+        now = self.now()
+        count = 0
+        for m in self._all(db, profile_id):
+            if m.status in ("active", "unconfirmed") and m.expires_at and m.expires_at <= now:
+                self._retire(db, m, "expired", "expiry", "clock", now)
+                count += 1
+        return count
+
+    @staticmethod
+    def _retire(db: Connection, m: MemoryRecord, status: str, session: str, turn: str,
+                now: datetime) -> None:
+        operation = {"superseded": "UPDATE", "corrected": "CORRECT", "expired": "EXPIRE"}[status]
+        updated = m.model_copy(update={"updated_at": now, "status": status})
+        _write(db, updated, operation, session, turn)
+
+    def _preference(self, db: Connection, profile: str, session: str, turn: str,
+                    key: str, value: str, temporary: bool, operation: str,
+                    supersedes: str | None = None) -> MemoryRecord:
+        now = self.now()
+        expires = now + timedelta(seconds=self.policy.temporary_seconds) if temporary else None
+        m = MemoryRecord(
+            id=_id(), profile_id=profile, kind="preference", key=key, value=value,
+            content=_describe(key, value, temporary), source_kind="attributed_user_statement",
+            source_ref=turn, session_id=session, turn_id=turn, created_at=now, updated_at=now,
+            valid_from=now, expires_at=expires, confidence=1, importance=0.8,
+            supersedes_id=supersedes,
+        )
+        _write(db, m, operation, session, turn)
+        return m
+
+    def learn(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
+              text: str) -> str:
+        """Resolve a trusted grammar candidate once. Returns the effective operation."""
+        ref = json.dumps([session_id, turn_id])
+        seen = _receipt(db, profile_id, "learn", ref)
+        if seen:
+            return seen
+        s = parse_statement(text, self.policy)
+        op = s.operation
+        if op == "NO_OP":
+            return op
+        _scope(db, profile_id, session_id)
+        rows = [m for m in self.list(db, profile_id, history=True)
+                if m.kind == "preference" and m.key == s.key]
+        active = [m for m in rows if m.status == "active" and bool(m.expires_at) == s.temporary]
+        same = next((m for m in active if m.value == s.value), None)
+        replaces = []
+        if op == "DELETE":
+            for m in rows:
+                self.delete(db, profile_id, m.id)
+        elif op == "CORRECT":
+            replaces = [m for m in rows if m.status != "corrected"]
+        elif op == "CLARIFY":
+            pass
+        elif same and not s.temporary and (op != "UPDATE" or len(active) == 1):
+            op = "NO_OP"
+        elif op == "ADD" and active and not s.temporary:
+            op = "CLARIFY"
+        elif op == "MERGE" and any(m.value == "不喝茶" and "茶" in s.value for m in active):
+            op = "CLARIFY"
+        elif op == "UPDATE" or s.temporary:
+            replaces = active
+            op = "UPDATE" if active else "ADD"
+        elif not active:
+            op = "ADD"
+        if op in ("ADD", "MERGE", "UPDATE", "CORRECT"):
+            now = self.now()
+            for m in replaces:
+                status = "corrected" if op == "CORRECT" else "superseded"
+                self._retire(db, m, status, session_id, turn_id, now)
+            self._preference(db, profile_id, session_id, turn_id, s.key, s.value,
+                             s.temporary, op, replaces[0].id if replaces else None)
+        _remember(db, profile_id, "learn", ref, op)
+        return op
+
+    def correct(self, db: Connection, profile_id: str, memory_id: str, value: str,
+                session_id: str = "editor", turn_id: str | None = None) -> MemoryRecord:
+        """Replace an active preference with a validated value. Raise on stale/wrong IDs."""
+        turn_id = turn_id or uuid4().hex
+        key, canonical = canonical_value(value, self.policy)
+        rows = self.list(db, profile_id)
+        old = next((m for m in rows if m.id == memory_id and m.kind == "preference"), None)
+        if not old or old.key != key:
+            raise ValueError("invalid_memory_or_type")
+        self._retire(db, old, "corrected", session_id, turn_id, self.now())
+        for m in rows:
+            if m.id != old.id and m.key == key and m.value == canonical:
+                if bool(m.expires_at) == bool(old.expires_at):
+                    return m
+        return self._preference(db, profile_id, session_id, turn_id, key, canonical,
+                                bool(old.expires_at), "CORRECT", old.id)
+
+    def observe(self, db: Connection, profile_id: str, session_id: str, turn_id: str, *,
+                event_id: str, action_id: str, actor: str, target_id: str, action: str,
+                participants: list[str], world_revision: int, content: str,
+                source_kind: str = "unity") -> MemoryRecord | None:
+        """Called only by the success handler after validating receipt against the plan."""
+        if actor != "yining" or not {"yining", "player"} <= set(participants):
+            return None
+        if _receipt(db, profile_id, "event", event_id) or _receipt(db, profile_id, "action", action_id):
+            return None
+        now = self.now()
+        event = ObservedEvent(
+            event_id=event_id, action_id=action_id, actor=actor, action=action,
+            target_id=target_id, participants=participants, world_revision=world_revision,
+            timestamp=now, source_kind=source_kind,
+        )
+        m = MemoryRecord(
+            id=_id(), profile_id=profile_id, kind="episode", key=action, value=target_id,
+            content=content, source_kind=source_kind, source_ref=event_id,
+            session_id=session_id, turn_id=turn_id, created_at=now, updated_at=now,
+            valid_from=now, confidence=1, importance=0.9, related_event_ids=[event_id],
+            object_ids=[target_id], observation=event,
+        )
+        _write(db, m, "ADD", session_id, turn_id)
+        _remember(db, profile_id, "event", event_id, m.id)
+        _remember(db, profile_id, "action", action_id, m.id)
+        return m
+
+    def explain(self, db: Connection, profile_id: str, text: str,
+                mode: Mode = "FullSystem") -> list[Candidate]:
+        """In-memory diagnostics for development. Never persist or expose rejected text."""
+        if mode == "NoMemory":
+            return []
+        return rank(self.list(db, profile_id, history=True), text, self.now(), mode,
+                    self.policy, self.embedding)
+
+    def retrieve(self, db: Connection, profile_id: str, text: str,
+                 mode: Mode = "FullSystem") -> list[MemoryRecord]:
+        """Return ranked, in-budget evidence for one profile without writing a cache."""
+        return [c.memory for c in self.explain(db, profile_id, text, mode) if c.selected]
+
+    def delete(self, db: Connection, profile_id: str, memory_id: str) -> bool:
+        """Purge record and revisions. Receipts contain only opaque IDs and operations."""
+        cur = db.execute("DELETE FROM mem_records WHERE profile_id=? AND id=?",
+                         (profile_id, memory_id))
+        return cur.rowcount > 0
+
+    def clear(self, db: Connection, profile_id: str) -> None:
+        """Forget records, retaining content-free replay guards for late requests."""
+        db.execute("DELETE FROM mem_records WHERE profile_id=?", (profile_id,))
+
+    def reset(self, db: Connection, profile_id: str) -> None:
+        """Remove the entire memory namespace of this save, including replay guards."""
+        db.execute("DELETE FROM mem_profiles WHERE profile_id=?", (profile_id,))
