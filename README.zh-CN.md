@@ -13,7 +13,7 @@
 准备 Git、PowerShell 5.1 或 7、Python 3.10（实测 3.10.11）、已激活的 Unity **6000.7.0f1** 和 Windows Standalone 模块。首次还原包需要网络。使用前阅读[模型授权范围](MODEL_LICENSE.md)。
 
 ```powershell
-git clone -b feat/character-agent https://github.com/ZincDYX/Yining-Ever-With-You.git
+git clone https://github.com/ZincDYX/Yining-Ever-With-You.git
 Set-Location Yining-Ever-With-You
 .\scripts\setup.ps1
 .\scripts\unity.ps1 build
@@ -57,6 +57,14 @@ $env:YINING_MODEL = Read-Host 'Installed model ID'
 
 ## 贡献和署名
 
-修改场景或语音组件前请阅读[接口与接入步骤](docs/TEAM_INTERFACES.md)。贡献请走独立分支，附复现实验和素材许可，不含个人数据。
+每位成员从最新的 `main` 为自己的任务创建独立功能分支。请将示例中的 `feat/voice-input` 换成实际分支名。
+
+```powershell
+git switch main
+git pull --ff-only
+git switch -c feat/voice-input
+```
+
+修改场景或语音组件前请阅读[接口与接入步骤](docs/TEAM_INTERFACES.md)。完成后向 `main` 提交 Pull Request，附测试复现步骤和素材许可，避免提交个人数据。
 
 角色原案 © 2026 锌镉。双丸子头蝴蝶结改自 [mioha3](https://mioha3.booth.pm/) 的 [Winter Accessory Set](https://booth.pm/zh-cn/items/7828035)。团队同意公开源代码，通用复用许可待定。完整模型按独立条款发布，扮演权限受限，头饰不得拆分再发行。[代码范围](LICENSE) · [模型条款](MODEL_LICENSE.md) · [第三方署名与授权](THIRD_PARTY_ASSETS.md)。

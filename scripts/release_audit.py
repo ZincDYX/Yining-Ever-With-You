@@ -68,8 +68,8 @@ def scan():
     check_public_tree(issues)
     if git("rev-parse", "--show-object-format").strip() != b"sha1":
         issues.append("unexpected object format")
-    if git("branch", "--show-current").strip() != b"feat/character-agent":
-        issues.append("unexpected branch")
+    if git("branch", "--show-current").strip() != b"main":
+        issues.append("run the release audit on main")
     if git("status", "--porcelain"):
         issues.append("working tree not clean")
     for address in git("log", "HEAD", "--format=%ae%n%ce").splitlines():

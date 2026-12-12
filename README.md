@@ -13,7 +13,7 @@ Shen Yining / 沈以寧 is a fictional adult character. It is your first visit t
 Use Windows PowerShell or PowerShell 7, Git, Python 3.10 (tested on 3.10.11) and a licensed Unity **6000.7.0f1** installation with Windows Standalone support. Allow network access for the first package restore. Review the [model terms](MODEL_LICENSE.md) before use.
 
 ```powershell
-git clone -b feat/character-agent https://github.com/ZincDYX/Yining-Ever-With-You.git
+git clone https://github.com/ZincDYX/Yining-Ever-With-You.git
 Set-Location Yining-Ever-With-You
 .\scripts\setup.ps1
 .\scripts\unity.ps1 build
@@ -57,6 +57,14 @@ In a second terminal run `.\scripts\play.ps1 -NoAgent` only after verifying the 
 
 ## Contributions and rights
 
-See the [integration guide](docs/TEAM_INTERFACES.md) for scene and speech provider interfaces. Propose changes on a branch with reproducible tests, attribution and no private data.
+Start each feature on your own branch from the latest `main`. Replace `feat/voice-input` with a name for your task.
+
+```powershell
+git switch main
+git pull --ff-only
+git switch -c feat/voice-input
+```
+
+See the [integration guide](docs/TEAM_INTERFACES.md) for scene and speech provider interfaces. Open a pull request into `main` with reproducible tests, attribution and no private data.
 
 Original character design © 2026 锌镉. The ribbons incorporate a modified [Winter Accessory Set](https://booth.pm/zh-cn/items/7828035) by [mioha3](https://mioha3.booth.pm/). The source is public for review. General code reuse licensing is undecided. The intact model has separate terms and restricted avatar permissions. Never redistribute the accessory separately. [Code scope](LICENSE) · [Model](MODEL_LICENSE.md) · [Third-party credits and permission](THIRD_PARTY_ASSETS.md).
