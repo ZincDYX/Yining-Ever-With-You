@@ -1,0 +1,303 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:PsychologyConfig",
+  "$defs": {
+    "Gains": {
+      "additionalProperties": false,
+      "properties": {
+        "trust": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Trust",
+          "type": "number"
+        },
+        "cognitive": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Cognitive",
+          "type": "number"
+        },
+        "clear": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Clear",
+          "type": "number"
+        },
+        "emotional": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Emotional",
+          "type": "number"
+        },
+        "relief": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Relief",
+          "type": "number"
+        },
+        "direct_threat": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Direct Threat",
+          "type": "number"
+        },
+        "positive": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Positive",
+          "type": "number"
+        },
+        "negative": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Negative",
+          "type": "number"
+        },
+        "anger": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Anger",
+          "type": "number"
+        },
+        "sadness": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Sadness",
+          "type": "number"
+        },
+        "anxiety": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Anxiety",
+          "type": "number"
+        },
+        "fear": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Fear",
+          "type": "number"
+        },
+        "frustration": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Frustration",
+          "type": "number"
+        },
+        "surprise": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Surprise",
+          "type": "number"
+        },
+        "calmness": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Calmness",
+          "type": "number"
+        },
+        "max_affect_delta": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Max Affect Delta",
+          "type": "number"
+        }
+      },
+      "required": [
+        "trust",
+        "cognitive",
+        "clear",
+        "emotional",
+        "relief",
+        "direct_threat",
+        "positive",
+        "negative",
+        "anger",
+        "sadness",
+        "anxiety",
+        "fear",
+        "frustration",
+        "surprise",
+        "calmness",
+        "max_affect_delta"
+      ],
+      "title": "Gains",
+      "type": "object"
+    },
+    "Thresholds": {
+      "additionalProperties": false,
+      "properties": {
+        "anger": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Anger",
+          "type": "number"
+        },
+        "sadness": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Sadness",
+          "type": "number"
+        },
+        "anxiety": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Anxiety",
+          "type": "number"
+        },
+        "joy": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Joy",
+          "type": "number"
+        },
+        "relief": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Relief",
+          "type": "number"
+        },
+        "surprise": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Surprise",
+          "type": "number"
+        },
+        "hysteresis": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Hysteresis",
+          "type": "number"
+        },
+        "direct_expression": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Direct Expression",
+          "type": "number"
+        }
+      },
+      "required": [
+        "anger",
+        "sadness",
+        "anxiety",
+        "joy",
+        "relief",
+        "surprise",
+        "hysteresis",
+        "direct_expression"
+      ],
+      "title": "Thresholds",
+      "type": "object"
+    },
+    "TimeConstants": {
+      "additionalProperties": false,
+      "properties": {
+        "affect": {
+          "exclusiveMinimum": 0,
+          "maximum": 31536000,
+          "title": "Affect",
+          "type": "number"
+        },
+        "cognitive_jealousy": {
+          "exclusiveMinimum": 0,
+          "maximum": 31536000,
+          "title": "Cognitive Jealousy",
+          "type": "number"
+        },
+        "emotional_jealousy": {
+          "exclusiveMinimum": 0,
+          "maximum": 31536000,
+          "title": "Emotional Jealousy",
+          "type": "number"
+        },
+        "max_gap": {
+          "exclusiveMinimum": 0,
+          "maximum": 31536000,
+          "title": "Max Gap",
+          "type": "number"
+        },
+        "hypothesis_lifetime": {
+          "exclusiveMinimum": 0,
+          "maximum": 31536000,
+          "title": "Hypothesis Lifetime",
+          "type": "number"
+        },
+        "transition": {
+          "exclusiveMinimum": 0,
+          "maximum": 4,
+          "title": "Transition",
+          "type": "number"
+        }
+      },
+      "required": [
+        "affect",
+        "cognitive_jealousy",
+        "emotional_jealousy",
+        "max_gap",
+        "hypothesis_lifetime",
+        "transition"
+      ],
+      "title": "TimeConstants",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "traits": {
+      "additionalProperties": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "title": "Traits",
+      "type": "object"
+    },
+    "relationship": {
+      "additionalProperties": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "title": "Relationship",
+      "type": "object"
+    },
+    "affect": {
+      "additionalProperties": {
+        "maximum": 1,
+        "minimum": 0,
+        "type": "number"
+      },
+      "title": "Affect",
+      "type": "object"
+    },
+    "version": {
+      "const": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "provisional": {
+      "title": "Provisional",
+      "type": "boolean"
+    },
+    "time_seconds": {
+      "$ref": "#/$defs/TimeConstants"
+    },
+    "gains": {
+      "$ref": "#/$defs/Gains"
+    },
+    "thresholds": {
+      "$ref": "#/$defs/Thresholds"
+    }
+  },
+  "required": [
+    "traits",
+    "relationship",
+    "affect",
+    "version",
+    "provisional",
+    "time_seconds",
+    "gains",
+    "thresholds"
+  ],
+  "title": "PsychologyConfig",
+  "type": "object"
+}

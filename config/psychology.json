@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "provisional": true,
+  "traits": {
+    "attachment_anxiety": 0.78,
+    "attachment_avoidance": 0.22
+  },
+  "relationship": {
+    "trust": 0.75,
+    "cognitive_jealousy": 0.05,
+    "emotional_jealousy": 0.05
+  },
+  "affect": {
+    "positive_affect": 0.65,
+    "negative_affect": 0.1,
+    "joy": 0.65,
+    "anger": 0.0,
+    "sadness": 0.0,
+    "anxiety": 0.1,
+    "fear": 0.0,
+    "frustration": 0.0,
+    "surprise": 0.1,
+    "relief": 0.0,
+    "calmness": 0.7
+  },
+  "time_seconds": {
+    "affect": 240,
+    "cognitive_jealousy": 3600,
+    "emotional_jealousy": 900,
+    "max_gap": 86400,
+    "hypothesis_lifetime": 7200,
+    "transition": 0.35
+  },
+  "gains": {
+    "trust": 0.075,
+    "cognitive": 0.27,
+    "clear": 0.23,
+    "emotional": 0.32,
+    "relief": 0.28,
+    "direct_threat": 0.65,
+    "positive": 0.35,
+    "negative": 0.54,
+    "anger": 0.86,
+    "sadness": 0.44,
+    "anxiety": 0.75,
+    "fear": 0.33,
+    "frustration": 0.48,
+    "surprise": 0.35,
+    "calmness": 0.4,
+    "max_affect_delta": 0.7
+  },
+  "thresholds": {
+    "anger": 0.38,
+    "sadness": 0.18,
+    "anxiety": 0.24,
+    "joy": 0.71,
+    "relief": 0.18,
+    "surprise": 0.36,
+    "hysteresis": 0.04,
+    "direct_expression": 0.55
+  }
+}
