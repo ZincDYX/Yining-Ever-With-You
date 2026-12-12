@@ -16,6 +16,40 @@ namespace Yining
         public const string ScenePath = "Assets/Scenes/CharacterTest.unity";
         const string ModelPath = "Assets/Models/Characters/ShenYining/ShenYining.vrm";
 
+        // A first UPM refresh can schedule the VRM before the final URP shader import.
+        // Retry only the missing importer output after the initial refresh has completed.
+        [InitializeOnLoadMethod]
+        static void CheckInteractiveImport()
+        {
+            if (!Application.isBatchMode && !AssetDatabase.IsAssetImportWorkerProcess())
+                EditorApplication.delayCall += EnsureImported;
+        }
+
+        [MenuItem("Tools/Yining/Check VRM Import")]
+        public static void EnsureImported()
+        {
+            if (!File.Exists(ModelPath)) throw new FileNotFoundException(ModelPath);
+            var model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelPath);
+            if (!model || !model.GetComponent<Vrm10Instance>())
+            {
+                Debug.Log("YINING_IMPORT retry VRM after shader registration");
+                AssetDatabase.ImportAsset(ModelPath, ImportAssetOptions.ForceUpdate |
+                    ImportAssetOptions.ForceSynchronousImport);
+                model = AssetDatabase.LoadAssetAtPath<GameObject>(ModelPath);
+                if (!model || !model.GetComponent<Vrm10Instance>())
+                    throw new InvalidOperationException("VRM import failed. Check UniVRM and MToon shaders.");
+                if (File.Exists(PrefabPath))
+                    AssetDatabase.ImportAsset(PrefabPath, ImportAssetOptions.ForceUpdate |
+                        ImportAssetOptions.ForceSynchronousImport);
+            }
+            var materials = model.GetComponentsInChildren<SkinnedMeshRenderer>(true)
+                .SelectMany(r => r.sharedMaterials).Distinct().ToArray();
+            if (materials.Length == 0 || materials.Any(m => !m || !m.shader ||
+                m.shader.name == "Hidden/InternalErrorShader"))
+                throw new InvalidOperationException("Missing VRM materials. Check MToon registration.");
+            Debug.Log($"YINING_IMPORT ready materials={materials.Length}");
+        }
+
         /// <summary>Keep the original scene objects. Create a reusable variant from the same imported VRM.</summary>
         [MenuItem("Tools/Yining/Setup Character Test")]
         public static void Setup()

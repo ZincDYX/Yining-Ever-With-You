@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("prepare","test","playtest","build","open","probe")] [string]$Task="prepare",
+    [ValidateSet("import","prepare","test","playtest","build","open","probe")] [string]$Task="prepare",
     [string]$Editor=$env:UNITY_EDITOR
 )
 $ErrorActionPreference="Stop"
@@ -25,6 +25,19 @@ if (Get-Process Unity -ErrorAction SilentlyContinue | Where-Object { $_.Path -li
     throw "Close the Unity Editor before running this command"
 }
 $argsList="-projectPath `"$project`" -force-d3d11 -job-worker-count 2"
+$stamp=Join-Path $project "Library/YiningVrmImport-v1"
+if ($Task -eq 'import' -or !(Test-Path -LiteralPath $stamp)) {
+    $importLog="$run/import.log"
+    $importArgs=$argsList+" -batchmode -nographics -logFile `"$importLog`" -executeMethod Yining.YiningCharacterSetup.EnsureImported -quit"
+    $check=Start-Process -FilePath $Editor -ArgumentList $importArgs -WindowStyle Hidden -PassThru
+    $check.WaitForExit()
+    if ($check.ExitCode -ne 0 -or !(Select-String -SimpleMatch 'YINING_IMPORT ready' -Path $importLog -Quiet)) {
+        throw "VRM import failed. Inspect $importLog and retry scripts/unity.ps1 import after checking packages"
+    }
+    New-Item -ItemType File -Force -Path $stamp | Out-Null
+    Write-Output "Unity VRM import OK - $importLog"
+    if ($Task -eq 'import') {return}
+}
 if ($Task -eq "open") {
     Start-Process -FilePath $Editor -ArgumentList $argsList
     return

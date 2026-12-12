@@ -29,6 +29,7 @@ namespace Yining
         public bool Busy => inFlight || editing || State == DialogueState.Listening;
         public string Subtitle { get; private set; } = "歡迎來我家。要一起看看桌上的東西嗎？";
         public string Error { get; private set; } = "";
+        public bool SubtitleOnly { get; private set; }
         public string Transcript { get; private set; } = "";
         public string LastActionStatus { get; private set; } = "";
         public string LastTargetId { get; private set; } = "";
@@ -74,6 +75,7 @@ namespace Yining
             sessionId = Guid.NewGuid().ToString("N");
             if (LastTurnId != "" || State == DialogueState.Review) Subtitle = "";
             LastTurnId = LastActionStatus = LastTargetId = DebugInfo = Transcript = Error = "";
+            SubtitleOnly = false;
             State = DialogueState.Idle;
             Cleared?.Invoke();
         }
@@ -148,6 +150,7 @@ namespace Yining
             };
             LastTurnId = request.turn_id;
             Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = "";
+            SubtitleOnly = false;
             State = DialogueState.Thinking;
             _ = Run(token => Converse(request, token));
             return true;
@@ -259,7 +262,7 @@ namespace Yining
             catch (Exception) when (!token.IsCancellationRequested)
             {
                 speech.Stop();
-                Error = "語音不可用，改用字幕";
+                SubtitleOnly = true;
             }
             token.ThrowIfCancellationRequested();
         }

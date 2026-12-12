@@ -41,6 +41,7 @@ def run():
     parser.add_argument("--skip-actor", action="store_true")
     parser.add_argument("--actor-only", action="store_true")
     parser.add_argument("--local-voice", action="store_true")
+    parser.add_argument("--check-fallback", action="store_true")
     options = parser.parse_args()
     if not options.skip_actor:
         play("actor")
@@ -51,7 +52,12 @@ def run():
                YINING_PROVIDER="mock", YINING_SOURCE="unity", PYTHONUTF8="1",
                YINING_LOCAL_VOICE="1" if options.local_voice else "0")
     results = {}
-    for phase in ("record", "recall", "correct", "clear"):
+    phases = ["record", "recall", "correct", "clear"]
+    if options.check_fallback:
+        phases.append("silent")
+    for phase in phases:
+        if phase == "silent":
+            env["YINING_LOCAL_VOICE"] = "0"
         with socket.socket() as sock:
             if sock.connect_ex(("127.0.0.1", 18765)) == 0:
                 raise RuntimeError("Test port is occupied")
@@ -73,7 +79,7 @@ def run():
                     client.post("/v1/memories/clear", json={"profile_id": "unity_probe",
                                                            "confirm": True}).raise_for_status()
                 flags = ["--xr-sim"] if phase == "correct" else []
-                if options.local_voice:
+                if options.local_voice or phase == "silent":
                     flags.append("--local-voice")
                 initial = client.get("/v1/memories?profile_id=unity_probe").json()["items"]
                 checks = play(phase, flags)

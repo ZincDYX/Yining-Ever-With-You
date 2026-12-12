@@ -11,3 +11,5 @@
 *.prefab text eol=lf
 *.meta text eol=lf
 *.png binary
+*.vrm binary
+*.gz binary

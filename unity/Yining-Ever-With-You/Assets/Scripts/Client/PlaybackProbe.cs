@@ -145,6 +145,7 @@ namespace Yining
             }
             Debug.Log($"YINING_TURN {text} id={client.LastTurnId} provider={client.Provider} target={client.LastTargetId} status={client.LastActionStatus} reply={client.Subtitle} error={client.Error}");
             Require(!client.Busy && client.Error == "" && client.State == DialogueState.Idle, "turn recovery");
+            Require(client.SubtitleOnly == (phase == "silent"), "unexpected speech fallback");
             Require(client.LastTargetId == target && (target == "" || client.LastActionStatus == "succeeded"), "target " + target);
             Require(client.Subtitle.Contains(expected), "expected " + expected);
         }
@@ -163,6 +164,19 @@ namespace Yining
                 CharacterProbe.Capture = Capture;
                 yield return CharacterProbe.Run();
             }
+            else if (phase == "silent")
+            {
+                yield return Turn("你好", "", "歡迎");
+                yield return null;
+                bool shown = false, warning = false;
+                foreach (var label in FindObjectsByType<UnityEngine.UI.Text>())
+                {
+                    shown |= label.text == client.Subtitle;
+                    warning |= label.text.Contains("僅字幕");
+                }
+                Require(shown && warning, "missing subtitle or warning");
+                Capture("silent");
+            }
             else if (phase == "record")
             {
                 Require(!client.Submit(" "), "empty input");
@@ -178,6 +192,9 @@ namespace Yining
                 yield return Turn("切換燈", "lamp_01");
                 Require(wasOn != client.LampOn, "lamp unchanged");
                 Capture("lamp");
+                yield return Turn("不要關燈");
+                yield return Turn(client.LampOn ? "開燈" : "關燈");
+                Require(wasOn != client.LampOn, "negative or unchanged request toggled lamp");
             }
             else if (phase == "recall")
             {

@@ -201,7 +201,7 @@ namespace Yining
             Btn(debug, "偏好", 0, -68, 119, Sea, () => client.Submit("我喜歡烏龍茶"));
             Btn(debug, "推薦", 132, -68, 119, Sea, () => client.Submit("推薦喝什麼？"));
             Btn(debug, "看書", -132, -118, 119, Sea, () => client.Submit("一起看第一本書吧"));
-            Btn(debug, "切換燈", 0, -118, 119, Sea, () => client.Submit("開燈"));
+            Btn(debug, "切換燈", 0, -118, 119, Sea, () => client.Submit("切換燈"));
             Btn(debug, "失敗目標", 132, -118, 119, Plum, () => _ = TryInvalidTarget());
             Btn(debug, "打招呼", -132, -168, 119, Sea, () => client.Submit("你好"));
             Btn(debug, "生氣", 0, -168, 119, Plum, () => client.Submit("我在遊戲裡故意違反了我們的約定"));
@@ -333,9 +333,9 @@ namespace Yining
                 DialogueState.Speaking => "說話中", DialogueState.Acting => "互動中",
                 DialogueState.Recovery => "可重試", _ => "待機"
             };
-            banner.text = "YINING     /     " + controls.Mode + "     " + client.SpeechLabel + "     " +
+            banner.text = "YINING  /  " + controls.Mode + "   " + client.SpeechLabel + "   " +
                 (controls.Notice != "" ? controls.Notice : client.Provider);
-            status.text = state;
+            status.text = client.SubtitleOnly ? state + "\n僅字幕" : state;
             subtitle.text = client.Error != "" ? client.Error : client.Subtitle;
             if (client.State == DialogueState.Review && seen != client.Transcript) input.text = client.Transcript;
             seen = client.Transcript;
