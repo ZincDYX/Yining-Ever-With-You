@@ -1,0 +1,62 @@
+[简体中文](README.zh-CN.md) · [Architecture](docs/ARCHITECTURE.md) · [Client](docs/CLIENT.md) · [Integration](docs/TEAM_INTERFACES.md)
+
+# Yining: Ever With You
+
+*Every moment with you becomes a part of her.*
+
+Shen Yining / 沈以寧 is a fictional adult character. It is your first visit to her home. Tell her you prefer oolong, look at a book together and restart both programs. Ask about the book or change your preference to black tea. Watch which cup she points to on your next visit.
+
+**0.1.0 · Windows x64 desktop prototype.** Includes the Unity project, the creator’s integrated VRM and a local Python service. The same player offers a simulated ray and experimental OpenXR support.
+
+## First visit
+
+Use Windows PowerShell or PowerShell 7, Git, Python 3.10 (tested on 3.10.11) and a licensed Unity **6000.7.0f1** installation with Windows Standalone support. Allow network access for the first package restore. Review the [model terms](MODEL_LICENSE.md) before use.
+
+```powershell
+git clone -b feat/character-agent https://github.com/ZincDYX/Yining-Ever-With-You.git
+Set-Location Yining-Ever-With-You
+.\scripts\setup.ps1
+.\scripts\unity.ps1 build
+.\scripts\play.ps1
+```
+
+If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the full path of that version's `Unity.exe` before building. Close running Editors before batch commands. The committed scene is ready. Subsequent visits only need `.\scripts\play.ps1`. A hidden, local rules server on port 8765 remains available for the next visit. The script prints its PID on startup.
+
+- Press **T**, enter `我喜歡烏龍茶` and press Enter. Try `推薦喝什麼`, `我們約好在遊戲裡一起看書`, `一起看第一本書吧` and `切換燈`. After restarting ask `上次看了什麼書？`. Send `我現在更喜歡紅茶` and repeat the recommendation. The UI uses Traditional Chinese.
+- WASD moves, right drag turns, Home returns, left click selects an object for eight seconds. F2 opens memory management, Esc interrupts or opens the menu. Hold V to preview a fixed **mock** transcript. The default audio is a test tone. Use `.\scripts\play.ps1 -LocalVoice` on a fresh server for [Windows zh-CN synthesis](docs/CLIENT.md).
+- `.\scripts\play.ps1 -Sim` or F6 enables simulated aiming with Space. `.\scripts\play.ps1 -XR` requests PCVR with an active OpenXR runtime. Planned controls use the right trigger and grip, left stick and left primary button. Headset and controller support is unverified.
+- Text only with a separate simulated world and save file is available via `.\scripts\start-agent.ps1 -Cli`. Type `/list`, `/clear` or `/quit`. For the Editor, run `.\scripts\start-agent.ps1` in one terminal and `.\scripts\unity.ps1 open` in another. Play `Assets/Scenes/YiningDemo.unity`. Use `CharacterTest.unity` for isolated character controls.
+
+## What persists
+
+```text
+Unity input + six objects → FastAPI → retrieve evidence → appraisal → plan
+       ↑                                   ↑                         ↓
+ VRM, subtitles and actions ← validate ← proposal          optional chat
+       └──────── observed outcome → SQLite → next session
+```
+
+The character uses stable traits, relationship state and transient affect. Event replay supports correction and removal. Only successful observations with evidence of joint participation can become shared episodes. Camera visibility is a proxy for attention. The lamp resets with the scene. [Memory](docs/MEMORY.md) · [Psychology](docs/PSYCHOLOGY.md) · [Architecture and limitations](docs/ARCHITECTURE.md).
+
+The default `mock:rules-v1` runs offline. Free conversation can use a chat-completions endpoint with structured JSON output. No hosted model quality was tested. Grounded turns remain local. [Environment template](.env.example) is informational. No automatic dotenv loading. For example, with an already installed compatible server, set its actual model name and endpoint in one terminal.
+
+```powershell
+$env:YINING_PROVIDER = 'chat'
+$env:YINING_CHAT_URL = 'http://127.0.0.1:11434/v1/chat/completions'
+$env:YINING_MODEL = Read-Host 'Installed model ID'
+.\scripts\start-agent.ps1
+```
+
+In a second terminal run `.\scripts\play.ps1 -NoAgent` only after verifying the foreground service. Supply `YINING_API_KEY` through a protected environment when required. Never put credentials in Unity. A remote HTTPS provider can receive the current input, selected memories, state and object IDs. Obtain consent first. Local SQLite files in `runtime/` are unencrypted. F2 lets you correct preferences, delete or clear with confirmation. Esc offers a separate profile reset. Deletion cannot remove external copies or backups. Keep the API on trusted loopback.
+
+## Development and troubleshooting
+
+- [Unity project](unity/Yining-Ever-With-You) uses URP 17.7.0, Input System 6.7.0, UniVRM v0.131.5, OpenXR 1.19.0, XR Management 6.0.0 and XRI 3.7.0. [Python](agent/src/yining_agent) uses FastAPI, Pydantic, Uvicorn and HTTPX with [pinned dependencies](agent/requirements.txt).
+- [Configuration](config) · [Contracts](protocols) · [Character controls](docs/CHARACTER.md) · [Desktop and XR](docs/CLIENT.md) · [Character](config/character.json) · [Scenario](config/scenario.json).
+- Troubleshooting. Stop a foreground server with Ctrl+C before changing modes. For a hidden server verify the recorded PID and listener in Resource Monitor first. A missing headset permits desktop use. No key is required for the rules mode. For Burst pipe timeouts, close the affected Editor, check Hub licensing and package resolution, then retry with the same Editor and inspect `runtime/build.log`. Keep the original project and package lock.
+
+## Contributions and rights
+
+See the [integration guide](docs/TEAM_INTERFACES.md) for scene and speech provider interfaces. Propose changes on a branch with reproducible tests, attribution and no private data.
+
+Original character design © 2026 锌镉. The ribbons incorporate a modified [Winter Accessory Set](https://booth.pm/zh-cn/items/7828035) by [mioha3](https://mioha3.booth.pm/). The source is public for review. General code reuse licensing is undecided. The intact model has separate terms and restricted avatar permissions. Never redistribute the accessory separately. [Code scope](LICENSE) · [Model](MODEL_LICENSE.md) · [Third-party credits and permission](THIRD_PARTY_ASSETS.md).
