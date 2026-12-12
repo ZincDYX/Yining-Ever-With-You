@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:SpeechRequest",
+  "$defs": {
+    "SpeechStyle": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "const": "zh-TW",
+          "default": "zh-TW",
+          "title": "Locale",
+          "type": "string"
+        },
+        "tone": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Tone",
+          "type": "string"
+        },
+        "rate": {
+          "maximum": 2,
+          "minimum": 0.5,
+          "title": "Rate",
+          "type": "number"
+        },
+        "pitch": {
+          "default": 1,
+          "maximum": 2,
+          "minimum": 0.5,
+          "title": "Pitch",
+          "type": "number"
+        },
+        "volume": {
+          "default": 1,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Volume",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tone",
+        "rate"
+      ],
+      "title": "SpeechStyle",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "speech_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Speech Id",
+      "type": "string"
+    },
+    "turn_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Turn Id",
+      "type": "string"
+    },
+    "text": {
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Text",
+      "type": "string"
+    },
+    "voice_profile": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Voice Profile",
+      "type": "string"
+    },
+    "prosody": {
+      "$ref": "#/$defs/SpeechStyle"
+    }
+  },
+  "required": [
+    "speech_id",
+    "turn_id",
+    "text",
+    "voice_profile",
+    "prosody"
+  ],
+  "title": "SpeechRequest",
+  "type": "object"
+}

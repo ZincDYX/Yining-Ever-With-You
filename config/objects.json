@@ -1,0 +1,86 @@
+{
+  "fixture": true,
+  "items": [
+    {
+      "id": "tea_oolong",
+      "name": "烏龍茶",
+      "category": "drink",
+      "aliases": [
+        "乌龙茶"
+      ],
+      "actions": [
+        "inspect",
+        "point_at",
+        "look_at"
+      ]
+    },
+    {
+      "id": "tea_black",
+      "name": "紅茶",
+      "category": "drink",
+      "aliases": [
+        "红茶"
+      ],
+      "actions": [
+        "inspect",
+        "point_at",
+        "look_at"
+      ]
+    },
+    {
+      "id": "water",
+      "name": "水",
+      "category": "drink",
+      "aliases": [
+        "水"
+      ],
+      "actions": [
+        "inspect",
+        "point_at",
+        "look_at"
+      ]
+    },
+    {
+      "id": "book_01",
+      "name": "第一本書",
+      "category": "book",
+      "aliases": [
+        "書",
+        "第一本"
+      ],
+      "actions": [
+        "inspect",
+        "point_at",
+        "look_at"
+      ]
+    },
+    {
+      "id": "book_02",
+      "name": "第二本書",
+      "category": "book",
+      "aliases": [
+        "第二本"
+      ],
+      "actions": [
+        "inspect",
+        "point_at",
+        "look_at"
+      ]
+    },
+    {
+      "id": "lamp_01",
+      "name": "檯燈",
+      "category": "lamp",
+      "aliases": [
+        "燈",
+        "台灯"
+      ],
+      "actions": [
+        "inspect",
+        "point_at",
+        "look_at",
+        "toggle"
+      ]
+    }
+  ]
+}

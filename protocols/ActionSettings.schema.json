@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:ActionSettings",
+  "additionalProperties": false,
+  "properties": {
+    "allowed": {
+      "items": {
+        "enum": [
+          "inspect",
+          "look_at",
+          "point_at",
+          "toggle"
+        ],
+        "type": "string"
+      },
+      "title": "Allowed",
+      "type": "array"
+    },
+    "timeout_seconds": {
+      "exclusiveMinimum": 0,
+      "maximum": 30,
+      "title": "Timeout Seconds",
+      "type": "number"
+    },
+    "max_steps": {
+      "maximum": 2,
+      "minimum": 1,
+      "title": "Max Steps",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "allowed",
+    "timeout_seconds",
+    "max_steps"
+  ],
+  "title": "ActionSettings",
+  "type": "object"
+}

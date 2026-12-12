@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Scenario",
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "established_relationship": {
+      "title": "Established Relationship",
+      "type": "boolean"
+    },
+    "first_home_visit": {
+      "title": "First Home Visit",
+      "type": "boolean"
+    },
+    "relationship_duration": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Relationship Duration"
+    },
+    "player_gender": {
+      "title": "Player Gender",
+      "type": "string"
+    },
+    "canonical_backstory": {
+      "items": {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Canonical Backstory",
+      "type": "array"
+    },
+    "room_status": {
+      "title": "Room Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "established_relationship",
+    "first_home_visit",
+    "relationship_duration",
+    "player_gender",
+    "canonical_backstory",
+    "room_status"
+  ],
+  "title": "Scenario",
+  "type": "object"
+}

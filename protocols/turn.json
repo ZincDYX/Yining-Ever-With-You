@@ -1,0 +1,143 @@
+{
+  "protocol_version": "1.0",
+  "profile_id": "fixture",
+  "session_id": "session_01",
+  "turn_id": "turn_01",
+  "request_id": "request_01",
+  "input": {
+    "source": "text",
+    "text": "一起看第一本書吧"
+  },
+  "world": {
+    "revision": 1,
+    "character_position": [
+      0,
+      0,
+      0
+    ],
+    "player_position": [
+      0,
+      1.5,
+      2
+    ],
+    "pointed_object_id": "",
+    "pointed_at": "2026-12-12T00:00:00Z",
+    "capabilities": [
+      "inspect",
+      "point_at",
+      "look_at",
+      "toggle"
+    ],
+    "objects": [
+      {
+        "id": "tea_oolong",
+        "name": "烏龍茶",
+        "actions": [
+          "inspect",
+          "point_at",
+          "look_at"
+        ],
+        "state": "available",
+        "position": [
+          -0.4,
+          0.9,
+          0.65
+        ],
+        "visible": true,
+        "reachable": true,
+        "active": false
+      },
+      {
+        "id": "tea_black",
+        "name": "紅茶",
+        "actions": [
+          "inspect",
+          "point_at",
+          "look_at"
+        ],
+        "state": "available",
+        "position": [
+          -0.2,
+          0.9,
+          0.65
+        ],
+        "visible": true,
+        "reachable": true,
+        "active": false
+      },
+      {
+        "id": "water",
+        "name": "水",
+        "actions": [
+          "inspect",
+          "point_at",
+          "look_at"
+        ],
+        "state": "available",
+        "position": [
+          0,
+          0.9,
+          0.65
+        ],
+        "visible": true,
+        "reachable": true,
+        "active": false
+      },
+      {
+        "id": "book_01",
+        "name": "第一本書",
+        "actions": [
+          "inspect",
+          "point_at",
+          "look_at"
+        ],
+        "state": "available",
+        "position": [
+          0.2,
+          0.9,
+          0.65
+        ],
+        "visible": true,
+        "reachable": true,
+        "active": false
+      },
+      {
+        "id": "book_02",
+        "name": "第二本書",
+        "actions": [
+          "inspect",
+          "point_at",
+          "look_at"
+        ],
+        "state": "available",
+        "position": [
+          0.4,
+          0.9,
+          0.65
+        ],
+        "visible": true,
+        "reachable": true,
+        "active": false
+      },
+      {
+        "id": "lamp_01",
+        "name": "檯燈",
+        "actions": [
+          "inspect",
+          "point_at",
+          "look_at",
+          "toggle"
+        ],
+        "state": "available",
+        "position": [
+          0.6000000000000001,
+          0.9,
+          0.65
+        ],
+        "visible": true,
+        "reachable": true,
+        "active": false
+      }
+    ]
+  }
+}

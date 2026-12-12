@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Behavior",
+  "additionalProperties": false,
+  "properties": {
+    "point_ttl_seconds": {
+      "exclusiveMinimum": 0,
+      "maximum": 20,
+      "title": "Point Ttl Seconds",
+      "type": "number"
+    },
+    "provider_timeout_seconds": {
+      "exclusiveMinimum": 0,
+      "maximum": 15,
+      "title": "Provider Timeout Seconds",
+      "type": "number"
+    },
+    "turn_timeout_seconds": {
+      "exclusiveMinimum": 15,
+      "maximum": 120,
+      "title": "Turn Timeout Seconds",
+      "type": "number"
+    },
+    "max_target_distance_m": {
+      "exclusiveMinimum": 0,
+      "maximum": 10,
+      "title": "Max Target Distance M",
+      "type": "number"
+    },
+    "temperature": {
+      "maximum": 2,
+      "minimum": 0,
+      "title": "Temperature",
+      "type": "number"
+    }
+  },
+  "required": [
+    "point_ttl_seconds",
+    "provider_timeout_seconds",
+    "turn_timeout_seconds",
+    "max_target_distance_m",
+    "temperature"
+  ],
+  "title": "Behavior",
+  "type": "object"
+}

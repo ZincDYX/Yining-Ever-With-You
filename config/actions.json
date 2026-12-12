@@ -1,0 +1,10 @@
+{
+  "allowed": [
+    "point_at",
+    "inspect",
+    "toggle",
+    "look_at"
+  ],
+  "timeout_seconds": 5,
+  "max_steps": 2
+}

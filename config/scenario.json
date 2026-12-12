@@ -1,0 +1,9 @@
+{
+  "id": "first_home_visit",
+  "established_relationship": true,
+  "first_home_visit": true,
+  "relationship_duration": null,
+  "player_gender": "unspecified",
+  "canonical_backstory": [],
+  "room_status": "prototype"
+}

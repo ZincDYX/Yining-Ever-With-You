@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Character",
+  "$defs": {
+    "Identity": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "const": "沈以寧",
+          "title": "Name",
+          "type": "string"
+        },
+        "name_en": {
+          "title": "Name En",
+          "type": "string"
+        },
+        "origin": {
+          "const": "Taiwan",
+          "title": "Origin",
+          "type": "string"
+        },
+        "gender": {
+          "const": "female",
+          "title": "Gender",
+          "type": "string"
+        },
+        "adult": {
+          "const": true,
+          "title": "Adult",
+          "type": "boolean"
+        },
+        "age": {
+          "anyOf": [
+            {
+              "minimum": 18,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Age"
+        },
+        "hometown": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Hometown"
+        },
+        "occupation": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Occupation"
+        },
+        "relationship_role": {
+          "const": "romantic_partner",
+          "title": "Relationship Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "name_en",
+        "origin",
+        "gender",
+        "adult",
+        "age",
+        "hometown",
+        "occupation",
+        "relationship_role"
+      ],
+      "title": "Identity",
+      "type": "object"
+    },
+    "Language": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "const": "zh-TW",
+          "title": "Locale",
+          "type": "string"
+        },
+        "script": {
+          "const": "Traditional Chinese",
+          "title": "Script",
+          "type": "string"
+        },
+        "style": {
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Style",
+          "type": "string"
+        }
+      },
+      "required": [
+        "locale",
+        "script",
+        "style"
+      ],
+      "title": "Language",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "identity": {
+      "$ref": "#/$defs/Identity"
+    },
+    "language": {
+      "$ref": "#/$defs/Language"
+    },
+    "interests": {
+      "items": {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Interests",
+      "type": "array"
+    },
+    "goals": {
+      "items": {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Goals",
+      "type": "array"
+    },
+    "boundaries": {
+      "items": {
+        "maxLength": 600,
+        "minLength": 1,
+        "type": "string"
+      },
+      "title": "Boundaries",
+      "type": "array"
+    }
+  },
+  "required": [
+    "identity",
+    "language",
+    "interests",
+    "goals",
+    "boundaries"
+  ],
+  "title": "Character",
+  "type": "object"
+}

@@ -1,0 +1,247 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:TurnPlan",
+  "$defs": {
+    "Expression": {
+      "additionalProperties": false,
+      "properties": {
+        "preset": {
+          "enum": [
+            "neutral",
+            "happy",
+            "angry",
+            "relaxed",
+            "sad",
+            "surprised"
+          ],
+          "title": "Preset",
+          "type": "string"
+        },
+        "weight": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Weight",
+          "type": "number"
+        },
+        "transition_seconds": {
+          "maximum": 4,
+          "minimum": 0,
+          "title": "Transition Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "preset",
+        "weight",
+        "transition_seconds"
+      ],
+      "title": "Expression",
+      "type": "object"
+    },
+    "Gaze": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "player",
+            "away",
+            "object"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "target_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Target Id"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "title": "Gaze",
+      "type": "object"
+    },
+    "PlannedAction": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "inspect",
+            "look_at",
+            "point_at",
+            "toggle"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "target_id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Target Id",
+          "type": "string"
+        },
+        "action_id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Action Id",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "exclusiveMinimum": 0,
+          "maximum": 30,
+          "title": "Timeout Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "type",
+        "target_id",
+        "action_id",
+        "timeout_seconds"
+      ],
+      "title": "PlannedAction",
+      "type": "object"
+    },
+    "SpeechStyle": {
+      "additionalProperties": false,
+      "properties": {
+        "locale": {
+          "const": "zh-TW",
+          "default": "zh-TW",
+          "title": "Locale",
+          "type": "string"
+        },
+        "tone": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Tone",
+          "type": "string"
+        },
+        "rate": {
+          "maximum": 2,
+          "minimum": 0.5,
+          "title": "Rate",
+          "type": "number"
+        },
+        "pitch": {
+          "default": 1,
+          "maximum": 2,
+          "minimum": 0.5,
+          "title": "Pitch",
+          "type": "number"
+        },
+        "volume": {
+          "default": 1,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Volume",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tone",
+        "rate"
+      ],
+      "title": "SpeechStyle",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "protocol_version": {
+      "const": "1.0",
+      "default": "1.0",
+      "title": "Protocol Version",
+      "type": "string"
+    },
+    "turn_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Turn Id",
+      "type": "string"
+    },
+    "plan_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Plan Id",
+      "type": "string"
+    },
+    "provider": {
+      "title": "Provider",
+      "type": "string"
+    },
+    "world_revision": {
+      "title": "World Revision",
+      "type": "integer"
+    },
+    "expression": {
+      "$ref": "#/$defs/Expression"
+    },
+    "gesture": {
+      "enum": [
+        "none",
+        "nod",
+        "wave",
+        "headtilt",
+        "talk"
+      ],
+      "title": "Gesture",
+      "type": "string"
+    },
+    "gaze": {
+      "$ref": "#/$defs/Gaze"
+    },
+    "speech_style": {
+      "$ref": "#/$defs/SpeechStyle"
+    },
+    "actions": {
+      "items": {
+        "$ref": "#/$defs/PlannedAction"
+      },
+      "title": "Actions",
+      "type": "array"
+    },
+    "speech_before": {
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Speech Before",
+      "type": "string"
+    },
+    "memory_refs": {
+      "items": {
+        "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+        "type": "string"
+      },
+      "title": "Memory Refs",
+      "type": "array"
+    },
+    "follow_up_policy": {
+      "enum": [
+        "on_result",
+        "none"
+      ],
+      "title": "Follow Up Policy",
+      "type": "string"
+    }
+  },
+  "required": [
+    "turn_id",
+    "plan_id",
+    "provider",
+    "world_revision",
+    "expression",
+    "gesture",
+    "gaze",
+    "speech_style",
+    "actions",
+    "speech_before",
+    "memory_refs",
+    "follow_up_policy"
+  ],
+  "title": "TurnPlan",
+  "type": "object"
+}

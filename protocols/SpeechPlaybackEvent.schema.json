@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:SpeechPlaybackEvent",
+  "additionalProperties": false,
+  "properties": {
+    "speech_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Speech Id",
+      "type": "string"
+    },
+    "turn_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Turn Id",
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "started",
+        "viseme",
+        "ended",
+        "cancelled",
+        "error"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "audio_time": {
+      "minimum": 0,
+      "title": "Audio Time",
+      "type": "number"
+    },
+    "viseme": {
+      "default": "",
+      "title": "Viseme",
+      "type": "string"
+    }
+  },
+  "required": [
+    "speech_id",
+    "turn_id",
+    "kind",
+    "audio_time"
+  ],
+  "title": "SpeechPlaybackEvent",
+  "type": "object"
+}

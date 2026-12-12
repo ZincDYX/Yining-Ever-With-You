@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:TurnRequest",
+  "$defs": {
+    "TurnInput": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        },
+        "source": {
+          "enum": [
+            "text",
+            "asr"
+          ],
+          "title": "Source",
+          "type": "string"
+        },
+        "confidence": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confidence"
+        },
+        "timestamp": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timestamp"
+        }
+      },
+      "required": [
+        "text",
+        "source"
+      ],
+      "title": "TurnInput",
+      "type": "object"
+    },
+    "WorldObject": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "actions": {
+          "items": {
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Actions",
+          "type": "array"
+        },
+        "state": {
+          "default": "available",
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "State",
+          "type": "string"
+        },
+        "visible": {
+          "default": true,
+          "title": "Visible",
+          "type": "boolean"
+        },
+        "reachable": {
+          "default": true,
+          "title": "Reachable",
+          "type": "boolean"
+        },
+        "active": {
+          "default": false,
+          "title": "Active",
+          "type": "boolean"
+        },
+        "position": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Position",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "actions",
+        "position"
+      ],
+      "title": "WorldObject",
+      "type": "object"
+    },
+    "WorldSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "revision": {
+          "minimum": 0,
+          "title": "Revision",
+          "type": "integer"
+        },
+        "player_position": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Player Position",
+          "type": "array"
+        },
+        "character_position": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "title": "Character Position",
+          "type": "array"
+        },
+        "pointed_object_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            {
+              "const": "",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pointed Object Id"
+        },
+        "pointed_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pointed At"
+        },
+        "capabilities": {
+          "items": {
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+            "type": "string"
+          },
+          "maxItems": 32,
+          "title": "Capabilities",
+          "type": "array"
+        },
+        "objects": {
+          "items": {
+            "$ref": "#/$defs/WorldObject"
+          },
+          "maxItems": 64,
+          "title": "Objects",
+          "type": "array"
+        }
+      },
+      "required": [
+        "revision",
+        "player_position",
+        "character_position",
+        "capabilities",
+        "objects"
+      ],
+      "title": "WorldSnapshot",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "profile_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "session_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "protocol_version": {
+      "const": "1.0",
+      "title": "Protocol Version",
+      "type": "string"
+    },
+    "request_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Request Id",
+      "type": "string"
+    },
+    "turn_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Turn Id",
+      "type": "string"
+    },
+    "input": {
+      "$ref": "#/$defs/TurnInput"
+    },
+    "world": {
+      "$ref": "#/$defs/WorldSnapshot"
+    }
+  },
+  "required": [
+    "profile_id",
+    "session_id",
+    "protocol_version",
+    "request_id",
+    "turn_id",
+    "input",
+    "world"
+  ],
+  "title": "TurnRequest",
+  "type": "object"
+}

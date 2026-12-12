@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:ActionResult",
+  "$defs": {
+    "Observation": {
+      "additionalProperties": false,
+      "properties": {
+        "event_id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Event Id",
+          "type": "string"
+        },
+        "actor": {
+          "const": "yining",
+          "title": "Actor",
+          "type": "string"
+        },
+        "target_id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Target Id",
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "inspect",
+            "look_at",
+            "point_at",
+            "toggle"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "participants": {
+          "items": {
+            "enum": [
+              "player",
+              "yining"
+            ],
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 1,
+          "title": "Participants",
+          "type": "array"
+        },
+        "active": {
+          "default": false,
+          "title": "Active",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "event_id",
+        "actor",
+        "target_id",
+        "action",
+        "participants"
+      ],
+      "title": "Observation",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "profile_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "session_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "protocol_version": {
+      "const": "1.0",
+      "title": "Protocol Version",
+      "type": "string"
+    },
+    "turn_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Turn Id",
+      "type": "string"
+    },
+    "plan_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Plan Id",
+      "type": "string"
+    },
+    "action_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Action Id",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "accepted",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "timed_out"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "world_revision": {
+      "minimum": 0,
+      "title": "World Revision",
+      "type": "integer"
+    },
+    "reason_code": {
+      "anyOf": [
+        {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "type": "string"
+        },
+        {
+          "const": "",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": "",
+      "title": "Reason Code"
+    },
+    "observed_events": {
+      "items": {
+        "$ref": "#/$defs/Observation"
+      },
+      "maxItems": 1,
+      "title": "Observed Events",
+      "type": "array"
+    },
+    "duration_ms": {
+      "maximum": 3600000,
+      "minimum": 0,
+      "title": "Duration Ms",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "profile_id",
+    "session_id",
+    "protocol_version",
+    "turn_id",
+    "plan_id",
+    "action_id",
+    "status",
+    "world_revision",
+    "duration_ms"
+  ],
+  "title": "ActionResult",
+  "type": "object"
+}

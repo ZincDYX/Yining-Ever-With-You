@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Proposal",
+  "$defs": {
+    "Intent": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "enum": [
+            "inspect",
+            "look_at",
+            "point_at",
+            "toggle"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "target_id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Target Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "target_id"
+      ],
+      "title": "Intent",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "speech_before": {
+      "maxLength": 600,
+      "minLength": 1,
+      "title": "Speech Before",
+      "type": "string"
+    },
+    "actions": {
+      "items": {
+        "$ref": "#/$defs/Intent"
+      },
+      "maxItems": 2,
+      "title": "Actions",
+      "type": "array"
+    },
+    "memory_refs": {
+      "items": {
+        "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+        "type": "string"
+      },
+      "maxItems": 8,
+      "title": "Memory Refs",
+      "type": "array"
+    }
+  },
+  "required": [
+    "speech_before",
+    "actions",
+    "memory_refs"
+  ],
+  "title": "Proposal",
+  "type": "object"
+}
