@@ -83,6 +83,12 @@ def test_stage_and_partial_failure(client):
     assert not send(client, "記得上次一起看第二本書嗎")["memory_refs"]
 
 
+def test_promise_question_without_time_marker(client):
+    send(client, "我們約好在遊戲裡一起看書")
+    reply = send(client, "我們約好什麼？", session_id="second")
+    assert "一起看書" in reply["speech_before"] and len(reply["memory_refs"]) == 1
+
+
 def test_reconcile_cancelled_without_interrupting_new_reply(client):
     a = send(client, "一起看書")
     assert client.post("/v1/turns", json=request("你好")).status_code == 409

@@ -15,6 +15,8 @@ namespace Yining
 
         Vrm10Instance vrm;
         Transform head, player, target, proxy;
+        Transform hips;
+        Vector3 restHips;
         Mode mode;
         Vector2 angles;
 
@@ -25,6 +27,19 @@ namespace Yining
 
         void Awake()
         {
+            //仅驱动标量的控制器未提供 Humanoid 身体平移曲线，保留导入的站立高度。
+            var bodyAnimator = GetComponent<Animator>();
+            if (bodyAnimator && bodyAnimator.isHuman)
+            {
+                hips = bodyAnimator.GetBoneTransform(HumanBodyBones.Hips);
+                restHips = hips.localPosition;
+                if (restHips.y < .2f)
+                {
+                    var skeleton = bodyAnimator.avatar.humanDescription.skeleton;
+                    foreach (var bone in skeleton)
+                        if (bone.name == hips.name) restHips = bone.position;
+                }
+            }
             vrm = GetComponent<Vrm10Instance>();
             if (!vrm.TryGetBoneTransform(HumanBodyBones.Head, out head))
             {
@@ -72,6 +87,8 @@ namespace Yining
 
         void LateUpdate()
         {
+            if (hips && restHips.y > .2f && hips.localPosition.y < .2f)
+                hips.localPosition = restHips;
             if (!vrm || !head || !proxy || !vrm.isActiveAndEnabled) return;
             if (mode == Mode.Target && (!target || !target.gameObject.activeInHierarchy)) LookAtPlayer();
             Transform current = mode == Mode.Player ? player : mode == Mode.Target ? target : null;

@@ -100,7 +100,7 @@ def grounded(req: TurnRequest, records: list[MemoryRecord], op: str, expression,
         if not target or not allowed(req, Intent(type="point_at", target_id=target)):
             return say(intro + "可是我現在沒辦法指給你看。", [pref])
         return say(intro + f"要不要來點{value}？", [pref], [("point_at", target)])
-    if PAST.search(s):
+    if PAST.search(s) or re.search("約好|約定", s):
         if re.search("約定|約好", s):
             p = next((m for m in records if m.kind == "relationship" and m.value == "promise"), None)
             return say("我們說好要一起看書。", [p]) if p else say(UNKNOWN)

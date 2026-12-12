@@ -17,7 +17,8 @@ namespace Yining
             public string locale = "zh-CN";
         }
 
-        const string Endpoint = "http://127.0.0.1:8765/v1/speech";
+        readonly string endpoint = Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") >= 0
+            ? "http://127.0.0.1:18765/v1/speech" : "http://127.0.0.1:8765/v1/speech";
         CancellationTokenSource active;
         AudioSource playing;
         public event Action<SpeechPlaybackEvent> Playback;
@@ -55,7 +56,7 @@ namespace Yining
                 };
                 var json = JsonUtility.ToJson(new Payload { text = request.Text });
                 using var body = new StringContent(json, Encoding.UTF8, "application/json");
-                using var response = await http.PostAsync(Endpoint, body, cts.Token);
+                using var response = await http.PostAsync(endpoint, body, cts.Token);
                 response.EnsureSuccessStatusCode();
                 byte[] wav = await response.Content.ReadAsByteArrayAsync();
                 cts.Token.ThrowIfCancellationRequested();

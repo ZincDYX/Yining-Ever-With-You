@@ -1,0 +1,180 @@
+using System;
+using System.IO;
+using System.Linq;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEditor.Animations;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+
+namespace Yining.Tests
+{
+    public sealed class CharacterContractTests
+    {
+        const string Prefab = "Assets/Prefabs/Character/YiningCharacter.prefab";
+        const string Controller = "Assets/Animations/Controllers/Yining.controller";
+        static string Fixture => File.ReadAllText(Path.Combine(Application.dataPath, "../../../protocols/turn.json"));
+
+        //测试程序集不能直接依赖预定义 Assembly-CSharp。固定生产 DTO 类型，禁止从输入选择任意类型
+        static T RoundTrip<T>(string json, string productionName)
+        {
+            Type type = Type.GetType(productionName + ", Assembly-CSharp", true);
+            var message = JsonUtility.FromJson(json, type);
+            return JsonUtility.FromJson<T>(JsonUtility.ToJson(message));
+        }
+
+        //仅审计关心的字段。生产 DTO 漏掉字段时二次反序列化将暴露默认值
+#pragma warning disable CS0649
+        [Serializable] sealed class Input { public string text, source; }
+        [Serializable] sealed class Item { public string id; public string[] actions; public float[] position; }
+        [Serializable] sealed class World { public Item[] objects; public string[] capabilities; public int revision; }
+        [Serializable] sealed class Request
+        {
+            public string protocol_version, profile_id, session_id, turn_id, request_id;
+            public Input input;
+            public World world;
+        }
+        [Serializable] sealed class Face { public string preset; public float weight, transition_seconds; }
+        [Serializable] sealed class Step { public string target_id, type, action_id; public float timeout_seconds; }
+        [Serializable] sealed class Plan { public Face expression; public Step[] actions; public string[] memory_refs; }
+        [Serializable] sealed class Event { public string event_id, target_id, actor; public string[] participants; }
+        [Serializable] sealed class Result { public string action_id, status; public Event[] observed_events; public int world_revision; }
+#pragma warning restore CS0649
+
+        [Test]
+        public void OriginalVrmRemainsSourceOfSelfContainedVariant()
+        {
+            var root = AssetDatabase.LoadAssetAtPath<GameObject>(Prefab);
+            Assert.That(root, Is.Not.Null, "Run Setup Character Test");
+            Assert.That(PrefabUtility.GetPrefabAssetType(root), Is.EqualTo(PrefabAssetType.Variant));
+            Assert.That(AssetDatabase.GetDependencies(Prefab), Does.Contain("Assets/Models/Characters/ShenYining/ShenYining.vrm"));
+            Assert.That(root.GetComponentsInChildren<Camera>(true), Is.Empty);
+            Assert.That(root.GetComponentsInChildren<AudioListener>(true), Is.Empty);
+            Assert.That(root.GetComponentsInChildren<AudioSource>(true), Has.Length.EqualTo(1));
+            Assert.That(root.GetComponent<AudioSource>().playOnAwake, Is.False);
+            var animator = root.GetComponent<Animator>();
+            Assert.That(animator.avatar.isHuman && animator.avatar.isValid, Is.True);
+            Assert.That(animator.applyRootMotion, Is.False);
+            Assert.That(AssetDatabase.GetAssetPath(animator.runtimeAnimatorController), Is.EqualTo(Controller));
+            var scripts = root.GetComponents<MonoBehaviour>().Select(s => s.GetType().Name).ToArray();
+            foreach (string name in new[] { "Vrm10Instance", "YiningCharacterController", "YiningGestureController",
+                         "YiningLookAtController", "YiningExpressionController", "YiningBlinkController", "YiningLipSyncController" })
+                Assert.That(scripts.Count(s => s == name), Is.EqualTo(1), name);
+        }
+
+        [TestCase("Idle", 0, "breath", true)]
+        [TestCase("Walk", 0, "stride", true)]
+        [TestCase("Rest", 1, "tilt", true)]
+        [TestCase("Wave", 1, "raiseArm", false)]
+        [TestCase("Nod", 1, "nod", false)]
+        [TestCase("HeadTilt", 1, "tilt", false)]
+        [TestCase("Talk", 1, "present", false)]
+        public void ClipDrivesAuthoredChannel(string stateName, int layer, string channel, bool loop)
+        {
+            var controller = AssetDatabase.LoadAssetAtPath<AnimatorController>(Controller);
+            Assert.That(controller.layers, Has.Length.EqualTo(2));
+            Assert.That(controller.layers[1].avatarMask, Is.Not.Null);
+            Assert.That(controller.layers[1].defaultWeight, Is.EqualTo(1f));
+            var machine = controller.layers[layer].stateMachine;
+            Assert.That(machine.defaultState.name, Is.EqualTo(layer == 0 ? "Idle" : "Rest"));
+            var state = machine.states.Single(s => s.state.name == stateName).state;
+            var clip = state.motion as AnimationClip;
+            Assert.That(clip, Is.Not.Null);
+            Assert.That(clip.length, Is.GreaterThan(.3f));
+            Assert.That(AnimationUtility.GetAnimationClipSettings(clip).loopTime, Is.EqualTo(loop));
+            var binding = AnimationUtility.GetCurveBindings(clip).Single(b => b.propertyName == channel);
+            Assert.That(binding.type.FullName, Is.EqualTo("Yining.YiningGestureController"));
+            Assert.That(binding.path, Is.Empty);
+            var keys = AnimationUtility.GetEditorCurve(clip, binding).keys;
+            Assert.That(keys.Length, Is.GreaterThanOrEqualTo(3));
+            Assert.That(keys.Max(k => k.value) - keys.Min(k => k.value), Is.GreaterThan(.1f));
+            Assert.That(keys.Last().value, Is.EqualTo(keys.First().value).Within(.001f));
+        }
+
+        [Test]
+        public void PythonFixtureSurvivesRealTurnRequestSerialization()
+        {
+            var copy = RoundTrip<Request>(Fixture, "Yining.TurnRequest");
+            var expected = JsonUtility.FromJson<Request>(Fixture);
+            Assert.That(copy.protocol_version, Is.EqualTo("1.0"));
+            Assert.That(copy.input.text, Is.Not.Empty);
+            Assert.That(copy.world.revision, Is.GreaterThan(0));
+            Assert.That(copy.world.objects.Select(x => x.id), Is.Unique);
+            Assert.That(JsonUtility.ToJson(copy), Is.EqualTo(JsonUtility.ToJson(expected)));
+        }
+
+        [Test]
+        public void PlanPreservesFractionalTimingAndMemoryReferences()
+        {
+            const string fixture = @"{""expression"":{""preset"":""angry"",""weight"":0.62,""transition_seconds"":0.25},
+                ""memory_refs"":[""mem_a""],""actions"":[{""type"":""point_at"",""target_id"":""book_01"",
+                ""action_id"":""act_a"",""timeout_seconds"":3.5}]}";
+            var copy = RoundTrip<Plan>(fixture, "Yining.TurnPlan");
+            Assert.That(copy.expression.preset, Is.EqualTo("angry"));
+            Assert.That(copy.actions.Single().timeout_seconds, Is.EqualTo(3.5f));
+            Assert.That(JsonUtility.ToJson(copy), Is.EqualTo(JsonUtility.ToJson(JsonUtility.FromJson<Plan>(fixture))));
+        }
+
+        [Test]
+        public void ResultPreservesParticipantAndWorldEvidence()
+        {
+            const string fixture = @"{""action_id"":""act_a"",""status"":""succeeded"",""world_revision"":3,
+                ""observed_events"":[{""event_id"":""event_a"",""actor"":""yining"",""target_id"":""book_01"",
+                ""participants"":[""player"",""yining""]}]}";
+            var copy = RoundTrip<Result>(fixture, "Yining.ActionResult");
+            Assert.That(copy.observed_events.Single().participants, Has.Length.EqualTo(2));
+            Assert.That(JsonUtility.ToJson(copy), Is.EqualTo(JsonUtility.ToJson(JsonUtility.FromJson<Result>(fixture))));
+        }
+
+        [TestCase("CharacterTest")]
+        [TestCase("YiningDemo")]
+        public void ScenesHaveOneCharacterCameraAndListener(string name)
+        {
+            var scene = EditorSceneManager.OpenPreviewScene($"Assets/Scenes/{name}.unity");
+            try
+            {
+                var roots = scene.GetRootGameObjects();
+                var components = roots.SelectMany(root => root.GetComponentsInChildren<Component>(true)).ToArray();
+                Assert.That(components.Any(c => !c), Is.False, "missing component");
+                var cameras = components.OfType<Camera>().Where(c => c.enabled && c.gameObject.activeSelf).ToArray();
+                Assert.That(cameras, Has.Length.EqualTo(1));
+                Assert.That(cameras[0].CompareTag("MainCamera"), Is.True);
+                Assert.That(components.OfType<AudioListener>().Count(l => l.enabled && l.gameObject.activeSelf), Is.EqualTo(1));
+                var actor = components.Single(c => c.GetType().Name == "YiningCharacterController");
+                Assert.That(actor.transform.lossyScale, Is.EqualTo(Vector3.one));
+                var actorToView = cameras[0].transform.position - actor.transform.position;
+                Assert.That(Vector3.Dot(actor.transform.forward, actorToView), Is.GreaterThan(.3f));
+                if (name == "CharacterTest")
+                {
+                    Assert.That(components.Count(c => c.GetType().Name == "YiningCharacterPreview"), Is.EqualTo(1));
+                    return;
+                }
+
+                Assert.That(PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(actor), Is.EqualTo(Prefab));
+                Assert.That(components.Count(c => c.GetType().Name == "YiningClient"), Is.EqualTo(1));
+                var world = components.Single(c => c.GetType().Name == "DemoWorld");
+                var expected = JsonUtility.FromJson<Request>(Fixture).world.objects;
+                var items = components.Where(c => c.GetType().Name == "RoomItem").ToArray();
+                var registry = new SerializedObject(world).FindProperty("items");
+                Assert.That(registry.arraySize, Is.EqualTo(expected.Length));
+                Assert.That(items.Length, Is.EqualTo(expected.Length));
+                foreach (var item in items)
+                {
+                    var data = new SerializedObject(item);
+                    string id = data.FindProperty("objectId").stringValue;
+                    Item record = expected.Single(o => o.id == id);
+                    Assert.That(Enumerable.Range(0, registry.arraySize).Count(i =>
+                        registry.GetArrayElementAtIndex(i).objectReferenceValue == item), Is.EqualTo(1), id);
+                    var anchor = (Transform)data.FindProperty("lookPoint").objectReferenceValue;
+                    Assert.That(anchor && anchor.IsChildOf(item.transform), Is.True, id);
+                    Assert.That(item.GetComponent<Collider>().enabled, Is.True, id);
+                    var actions = data.FindProperty("actions");
+                    CollectionAssert.AreEquivalent(record.actions, Enumerable.Range(0, actions.arraySize)
+                        .Select(i => actions.GetArrayElementAtIndex(i).stringValue).ToArray(), id);
+                    if (record.actions.Contains("toggle")) Assert.That(data.FindProperty("lamp").objectReferenceValue, Is.Not.Null);
+                }
+            }
+            finally { EditorSceneManager.ClosePreviewScene(scene); }
+        }
+    }
+}

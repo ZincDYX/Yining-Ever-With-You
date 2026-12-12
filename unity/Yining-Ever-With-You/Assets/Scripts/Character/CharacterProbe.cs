@@ -54,6 +54,9 @@ namespace Yining
                 var right = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
                 var head = animator.GetBoneTransform(HumanBodyBones.Head);
                 float rest = gestures.RightHand.position.y;
+                var hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+                Debug.Log($"YINING_HEIGHT root={start} hips={hips.localPosition} head={head.position} shoulder={right.position}");
+                Check(right.position.y - start.y > 1.1f && head.position.y - start.y > 1.3f, "body below floor");
                 Check(rest < right.position.y - .24f && gestures.LeftHand.position.y < right.position.y - .24f, "T-pose");
                 Capture?.Invoke("idle");
                 yield return null;

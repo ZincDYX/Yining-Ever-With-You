@@ -3,6 +3,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 
 namespace Yining
 {
@@ -74,7 +76,51 @@ namespace Yining
         {
             string dir = Path.Combine(Application.dataPath, "..", "Evidence");
             Directory.CreateDirectory(dir);
-            ScreenCapture.CaptureScreenshot(Path.GetFullPath(Path.Combine(dir, name + ".png")));
+            //隐藏窗口没有可读取的交换链。直接让 URP 渲染当前相机帧及实际 UI。
+            var cam = Camera.main;
+            var canvas = FindAnyObjectByType<Canvas>();
+            bool close = name is "angry" or "happy-wave" or "talk";
+            var original = cam.transform.rotation;
+            float fov = cam.fieldOfView;
+            var target = RenderTexture.GetTemporary(1920, 1080, 24, RenderTextureFormat.ARGB32);
+            var previous = RenderTexture.active;
+            var pixels = new Texture2D(target.width, target.height, TextureFormat.RGB24, false);
+            bool drawUI = !close && canvas && canvas.renderMode == RenderMode.ScreenSpaceOverlay;
+            try
+            {
+                if (close)
+                {
+                    cam.transform.LookAt(new Vector3(0, 1.35f, 0));
+                    cam.fieldOfView = 21;
+                }
+                if (drawUI)
+                {
+                    canvas.renderMode = RenderMode.ScreenSpaceCamera;
+                    canvas.worldCamera = cam;
+                    canvas.planeDistance = .1f;
+                    Canvas.ForceUpdateCanvases();
+                }
+                RenderPipeline.SubmitRenderRequest(cam, new UniversalRenderPipeline.SingleCameraRequest { destination = target });
+                RenderTexture.active = target;
+                pixels.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0);
+                pixels.Apply();
+                byte[] data = pixels.EncodeToPNG();
+                File.WriteAllBytes(Path.GetFullPath(Path.Combine(dir, name + ".png")), data);
+                Debug.Log($"YINING_IMAGE {name} bytes={data.Length}");
+            }
+            finally
+            {
+                if (drawUI)
+                {
+                    canvas.worldCamera = null;
+                    canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                }
+                RenderTexture.active = previous;
+                cam.transform.rotation = original;
+                cam.fieldOfView = fov;
+                RenderTexture.ReleaseTemporary(target);
+                Destroy(pixels);
+            }
         }
 
         static void Require(bool ok, string reason)
