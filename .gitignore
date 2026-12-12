@@ -18,6 +18,34 @@ __pycache__/
 *.egg-info/
 *.py[cod]
 .coverage
+# Only the public guides belong in the root and docs directory.
+/*.md
+!/README.md
+!/README.zh-CN.md
+!/MODEL_LICENSE.md
+!/THIRD_PARTY_ASSETS.md
+/docs/*
+!/docs/ARCHITECTURE.md
+!/docs/CHARACTER.md
+!/docs/CLIENT.md
+!/docs/MEMORY.md
+!/docs/PSYCHOLOGY.md
+!/docs/TEAM_INTERFACES.md
+
+# Local test output and screenshots. Keep source assets and test fixtures.
+/evaluation/results/
+/evaluation/*.md
+/evaluation/*.png
+/[Ii]mages/
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+**/[Ss]creenshots/
+**/[Tt]est[Rr]esults/
+**/[Tt]est[Rr]esults*.xml
+**/[Tt]est[Rr]eports/
+
 .vscode/
 .idea/
 .vs/
