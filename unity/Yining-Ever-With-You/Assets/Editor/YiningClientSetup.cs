@@ -326,7 +326,7 @@ namespace Yining
             var source = Group(t, "Bulb", Vector3.up * .239f).gameObject.AddComponent<Light>();
             source.type = LightType.Point;
             source.range = 1.7f;
-            source.intensity = 2f;
+            source.intensity = .09f;
             source.color = Paint("FFCF92");
             source.enabled = false;
             return Register(t, "lamp_01", "檯燈", new Vector3(.286f, .51f, .286f), source, shade);
