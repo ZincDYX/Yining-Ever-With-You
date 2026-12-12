@@ -1,5 +1,5 @@
 param(
-    [ValidateSet("prepare","test","build","open","probe")] [string]$Task="prepare",
+    [ValidateSet("prepare","test","playtest","build","open","probe")] [string]$Task="prepare",
     [string]$Editor=$env:UNITY_EDITOR
 )
 $ErrorActionPreference="Stop"
@@ -38,14 +38,19 @@ switch ($Task) {
         $xml="$run/edit-$([guid]::NewGuid().ToString('N')).xml"
         $argsList+=" -runTests -testPlatform EditMode -assemblyNames Yining.Editor.Tests -testResults `"$xml`""
     }
+    "playtest" {
+        $xml="$run/play-$([guid]::NewGuid().ToString('N')).xml"
+        $argsList+=" -runTests -testPlatform PlayMode -assemblyNames Yining.Play.Tests -testResults `"$xml`""
+    }
 }
 $p=Start-Process -FilePath $Editor -ArgumentList $argsList -WindowStyle Hidden -PassThru
 $p.WaitForExit()
 if ($p.ExitCode -ne 0) {throw "Unity failed $($p.ExitCode). See $log"}
-if ($Task -eq "test") {
+if ($Task -in "test","playtest") {
     [xml]$report=Get-Content $xml -Raw
     if ($report.'test-run'.result -ne "Passed" -or [int]$report.'test-run'.passed -lt 1) {throw "Tests failed $xml"}
-    Copy-Item $xml "$run/edit.xml" -Force
+    $reportName=if ($Task -eq 'test') {'edit'} else {'play'}
+    Copy-Item $xml "$run/$reportName.xml" -Force
     Write-Output "$($report.'test-run'.passed) passed"
 }
 Write-Output "Unity $Task OK - $log"

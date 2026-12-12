@@ -61,9 +61,9 @@ namespace Yining
             rig.position = new Vector3(0, 0, 2.08f);
             var cameraObject = Group(rig, "Main Camera", new Vector3(0, 1.48f, 0));
             cameraObject.tag = "MainCamera";
-            cameraObject.LookAt(new Vector3(0, 1.10f, 0));
+            cameraObject.LookAt(new Vector3(0, 1.04f, 0));
             var view = cameraObject.gameObject.AddComponent<Camera>();
-            view.fieldOfView = 45;
+            view.fieldOfView = 42;
             view.nearClipPlane = .03f;
             view.farClipPlane = 30;
             view.clearFlags = CameraClearFlags.SolidColor;
@@ -156,14 +156,14 @@ namespace Yining
         static void LightRoom(Transform root)
         {
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = Paint("F2E4DE");
-            RenderSettings.ambientEquatorColor = Paint("D8C7C5");
-            RenderSettings.ambientGroundColor = Paint("9A8072");
+            RenderSettings.ambientSkyColor = Paint("B1B1BE");
+            RenderSettings.ambientEquatorColor = Paint("928A91");
+            RenderSettings.ambientGroundColor = Paint("766762");
             var key = Group(root, "Afternoon", new Vector3(2, 3, 2)).gameObject.AddComponent<Light>();
             key.type = LightType.Directional;
             key.transform.LookAt(new Vector3(0, 1.05f, 0));
             key.color = Paint("FFF1DF");
-            key.intensity = 1.3f;
+            key.intensity = .68f;
             key.shadows = LightShadows.Soft;
             key.shadowStrength = .48f;
             RenderSettings.sun = key;
@@ -211,7 +211,8 @@ namespace Yining
             for (int i = 0; i < 6; i++)
                 Round(window, "Curtain", new Vector3(.72f + .075f * i, -.21f, .19f + .03f * (i % 2)),
                     .105f, 2.25f, i % 2 == 0 ? "D3896B" : "BB755D");
-            var art = Group(root, "Print", new Vector3(-.04f, 1.68f, -1.8f));
+            var art = Group(root, "Print", new Vector3(-.46f, 1.68f, -1.8f));
+            art.localScale = Vector3.one * .53f;
             Box(art, "Frame", Vector3.zero, new Vector3(.8f, .96f, .062f), wood);
             Box(art, "Mat", Vector3.forward * .034f, new Vector3(.74f, .90f, .012f), "FFEDD4");
             Box(art, "Paper", Vector3.forward * .042f, new Vector3(.60f, .76f, .01f), "DDA782");

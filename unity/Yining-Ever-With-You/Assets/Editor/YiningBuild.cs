@@ -90,9 +90,17 @@ namespace Yining
             if (report.summary.result != BuildResult.Succeeded)
                 throw new InvalidOperationException("Windows build failed");
         }
+
+        //构建机显式调用。只用于复验生成场景，常规构建保留所有手工修改。
+        public static void RebuildDemoAndPlayer()
+        {
+            YiningClientSetup.Rebuild();
+            Windows();
+        }
     }
 
     //仅在显式单场景构建中按引用材质过滤。保留渲染管线、阴影、雾、实例化及 XR 变体。
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
     public sealed class YiningMaterialVariants : IPreprocessShaders
     {
         static readonly string[] Names = { "_ALPHATEST_ON", "_ALPHABLEND_ON", "_NORMALMAP",
