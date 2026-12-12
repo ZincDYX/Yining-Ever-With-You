@@ -1,0 +1,143 @@
+"""Loopback HTTP service factory used by Uvicorn and isolated integration tests."""
+
+import json
+import os
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .contracts import (ACTIONS, ROOT, ActionResult, Data, Id, Receipt, Session,
+                        Text, TurnPlan, TurnRequest)
+from .coordinator import Coordinator, scrub
+from .memory import MemoryStore
+from .providers import configured_provider
+
+
+class Edit(Data):
+    value: Text
+
+
+class Clear(Data):
+    profile_id: Id
+    confirm: Literal[True]
+
+
+def create_app(path=None, mode="FullSystem", source="unity", provider=None, clock=None):
+    """Use a separate SQLite file for each benchmark mode and never a player save."""
+    if mode not in ("FullSystem", "StructuredMemory", "NaiveMemory", "NoMemory"):
+        raise ValueError("unknown_mode")
+    if source not in ("unity", "mock_world", "cli"):
+        raise ValueError("unknown_source")
+    store = MemoryStore(path or os.getenv("YINING_DB") or ROOT / "runtime/local.sqlite3", clock)
+    core = Coordinator(store, provider or configured_provider(), mode, source)
+    app = FastAPI(title="Yining", version="1.0")
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+    app.state.core = core
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        if request.headers.get("origin"):
+            return JSONResponse({"detail": "native_client_only"}, status_code=403)
+        if request.method in ("POST", "PATCH"):
+            length = request.headers.get("content-length", "")
+            if not length.isdecimal() or len(length) > 6 or int(length) > 131072:
+                return JSONResponse({"detail": "length_required_or_too_large"}, status_code=413)
+            if not request.headers.get("content-type", "").startswith("application/json"):
+                return JSONResponse({"detail": "json_required"}, status_code=415)
+        result = await call_next(request)
+        result.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        return JSONResponse({"detail": "invalid_protocol_data"}, status_code=422)
+
+    @app.get("/health")
+    def health():
+        return dict(provider=core.provider.name, mode=mode, protocol_version="1.0",
+                    source=source, status="ok")
+
+    @app.get("/v1/capabilities")
+    def capabilities():
+        return dict(actions=ACTIONS.allowed, speech="client", protocol_version="1.0")
+
+    @app.post("/v1/sessions")
+    def session(body: Session):
+        return body
+
+    @app.post("/v1/turns")
+    async def turn(body: TurnRequest) -> TurnPlan:
+        return await core.turn(body)
+
+    @app.post("/v1/turns/{turn_id}/cancel")
+    async def cancel(turn_id: Id, body: Session):
+        return core.cancel(body.profile_id, body.session_id, turn_id)
+
+    @app.post("/v1/actions/results")
+    @app.post("/v1/events")
+    def result(body: ActionResult) -> Receipt:
+        return core.result(body)
+
+    @app.get("/v1/trace/{turn_id}")
+    def trace(turn_id: Id, profile_id: Id):
+        with store.transaction() as db:
+            row = db.execute("SELECT trace FROM turns WHERE profile=? AND turn=?",
+                             (profile_id, turn_id)).fetchone()
+            if not row or not row[0]:
+                raise HTTPException(404)
+            data = json.loads(row[0])
+            data["results"] = [r[0] for r in db.execute(
+                "SELECT state FROM steps WHERE profile=? AND turn=? ORDER BY step",
+                (profile_id, turn_id))]
+            return data
+
+    @app.get("/v1/state")
+    def state(profile_id: Id):
+        with store.transaction() as db:
+            return core.psy.state(db, profile_id)
+
+    @app.get("/v1/memories")
+    def memories(profile_id: Id, history: bool = False):
+        with store.transaction() as db:
+            return {"items": store.list(db, profile_id, history)}
+
+    @app.patch("/v1/memories/{memory_id}")
+    def correct(memory_id: Id, profile_id: Id, body: Edit):
+        with store.transaction() as db:
+            try:
+                change = store.correct(db, profile_id, memory_id, body.value)
+            except ValueError:
+                raise HTTPException(422, "invalid_correction") from None
+            scrub(db, profile_id)
+            return change
+
+    @app.delete("/v1/memories/{memory_id}")
+    def delete(memory_id: Id, profile_id: Id):
+        with store.transaction() as db:
+            if not store.delete(db, profile_id, memory_id):
+                raise HTTPException(404)
+            scrub(db, profile_id)
+            return {"deleted": True}
+
+    @app.post("/v1/memories/clear")
+    def clear(body: Clear):
+        with store.transaction() as db:
+            store.clear(db, body.profile_id)
+            scrub(db, body.profile_id)
+            return {"cleared": True}
+
+    @app.post("/v1/profiles/reset")
+    def reset(body: Clear):
+        with store.transaction() as db:
+            store.reset(db, body.profile_id)
+            db.execute("DELETE FROM turns WHERE profile=?", (body.profile_id,))
+            return {"reset": True}
+
+    return app
+
+
+def server():
+    return create_app(source=os.getenv("YINING_SOURCE", "unity"))

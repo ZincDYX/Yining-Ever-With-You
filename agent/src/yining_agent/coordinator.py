@@ -1,0 +1,229 @@
+"""Atomic turn admission and idempotent postconditions for a local Unity client."""
+
+import asyncio
+import hashlib
+import json
+import time
+from sqlite3 import Connection
+
+import httpx
+from fastapi import HTTPException
+
+from .contracts import CATALOG, RULES, ActionResult, Receipt, TurnPlan, TurnRequest
+from .memory import MemoryStore, parse_statement
+from .planning import MISSING, grounded, present, say, validate
+from .psychology import Psychology, classify
+
+
+def conflict(reason: str):
+    raise HTTPException(409, reason)
+
+
+def scrub(db: Connection, profile: str, keep: str = ""):
+    """Forget all derived text, including cached plans, when evidence changes."""
+    db.execute("DELETE FROM steps WHERE profile=?", (profile,))
+    db.execute("""UPDATE turns SET plan=NULL,trace=NULL,digest=NULL,status='erased'
+                  WHERE profile=? AND turn<>?""", (profile, keep))
+
+
+def migrate(store):
+    with store.transaction() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS turns (
+            profile TEXT, session TEXT, turn TEXT, request TEXT, digest TEXT,
+            status TEXT, started REAL, plan TEXT, trace TEXT,
+            PRIMARY KEY(profile,turn), UNIQUE(profile,request))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS steps (
+            profile TEXT, turn TEXT, step INTEGER, action TEXT, state TEXT,
+            revision INTEGER, receipt TEXT, event TEXT, receipt_digest TEXT,
+            PRIMARY KEY(profile,action), UNIQUE(profile,event),
+            FOREIGN KEY(profile,turn) REFERENCES turns(profile,turn) ON DELETE CASCADE)""")
+
+
+def digest(model):
+    return hashlib.sha256(model.model_dump_json().encode()).hexdigest()
+
+
+class Coordinator:
+    def __init__(self, store: MemoryStore, provider, mode: str, source: str):
+        migrate(store)
+        self.store, self.provider, self.mode, self.source = store, provider, mode, source
+        self.psy = Psychology(store)
+        self.pending = {}
+
+    def prepare(self, db, req):
+        profile, turn = req.profile_id, req.turn_id
+        now = self.store.now().timestamp()
+        db.execute("""UPDATE turns SET status='timed_out'
+                      WHERE profile=? AND status IN ('pending','acting') AND started<?""",
+                   (profile, now - RULES.turn_timeout_seconds))
+        old = db.execute("SELECT * FROM turns WHERE profile=? AND (turn=? OR request=?)",
+                         (profile, turn, req.request_id)).fetchone()
+        if old:
+            if old["digest"] == digest(req) and old["status"] in ("done", "acting"):
+                return TurnPlan.model_validate_json(old["plan"])
+            conflict("stale_or_duplicate")
+        if db.execute("SELECT 1 FROM turns WHERE profile=? AND status IN ('pending','acting')",
+                      (profile,)).fetchone():
+            conflict("turn_in_progress")
+        db.execute("INSERT INTO turns VALUES(?,?,?,?,?,'pending',?,NULL,NULL)",
+                   (profile, req.session_id, turn, req.request_id, digest(req), now))
+        return None
+
+    def evidence(self, db, req):
+        text = req.input.text
+        args = (db, req.profile_id, req.session_id, req.turn_id, text)
+        op = (self.store.learn(*args) if self.mode != "NoMemory"
+              else parse_statement(text).operation)
+        if op in ("DELETE", "CORRECT") or classify(text) == "clarification":
+            scrub(db, req.profile_id, req.turn_id)
+        state = self.psy.react(*args, mode=self.mode)
+        return op, state, self.psy.express(state)
+
+    async def turn(self, req: TurnRequest) -> TurnPlan:
+        started = time.perf_counter()
+        profile, turn = req.profile_id, req.turn_id
+        key = (profile, turn)
+        with self.store.transaction() as db:
+            old = self.prepare(db, req)
+            if old:
+                return old
+            # Rehearse evidence under a savepoint. No SQLite lock survives an await.
+            db.execute("SAVEPOINT preview")
+            op, state, expression = self.evidence(db, req)
+            db.execute("ROLLBACK TO preview")
+            db.execute("RELEASE preview")
+            rows = self.store.explain(db, profile, req.input.text, self.mode)
+            records = [c.memory for c in rows if c.selected]
+            before = self.psy.state(db, profile) if self.mode == "FullSystem" else None
+        label = self.provider.name
+        needs_provider = False
+        error = ""
+        p = grounded(req, records, op, expression, self.store.now())
+        retrieval_ms = round((time.perf_counter() - started) * 1000, 3)
+        try:
+            if p is None:
+                needs_provider = True
+                future = asyncio.create_task(self.provider.propose(req, records, state, expression))
+                self.pending[key] = future
+                p = await asyncio.wait_for(future, RULES.provider_timeout_seconds)
+            elif not label.startswith("mock"):
+                label = "local:grounded"
+            validate(req, p, records, generated=needs_provider)
+        except asyncio.CancelledError:
+            self.cancel(profile, req.session_id, turn)
+            conflict("cancelled")
+        except (ValueError, TypeError, AttributeError, KeyError, IndexError, httpx.HTTPError,
+                asyncio.TimeoutError, TimeoutError, OSError) as exc:
+            error = type(exc).__name__
+            label = "fallback:" + error
+            p = say("我剛剛沒聽清楚，可以再說一次嗎？" if needs_provider else MISSING)
+        finally:
+            self.pending.pop(key, None)
+        with self.store.transaction() as db:
+            current = db.execute("SELECT status FROM turns WHERE profile=? AND turn=?", key).fetchone()
+            if not current or current[0] != "pending":
+                conflict("stale_turn")
+            if not error:
+                op, state, expression = self.evidence(db, req)
+            plan = present(req, p, expression, label)
+            for index, action in enumerate(plan.actions):
+                db.execute("INSERT INTO steps VALUES(?,?,?,?,'planned',?,NULL,NULL,NULL)",
+                           (*key, index, action.action_id, req.world.revision))
+            elapsed = round((time.perf_counter() - started) * 1000, 3)
+            delta = {k: round(v - before.relationship[k], 5)
+                     for k, v in state.relationship.items()} if before else {}
+            trace = dict(provider=label, mode=self.mode, source=req.input.source, operation=op,
+                         strategy=expression.strategy, relationship_delta=delta,
+                         retrieved=[m.id for m in records],
+                         candidates=[dict(id=c.memory.id, score=round(c.score, 4),
+                                          reason=c.reason, selected=c.selected) for c in rows[:20]],
+                         error=error, retrieval_ms=retrieval_ms, elapsed_ms=elapsed,
+                         summary=f"{label} / {op} / {expression.strategy} / {len(records)} refs / {elapsed} ms")
+            if op in ("DELETE", "CORRECT") or classify(req.input.text) == "clarification":
+                trace.update(retrieved=[], candidates=[], relationship_delta={})
+            db.execute("UPDATE turns SET status=?,plan=?,trace=? WHERE profile=? AND turn=?",
+                       ("acting" if plan.actions else "done", plan.model_dump_json(), json.dumps(trace), *key))
+            return plan
+
+    def cancel(self, profile, session, turn):
+        with self.store.transaction() as db:
+            row = db.execute("""UPDATE turns SET status='cancelled' WHERE profile=? AND session=?
+                                AND turn=? AND status IN ('pending','acting')""",
+                             (profile, session, turn))
+            if row.rowcount:
+                task = self.pending.get((profile, turn))
+                if task:
+                    task.cancel()
+        return {"cancelled": bool(row.rowcount)}
+
+    def result(self, r: ActionResult) -> Receipt:
+        """Accept progress or one terminal receipt. A late event cannot trigger new speech."""
+        key = (r.profile_id, r.turn_id)
+        with self.store.transaction() as db:
+            t = db.execute("SELECT * FROM turns WHERE profile=? AND turn=? AND session=?",
+                           (*key, r.session_id)).fetchone()
+            if not t or not t["plan"]:
+                conflict("unknown_turn")
+            plan = TurnPlan.model_validate_json(t["plan"])
+            step = db.execute("SELECT * FROM steps WHERE profile=? AND turn=? AND action=?",
+                              (*key, r.action_id)).fetchone()
+            if plan.plan_id != r.plan_id or not step:
+                conflict("wrong_plan")
+            if step["receipt_digest"] == digest(r):
+                return Receipt.model_validate_json(step["receipt"])
+            if step["state"] not in ("planned", "accepted", "running"):
+                conflict("terminal_result")
+            if step["state"] == "running" and r.status == "accepted":
+                conflict("invalid_transition")
+            if db.execute("SELECT 1 FROM steps WHERE profile=? AND turn=? AND step<? AND state!='succeeded'",
+                          (*key, step["step"])).fetchone():
+                conflict("out_of_order")
+            action = plan.actions[step["step"]]
+            late = (t["status"] != "acting" or
+                    self.store.now().timestamp() - t["started"] > RULES.turn_timeout_seconds)
+            if late and r.status != "succeeded":
+                conflict("closed_turn")
+            if r.status != "succeeded" and r.observed_events:
+                conflict("unexpected_observation")
+            event_id = None
+            speech = ""
+            terminal = r.status not in ("accepted", "running")
+            if r.status == "succeeded":
+                if not r.observed_events or r.reason_code:
+                    conflict("observation_required")
+                event = r.observed_events[0]
+                if (event.target_id != action.target_id or event.action != action.type
+                        or "yining" not in event.participants
+                        or len(set(event.participants)) != len(event.participants)):
+                    conflict("invalid_observation")
+                expected = step["revision"] + int(action.type == "toggle")
+                if r.world_revision != expected:
+                    conflict("stale_world")
+                if db.execute("SELECT 1 FROM steps WHERE profile=? AND event=?",
+                              (r.profile_id, event.event_id)).fetchone():
+                    conflict("reused_event")
+                event_id = event.event_id
+                name = CATALOG[action.target_id].name
+                if action.type == "toggle":
+                    speech = "燈亮了。" if event.active else "燈關了。"
+                    shared = "我們一起開了燈。" if event.active else "我們一起關了燈。"
+                else:
+                    speech = f"我指的是{name}。" if action.type == "point_at" else f"我看到{name}了。"
+                    shared = f"我們一起看過{name}。"
+                if self.mode != "NoMemory":
+                    self.store.observe(db, r.profile_id, r.session_id, r.turn_id, event_id=event_id,
+                                       action_id=r.action_id, actor=event.actor, target_id=event.target_id,
+                                       action=event.action, participants=event.participants,
+                                       world_revision=r.world_revision, content=shared, source_kind=self.source)
+                db.execute("UPDATE steps SET revision=? WHERE profile=? AND turn=? AND step>?",
+                           (r.world_revision, *key, step["step"]))
+            elif terminal:
+                speech = "這一步沒能完成，我們可以再試一次。"
+            receipt = Receipt(status=r.status, speech_after="" if late else speech, reconciled=late)
+            db.execute("""UPDATE steps SET state=?,receipt=?,event=?,receipt_digest=?
+                          WHERE profile=? AND turn=? AND action=?""",
+                       (r.status, receipt.model_dump_json(), event_id, digest(r), *key, r.action_id))
+            if terminal and (late or r.status != "succeeded" or step["step"] == len(plan.actions) - 1):
+                status = "closed" if late or r.status != "succeeded" else "done"
+                db.execute("UPDATE turns SET status=? WHERE profile=? AND turn=?", (status, *key))
+            return receipt
