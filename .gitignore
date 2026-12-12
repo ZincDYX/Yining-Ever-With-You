@@ -41,6 +41,7 @@ __pycache__/
 **/Assets/TutorialInfo*
 # rights and private metadata pending review
 *.vrm
+!unity/Yining-Ever-With-You/Assets/Models/Characters/ShenYining/ShenYining.vrm
 *.vroid*
 *.fbx
 *.blend

@@ -183,6 +183,10 @@ PrefabInstance:
       propertyPath: m_AABB.m_Extent.z
       value: 0.15537898
       objectReference: {fileID: 0}
+    - target: {fileID: 4870552773557632513, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+      propertyPath: m_Controller
+      value: 
+      objectReference: {fileID: 9100000, guid: f6e936a2a08407e4d98e34436b32b91f, type: 2}
     - target: {fileID: 5159078012444724336, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
       propertyPath: m_LocalPosition.x
       value: 0
@@ -254,8 +258,221 @@ PrefabInstance:
     m_RemovedComponents: []
     m_RemovedGameObjects: []
     m_AddedGameObjects: []
-    m_AddedComponents: []
+    m_AddedComponents:
+    - targetCorrespondingSourceObject: {fileID: -1728013695380148634, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 97643306}
+    - targetCorrespondingSourceObject: {fileID: -1728013695380148634, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 97643305}
+    - targetCorrespondingSourceObject: {fileID: -1728013695380148634, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 97643304}
+    - targetCorrespondingSourceObject: {fileID: -1728013695380148634, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 97643303}
+    - targetCorrespondingSourceObject: {fileID: -1728013695380148634, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 97643302}
+    - targetCorrespondingSourceObject: {fileID: -1728013695380148634, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 97643301}
+    - targetCorrespondingSourceObject: {fileID: -1728013695380148634, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+      insertIndex: -1
+      addedObject: {fileID: 97643300}
   m_SourcePrefab: {fileID: -3956505258223990651, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+--- !u!1 &97643299 stripped
+GameObject:
+  m_CorrespondingSourceObject: {fileID: -1728013695380148634, guid: ef84067aa69713e41b50b50cbd03c2c5, type: 3}
+  m_PrefabInstance: {fileID: 97643298}
+  m_PrefabAsset: {fileID: 0}
+--- !u!114 &97643300
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 97643299}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 291ff6b7e60435a4daa93e0895c034a0, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Yining.YiningCharacterController
+--- !u!114 &97643301
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 97643299}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 64960febff77e7d479b77d0baa084d1b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Yining.YiningGestureController
+  breath: 0
+  stride: 0
+  leftKnee: 0
+  rightKnee: 0
+  raiseArm: 0
+  swing: 0
+  nod: 0
+  tilt: 0
+  present: 0
+--- !u!114 &97643302
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 97643299}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 79db4a3bc258d5b429a703fe69ab7a90, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Yining.YiningLookAtController
+  speed: 9
+  maxYaw: 65
+  maxPitch: 48
+--- !u!114 &97643303
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 97643299}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5d555ec2afc6c724eb4727adfec3e8bf, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Yining.YiningExpressionController
+--- !u!114 &97643304
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 97643299}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 9efd2da8e2cec83408788d01d1ecdc3c, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Yining.YiningLipSyncController
+  gain: 12
+  noiseFloor: 0.005
+  smoothing: 15
+--- !u!114 &97643305
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 97643299}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8b91a4757f8b988478feeff3fb884f8e, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Yining.YiningBlinkController
+  minInterval: 2
+  maxInterval: 6
+  duration: 0.18
+--- !u!82 &97643306
+AudioSource:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 97643299}
+  m_Enabled: 1
+  serializedVersion: 4
+  OutputAudioMixerGroup: {fileID: 0}
+  m_audioClip: {fileID: 0}
+  m_Resource: {fileID: 0}
+  m_PlayOnAwake: 0
+  m_Volume: 1
+  m_Pitch: 1
+  Loop: 0
+  Mute: 0
+  Spatialize: 0
+  SpatializePostEffects: 0
+  Priority: 128
+  DopplerLevel: 1
+  MinDistance: 1
+  MaxDistance: 8
+  Pan2D: 0
+  rolloffMode: 0
+  BypassEffects: 0
+  BypassListenerEffects: 0
+  BypassReverbZones: 0
+  rolloffCustomCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 1
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    - serializedVersion: 3
+      time: 1
+      value: 0
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  panLevelCustomCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 0.35
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  spreadCustomCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 0
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  reverbZoneMixCustomCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 1
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
 --- !u!1 &203844586
 GameObject:
   m_ObjectHideFlags: 0
@@ -395,6 +612,7 @@ GameObject:
   - component: {fileID: 961739752}
   - component: {fileID: 961739751}
   - component: {fileID: 961739750}
+  - component: {fileID: 961739754}
   m_Layer: 0
   m_Name: Main Camera
   m_TagString: MainCamera
@@ -486,8 +704,8 @@ Camera:
     width: 1
     height: 1
   near clip plane: 0.03
-  far clip plane: 100
-  field of view: 40
+  far clip plane: 60
+  field of view: 44
   orthographic: 0
   orthographic size: 5
   m_Depth: -1
@@ -513,13 +731,31 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 961739749}
   serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 1, z: 0, w: 0}
-  m_LocalPosition: {x: 0, y: 1.45, z: 2}
+  m_LocalRotation: {x: 0, y: 1, z: -0, w: -0}
+  m_LocalPosition: {x: 0, y: 1.3458374, z: 1.1319119}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 180, z: 0}
+--- !u!114 &961739754
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 961739749}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 615b485502a870341b3c221d1a710f28, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::Yining.YiningCharacterPreview
+  subject: {fileID: 97643300}
+  marker: {fileID: 1816674024}
+  height: 1.6684906
+  eyeHeight: 1.5058373
+  front: {x: 0, y: 0, z: 1}
+  showControls: 0
 --- !u!1 &1810529141
 GameObject:
   m_ObjectHideFlags: 0
@@ -633,6 +869,37 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!1 &1816674023
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 1816674024}
+  m_Layer: 0
+  m_Name: Yining_PreviewTarget
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!4 &1816674024
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1816674023}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: 0.45, y: 1.1958373, z: 0.69}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1660057539 &9223372036854775807
 SceneRoots:
   m_ObjectHideFlags: 0
@@ -641,3 +908,4 @@ SceneRoots:
   - {fileID: 203844589}
   - {fileID: 97643298}
   - {fileID: 1810529145}
+  - {fileID: 1816674024}
