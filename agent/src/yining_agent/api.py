@@ -46,11 +46,14 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
     app.state.core = core
     voice = BoundedSemaphore(1)
+    # Report the opt-in setting shared by this process and its speech endpoint.
+    # Installed voices are checked separately, at synthesis time.
+    local_voice_enabled = os.name == "nt" and os.getenv("YINING_LOCAL_VOICE") == "1"
 
     @app.post("/v1/speech")
     def speak(body: LocalSpeech):
         """Synthesize locally when explicitly enabled on Windows. No uploaded audio."""
-        if os.name != "nt" or os.getenv("YINING_LOCAL_VOICE") != "1":
+        if not local_voice_enabled:
             raise HTTPException(503, "speech_disabled")
         if not voice.acquire(blocking=False):
             raise HTTPException(429, "speech_busy")
@@ -91,7 +94,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     @app.get("/health")
     def health():
         return dict(provider=core.provider.name, mode=mode, protocol_version="1.0",
-                    source=source, status="ok")
+                    source=source, status="ok", local_voice_enabled=local_voice_enabled)
 
     @app.get("/v1/capabilities")
     def capabilities():

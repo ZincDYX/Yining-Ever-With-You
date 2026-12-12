@@ -9,6 +9,14 @@ from .models import EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode
 from .statements import normalize
 
 
+def historical_preference(text: str) -> bool:
+    """Distinguish an earlier preference from a reminder of the current one."""
+    return "used to like" in text or (
+        any(t in text for t in ("以前", "之前", "從前", "過去"))
+        and any(t in text for t in ("喜歡", "偏好", "常喝", "愛喝", "喝什", "喝哪"))
+    )
+
+
 @dataclass(frozen=True)
 class Candidate:
     memory: MemoryRecord
@@ -49,7 +57,7 @@ def rank(records: Iterable[MemoryRecord], query: str, now: datetime, mode: Mode,
         "music": ("音樂", "聽", "music"),
     }
     requested = {key for key, hints in wants.items() if any(h in text for h in hints)}
-    past = any(h in text for h in ("以前喜歡", "之前喜歡", "以前最喜歡", "used to like"))
+    past = historical_preference(text)
     shared = any(h in text for h in ("上次", "一起", "共同", "經歷", "做了什", "together"))
     naive = mode == "NaiveMemory"
     scored = []
@@ -78,7 +86,7 @@ def rank(records: Iterable[MemoryRecord], query: str, now: datetime, mode: Mode,
         priority = 0
         if not naive:
             if m.kind == "preference" and (m.key in requested or not requested and not shared):
-                priority = 4 if (m.expires_at or history) else 3
+                priority = 5 if history else 4 if m.expires_at else 3
                 method = "exact_" + m.key
                 rel = 1.0
             elif m.kind == "episode" and shared:
