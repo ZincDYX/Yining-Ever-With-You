@@ -1,0 +1,145 @@
+using System;
+using System.IO;
+using System.Net.Http;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using UnityEngine;
+
+namespace Yining
+{
+    /// <summary>显式启用 Windows 本地 zh-CN 語音。台词仍使用 zh-TW 文字，发声为大陆普通话。</summary>
+    public sealed class LocalSpeech : ISpeechPlaybackProvider
+    {
+        [Serializable] sealed class Payload
+        {
+            public string text;
+            public string locale = "zh-CN";
+        }
+
+        const string Endpoint = "http://127.0.0.1:8765/v1/speech";
+        CancellationTokenSource active;
+        AudioSource playing;
+        public event Action<SpeechPlaybackEvent> Playback;
+        public string Label => "zh-CN fallback";
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Install()
+        {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--local-voice") < 0) return;
+            var client = UnityEngine.Object.FindAnyObjectByType<YiningClient>();
+            if (client && !client.Busy) client.BindSpeech(new MockSpeech(), new LocalSpeech());
+        }
+
+        //接受繁体中文输入，始终向后端明确请求 zh-CN，不请求假冒的台湾声线。
+        public bool Supports(string locale, string profile) => profile == "default" &&
+            (locale == "zh-TW" || locale == "zh-CN");
+
+        public async Task PlayAsync(SpeechRequest request, AudioSource voice, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (!voice || voice.isPlaying || active != null || !Supports(request.Locale, request.VoiceProfile))
+                throw new AgentException("本機語音不可用");
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            active = cts;
+            AudioClip clip = null;
+            var oldClip = voice.clip;
+            float oldPitch = voice.pitch, oldVolume = voice.volume;
+            float seconds = 0;
+            string status = "error";
+            try
+            {
+                using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+                {
+                    Timeout = TimeSpan.FromSeconds(18), MaxResponseContentBufferSize = 16 * 1024 * 1024
+                };
+                var json = JsonUtility.ToJson(new Payload { text = request.Text });
+                using var body = new StringContent(json, Encoding.UTF8, "application/json");
+                using var response = await http.PostAsync(Endpoint, body, cts.Token);
+                response.EnsureSuccessStatusCode();
+                byte[] wav = await response.Content.ReadAsByteArrayAsync();
+                cts.Token.ThrowIfCancellationRequested();
+                if (!voice || voice.isPlaying) throw new AgentException("音源忙碌");
+                clip = DecodePcm(wav);
+                playing = voice;
+                voice.clip = clip;
+                voice.pitch = Mathf.Clamp(request.Rate, .5f, 2f);
+                voice.volume = Mathf.Clamp01(request.Volume);
+                voice.Play();
+                if (!voice.isPlaying) throw new AgentException("無法播放語音");
+                Playback?.Invoke(new SpeechPlaybackEvent(request, "started", 0));
+                while (voice && voice.isPlaying)
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    seconds = (float)voice.timeSamples / clip.frequency;
+                    await Task.Yield();
+                }
+                cts.Token.ThrowIfCancellationRequested();
+                status = "ended";
+            }
+            finally
+            {
+                if (voice && clip && voice.clip == clip)
+                {
+                    voice.Stop();
+                    voice.pitch = oldPitch;
+                    voice.volume = oldVolume;
+                    voice.clip = oldClip;
+                }
+                if (clip) UnityEngine.Object.Destroy(clip);
+                playing = null;
+                active = null;
+                Playback?.Invoke(new SpeechPlaybackEvent(request, cts.IsCancellationRequested ? "cancelled" : status, seconds));
+            }
+        }
+
+        public void Stop()
+        {
+            active?.Cancel();
+            if (playing) playing.Stop();
+        }
+
+        //RIFF 可以在 fmt 与 data 之间带元数据块，不固定假设 44 字节头部。
+        public static AudioClip DecodePcm(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 44 || bytes.Length > 16 * 1024 * 1024)
+                throw new InvalidDataException("Invalid WAV size");
+            using var stream = new MemoryStream(bytes, false);
+            using var reader = new BinaryReader(stream);
+            if (reader.ReadUInt32() != 0x46464952 || reader.ReadUInt32() > bytes.Length - 8 ||
+                reader.ReadUInt32() != 0x45564157) throw new InvalidDataException("Invalid RIFF");
+            int channels = 0, rate = 0, offset = 0, size = 0;
+            while (stream.Position + 8 <= stream.Length)
+            {
+                uint id = reader.ReadUInt32();
+                int length = reader.ReadInt32();
+                long end = stream.Position + length;
+                if (length < 0 || end > stream.Length) throw new InvalidDataException("Invalid WAV chunk");
+                if (id == 0x20746D66)
+                {
+                    if (length < 16 || reader.ReadUInt16() != 1) throw new InvalidDataException("PCM required");
+                    channels = reader.ReadUInt16();
+                    rate = reader.ReadInt32();
+                    reader.ReadInt32();
+                    int align = reader.ReadUInt16();
+                    if (reader.ReadUInt16() != 16 || channels < 1 || channels > 2 || align != 2 * channels ||
+                        rate < 8000 || rate > 96000) throw new InvalidDataException("PCM16 required");
+                }
+                else if (id == 0x61746164) { offset = (int)stream.Position; size = length; }
+                stream.Position = end + (length & 1);
+            }
+            if (channels == 0 || size == 0 || size % (2 * channels) != 0)
+                throw new InvalidDataException("WAV missing PCM");
+            var samples = new float[size / 2];
+            for (int i = 0; i < samples.Length; i++)
+                samples[i] = BitConverter.ToInt16(bytes, offset + i * 2) / 32768f;
+            var clip = AudioClip.Create("Windows local speech", samples.Length / channels, channels, rate, false);
+            if (!clip.SetData(samples, 0))
+            {
+                UnityEngine.Object.Destroy(clip);
+                throw new InvalidDataException("PCM upload failed");
+            }
+            return clip;
+        }
+    }
+}

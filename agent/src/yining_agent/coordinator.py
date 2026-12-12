@@ -116,7 +116,12 @@ class Coordinator:
                 asyncio.TimeoutError, TimeoutError, OSError) as exc:
             error = type(exc).__name__
             label = "fallback:" + error
-            p = say("我剛剛沒聽清楚，可以再說一次嗎？" if needs_provider else MISSING)
+            if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
+                p = say("抱歉，剛剛等太久了。我們再試一次好嗎？")
+            elif not needs_provider or str(exc) == "unavailable_action":
+                p = say(MISSING)
+            else:
+                p = say("剛剛沒辦法好好回應你，讓我再試一次好嗎？")
         finally:
             self.pending.pop(key, None)
         with self.store.transaction() as db:

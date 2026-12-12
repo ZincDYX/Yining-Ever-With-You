@@ -1,0 +1,166 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+
+namespace Yining
+{
+    //仅在显式测试参数下执行，使用独立回环端口和合成存档。退出码由实际断言决定。
+    public sealed class PlaybackProbe : MonoBehaviour
+    {
+        string phase;
+        YiningClient client;
+        bool done;
+        float started;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Install()
+        {
+            var args = Environment.GetCommandLineArgs();
+            int index = Array.IndexOf(args, "--yining-probe");
+            if (index < 0 || index + 1 >= args.Length) return;
+            var probe = new GameObject("Verification").AddComponent<PlaybackProbe>();
+            probe.phase = args[index + 1];
+            probe.started = Time.realtimeSinceStartup;
+            Application.runInBackground = true;
+            Application.targetFrameRate = 60;
+        }
+
+        void Update()
+        {
+            if (!done && Time.realtimeSinceStartup - started > 110) Finish(3, "watchdog");
+        }
+
+        void Finish(int code, string result)
+        {
+            done = true;
+            CharacterProbe.Capture = null;
+            Debug.Log($"YINING_EXIT phase={phase} code={code} {result}");
+            Application.Quit(code);
+        }
+
+        IEnumerator Start()
+        {
+            //手动展开嵌套协程，让每一个断言异常都能传播给批处理退出码。
+            var frames = new Stack<IEnumerator>();
+            frames.Push(Exercise());
+            while (frames.Count > 0)
+            {
+                object next;
+                try
+                {
+                    var top = frames.Peek();
+                    if (!top.MoveNext())
+                    {
+                        frames.Pop();
+                        continue;
+                    }
+                    next = top.Current;
+                }
+                catch (Exception error)
+                {
+                    Finish(2, error.ToString());
+                    yield break;
+                }
+                if (next is IEnumerator inner) frames.Push(inner);
+                else yield return next;
+            }
+            yield return new WaitForSecondsRealtime(.45f);
+            Finish(0, "passed");
+        }
+
+        static void Capture(string name)
+        {
+            string dir = Path.Combine(Application.dataPath, "..", "Evidence");
+            Directory.CreateDirectory(dir);
+            ScreenCapture.CaptureScreenshot(Path.GetFullPath(Path.Combine(dir, name + ".png")));
+        }
+
+        static void Require(bool ok, string reason)
+        {
+            if (!ok) throw new InvalidOperationException(reason);
+        }
+
+        IEnumerator Turn(string text, string target = "", string expected = "")
+        {
+            Require(client.Submit(text) && !client.Submit(text), "admission or re-entry");
+            double until = Time.realtimeSinceStartupAsDouble + 26;
+            bool captured = false;
+            while (client.Busy && Time.realtimeSinceStartupAsDouble < until)
+            {
+                if (!captured && client.State == DialogueState.Acting)
+                {
+                    yield return new WaitForSeconds(.34f);
+                    Capture("action-" + target);
+                    captured = true;
+                }
+                yield return null;
+            }
+            Debug.Log($"YINING_TURN {text} id={client.LastTurnId} provider={client.Provider} target={client.LastTargetId} status={client.LastActionStatus} reply={client.Subtitle} error={client.Error}");
+            Require(!client.Busy && client.Error == "" && client.State == DialogueState.Idle, "turn recovery");
+            Require(client.LastTargetId == target && (target == "" || client.LastActionStatus == "succeeded"), "target " + target);
+            Require(client.Subtitle.Contains(expected), "expected " + expected);
+        }
+
+        IEnumerator Exercise()
+        {
+            yield return new WaitForSecondsRealtime(1);
+            client = FindAnyObjectByType<YiningClient>();
+            Require(client && Camera.main && FindObjectsByType<AudioListener>().Length == 1, "rig");
+            client.Configure("http://127.0.0.1:18765", "unity_probe");
+            Debug.Log("YINING_MODE " + FindAnyObjectByType<YiningPlayer>().Mode);
+            Capture("room-" + phase);
+            yield return null;
+            if (phase == "actor")
+            {
+                CharacterProbe.Capture = Capture;
+                yield return CharacterProbe.Run();
+            }
+            else if (phase == "record")
+            {
+                Require(!client.Submit(" "), "empty input");
+                Require(client.BeginListening(), "capture");
+                client.EndListening();
+                while (client.Busy) yield return null;
+                Require(client.State == DialogueState.Review && client.Transcript.Contains("烏龍茶"), "MockASR");
+                yield return Turn(client.Transcript);
+                yield return Turn("我們約好在遊戲裡一起看書");
+                client.SelectTarget("book_01");
+                yield return Turn("看看那個", "book_01");
+                bool wasOn = client.LampOn;
+                yield return Turn("切換燈", "lamp_01");
+                Require(wasOn != client.LampOn, "lamp unchanged");
+                Capture("lamp");
+            }
+            else if (phase == "recall")
+            {
+                yield return Turn("上次看了什麼書？", "", "第一本");
+                yield return Turn("我們約好什麼？", "", "一起看書");
+                yield return Turn("推薦喝什麼", "tea_oolong");
+                yield return Turn("我現在更喜歡紅茶");
+            }
+            else if (phase == "correct")
+            {
+                yield return Turn("推薦喝什麼", "tea_black");
+                yield return Turn("我們上次去巴黎了嗎", "", "不太確定");
+                var missing = client.World.ExecuteAsync(new PlannedAction {
+                    action_id="bad", target_id="absent", type="inspect", timeout_seconds=1
+                }, client.WorldRevision, default);
+                while (!missing.IsCompleted) yield return null;
+                Require(missing.Result.reason_code == "unknown_target", "unknown target accepted");
+                Require(client.Submit("你好"), "cancel test");
+                yield return null;
+                client.CancelTurn();
+                while (client.Busy) yield return null;
+                yield return Turn("你好");
+            }
+            else if (phase == "clear")
+            {
+                yield return Turn("上次一起看了什麼書？", "", "不太確定");
+                yield return Turn("推薦喝什麼", "", "不確定");
+            }
+            else throw new ArgumentException("Unknown probe");
+        }
+    }
+}

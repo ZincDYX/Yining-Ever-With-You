@@ -2,11 +2,15 @@
 
 import json
 import os
+import base64
+import subprocess
+from pathlib import Path
+from threading import BoundedSemaphore
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import (ACTIONS, ROOT, ActionResult, Data, Id, Receipt, Session,
@@ -18,6 +22,11 @@ from .providers import configured_provider
 
 class Edit(Data):
     value: Text
+
+
+class LocalSpeech(Data):
+    text: Text
+    locale: Literal["zh-CN"]
 
 
 class Clear(Data):
@@ -36,6 +45,30 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     app = FastAPI(title="Yining", version="1.0")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
     app.state.core = core
+    voice = BoundedSemaphore(1)
+
+    @app.post("/v1/speech")
+    def speak(body: LocalSpeech):
+        """Synthesize locally when explicitly enabled on Windows. No uploaded audio."""
+        if os.name != "nt" or os.getenv("YINING_LOCAL_VOICE") != "1":
+            raise HTTPException(503, "speech_disabled")
+        if not voice.acquire(blocking=False):
+            raise HTTPException(429, "speech_busy")
+        try:
+            shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+            proc = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-File",
+                                   str(ROOT / "scripts/speech-local.ps1")],
+                                  input=(body.model_dump_json() + "\n").encode(),
+                                  timeout=16, capture_output=True, check=True,
+                                  creationflags=subprocess.CREATE_NO_WINDOW)
+            wav = base64.b64decode(proc.stdout.strip(), validate=True)
+            if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+                raise ValueError("invalid_wave")
+            return Response(wav, media_type="audio/wav")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            raise HTTPException(503, "speech_unavailable") from None
+        finally:
+            voice.release()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):

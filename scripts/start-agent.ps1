@@ -1,8 +1,9 @@
-param([int]$Port=8765, [switch]$Cli)
+param([int]$Port=8765, [switch]$Cli, [switch]$LocalVoice)
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $env:PYTHONUTF8='1'
 $env:PYTHONPATH='agent/src'
+$env:YINING_LOCAL_VOICE=if ($LocalVoice) { '1' } else { '0' }
 if (!(Test-Path .venv/Scripts/python.exe)) {throw 'Run scripts/setup.ps1 first'}
 if ($Cli) {
     & .venv/Scripts/python.exe -m yining_agent.cli
