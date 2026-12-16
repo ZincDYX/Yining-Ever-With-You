@@ -1,7 +1,7 @@
 {
   "point_ttl_seconds": 8,
   "provider_timeout_seconds": 6,
-  "turn_timeout_seconds": 30,
+  "turn_timeout_seconds": 45,
   "max_target_distance_m": 2.5,
   "temperature": 0.2
 }
