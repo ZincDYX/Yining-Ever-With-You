@@ -18,6 +18,11 @@ __pycache__/
 *.egg-info/
 *.py[cod]
 .coverage
+# Local writing desk, private backups and exported reading copies
+以寧手记*.html
+以寧-私人备份-*.json
+以寧-对齐稿-*.html
+以寧-对齐稿-*.md
 # Only the public guides belong in the root and docs directory.
 /*.md
 !/README.md
