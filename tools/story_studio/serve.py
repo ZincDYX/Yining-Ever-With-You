@@ -88,16 +88,20 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, render(), True)
 
     def do_POST(self):
+        length = self.headers.get("Content-Length", "")
+        if not length.isdecimal() or len(length) > 7 or not 0 < int(length) <= 2000000:
+            return self.reply(413, {})
+        # Drain the bounded body before closing. Windows can otherwise reset
+        # the socket before the caller receives a cross-origin rejection.
+        self.connection.settimeout(5)
+        body = self.rfile.read(int(length))
         if (not self.allowed() or self.path != "/save"
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get("Content-Type") != "application/json"
                 or self.headers.get("X-Yining-Editor") != "1"):
             return self.reply(403, {})
-        length = self.headers.get("Content-Length", "")
-        if not length.isdecimal() or len(length) > 7 or not 0 < int(length) <= 2000000:
-            return self.reply(413, {})
         try:
-            raw = json.loads(self.rfile.read(int(length)))
+            raw = json.loads(body)
             previous = StoryBook.model_validate(raw["previous"])
             candidate = StoryBook.model_validate(raw["candidate"])
             with WRITE:
