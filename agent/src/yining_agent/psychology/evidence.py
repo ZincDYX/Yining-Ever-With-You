@@ -7,6 +7,11 @@ from .models import Appraisal
 
 # Match complete statements, preserving negation and punctuation in player text.
 _STATEMENTS = {
+    "betrayal": r"(?:在遊戲裡[, ]*)?我(?:承認我?|真的|已經|其實)?(?:出軌了?|劈腿了?|背著你和別人交往了?)",
+    "attraction": (r"我(?:好像|可能|最近|有點)?(?:(?:喜歡上|愛上|喜歡)了?(?:別人|其他人|另一個人|別的女生|別的男生)了?"
+                   r"|對(?:別人|其他人|另一個人|別的女生|別的男生)(?:有好感|心動了?))"),
+    "denial": r"(?:是誤會[, ]*)?我(?:沒有|沒)(?:出軌|劈腿|喜歡上別人|喜歡別人)",
+    "apology": r"對不起[, ]*(?:我會遵守約定|我願意改|我知道錯了|我會好好聽你說)",
     "promise": r"(?:我們)?約好(?:了)?(?:在遊戲裡)?(?:下次)?一起看書",
     "fulfillment": r"(?:在遊戲裡)?我(?:遵守|履行|兌現)了?我們(?:在遊戲裡)?的(?:約定|承諾)",
     "breach": (
@@ -23,6 +28,14 @@ _STATEMENTS = {
 }
 
 LABELS = {
+    "betrayal": "玩家在劇情中明確自述背叛",
+    "attraction": "玩家提及對他人心動，尚待釐清",
+    "denial": "玩家澄清先前關於感情的話",
+    "apology": "玩家道歉並表示願意改變",
+    "forgot": "再次問起剛講過的物品",
+    "mistake": "記混了以寧說過的細節",
+    "recall": "記住了以寧說過的細節",
+    "overnight": "新一次約會開始",
     "promise": "玩家提出在遊戲裡約好一起看書",
     "fulfillment": "玩家自述履行了遊戲中的約定",
     "breach": "玩家在情境中自述故意違約",
@@ -34,6 +47,14 @@ LABELS = {
 
 # relevance, congruence, certainty, responsibility, coping, threat, intensity
 _RULES = {
+    "betrayal": (1., -1., 1., 1., .85, "confirmed", 1.),
+    "attraction": (.95, -.45, .25, .0, .6, "uncertain", .95),
+    "denial": (1., 1., 1., .0, .9, "none", .85),
+    "apology": (1., .55, 1., .0, .9, "none", .65),
+    "forgot": (.7, -.65, 1., .1, .5, "none", .65),
+    "mistake": (.85, -.85, 1., .3, .5, "none", .9),
+    "recall": (.9, .9, 1., .0, .9, "none", .9),
+    "overnight": (0., 0., 1., 0., 0., "none", 0.),
     "promise": (0.8, 0.5, 1.0, 0.0, 0.8, "none", 0.5),
     "fulfillment": (1.0, 1.0, 0.9, 1.0, 0.9, "none", 0.9),
     "breach": (1.0, -1.0, 0.95, 1.0, 0.9, "confirmed", 1.0),
@@ -47,7 +68,7 @@ _RULES = {
 
 def classify(text: str) -> str | None:
     """Extract a constrained claim, leaving ordinary social exchanges unclassified."""
-    value = normalize(text).translate(str.maketrans("兑惊给场", "兌驚給場"))
+    value = normalize(text).translate(str.maketrans("兑惊给场轨别点经实着动愿听错爱", "兌驚給場軌別點經實著動願聽錯愛"))
     return next((kind for kind, pattern in _STATEMENTS.items() if re.fullmatch(pattern, value)), None)
 
 

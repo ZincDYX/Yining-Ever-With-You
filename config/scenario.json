@@ -2,7 +2,7 @@
   "id": "first_home_visit",
   "established_relationship": true,
   "first_home_visit": true,
-  "relationship_duration": null,
+  "relationship_duration": "一年",
   "player_gender": "unspecified",
   "canonical_backstory": [],
   "room_status": "prototype"

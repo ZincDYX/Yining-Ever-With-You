@@ -14,7 +14,9 @@
         "source": {
           "enum": [
             "text",
-            "asr"
+            "asr",
+            "gaze",
+            "point"
           ],
           "title": "Source",
           "type": "string"
@@ -213,6 +215,12 @@
       "pattern": "^[a-zA-Z0-9_-]{1,80}$",
       "title": "Session Id",
       "type": "string"
+    },
+    "date_number": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Date Number",
+      "type": "integer"
     },
     "protocol_version": {
       "const": "1.0",

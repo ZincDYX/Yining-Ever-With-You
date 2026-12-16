@@ -32,7 +32,7 @@ def _timeline(records: list[MemoryRecord]) -> list[Appraisal]:
                     events.append(appraise(m, m.value, commitment))
                     commitment = None
                 continue
-            if m.value == "breach":
+            if m.value in ("breach", "betrayal"):
                 commitment = None
             events.append(appraise(m, m.value))
     return events
@@ -62,7 +62,7 @@ class Psychology:
         return self.updater.policy.choose(state)
 
     def react(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
-              text: str, mode: Mode = "FullSystem") -> PsychologicalState:
+              text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None) -> PsychologicalState:
         """Admit at most one claim. In ablations, read no history and persist no state."""
         if mode not in ("NoMemory", "NaiveMemory", "StructuredMemory", "FullSystem"):
             raise ValueError("unknown_memory_mode")
@@ -71,11 +71,22 @@ class Psychology:
         ref = json.dumps([session_id, turn_id])
         if persist and _receipt(db, profile_id, "psych", ref):
             return self.state(db, profile_id)
-        kind = classify(text)
+        kind = story_event or classify(text)
         if kind is None:
             return self.state(db, profile_id) if persist else self.updater.initial(now)
         if persist:
             records = self.store.list(db, profile_id)
+            if kind == "denial":
+                issue = next((m for m in records if m.value in ("betrayal", "attraction", "denial")), None)
+                if not issue or issue.value == "denial":
+                    return self.state(db, profile_id)
+                self.store.delete(db, profile_id, issue.id)
+            if kind == "apology":
+                last = next((m for m in records if m.value in ("breach", "betrayal", "mistake",
+                             "apology", "clarification", "denial")), None)
+                if not last or last.value not in ("breach", "betrayal", "mistake"):
+                    return self.state(db, profile_id)
+                parent = last.id
             if kind == "clarification":
                 # Only retract the nearest open issue. A denial never erases world evidence.
                 issue = next((m for m in records if m.kind in ("relationship", "hypothesis")
@@ -85,20 +96,21 @@ class Psychology:
                 self.store.delete(db, profile_id, issue.id)
             if kind == "fulfillment":
                 last = next((e.kind for e in reversed(_timeline(records))
-                             if e.kind in ("promise", "fulfillment", "breach")), None)
+                             if e.kind in ("promise", "fulfillment", "breach", "betrayal")), None)
                 if last != "promise":
                     return self.state(db, profile_id)
-        hypothesis = kind == "uncertainty"
+        hypothesis = kind in ("uncertainty", "attraction")
         lifetime = self.config.time_seconds.hypothesis_lifetime
         m = MemoryRecord(
             id=_id(), profile_id=profile_id, session_id=session_id, turn_id=turn_id,
             kind="hypothesis" if hypothesis else "relationship",
-            key="commitment" if kind in ("promise", "fulfillment", "breach") else "context",
+            key=topic or ("commitment" if kind in ("promise", "fulfillment", "breach") else "context"),
+            related_event_ids=[parent] if parent else [],
             value=kind, content=LABELS[kind], created_at=now, updated_at=now, valid_from=now,
             expires_at=now + timedelta(seconds=lifetime) if hypothesis else None,
             status="unconfirmed" if hypothesis else "active", confidence=0.2 if hypothesis else 1,
             importance=0.7, source_ref=turn_id,
-            source_kind="hypothesis" if hypothesis else "attributed_user_statement",
+            source_kind="hypothesis" if hypothesis else "date" if kind == "overnight" else "attributed_user_statement",
         )
         if persist:
             _write(db, m, "ADD", session_id, turn_id)

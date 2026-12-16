@@ -89,7 +89,8 @@ class PsychologicalState(Layers):
 class Appraisal(StrictModel):
     event_id: Identifier
     kind: Literal["promise", "breach", "fulfillment", "uncertainty", "clarification",
-                  "disappointment", "shared", "surprise"]
+                  "disappointment", "shared", "surprise", "betrayal", "attraction", "denial",
+                  "apology", "recall", "forgot", "mistake", "overnight"]
     source_kind: Identifier
     source_ref: Identifier
     timestamp: AwareDatetime

@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:DateSettings",
+  "additionalProperties": false,
+  "properties": {
+    "opening": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Opening",
+      "type": "string"
+    },
+    "firstLine": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Firstline",
+      "type": "string"
+    },
+    "return": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Return",
+      "type": "string"
+    },
+    "fragile": {
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Fragile",
+      "type": "string"
+    },
+    "linger": {
+      "maximum": 10,
+      "minimum": 1,
+      "title": "Linger",
+      "type": "number"
+    },
+    "recovery": {
+      "exclusiveMaximum": 1,
+      "exclusiveMinimum": 0,
+      "title": "Recovery",
+      "type": "number"
+    },
+    "edge": {
+      "title": "Edge",
+      "type": "number"
+    },
+    "farewell": {
+      "title": "Farewell",
+      "type": "number"
+    },
+    "close": {
+      "title": "Close",
+      "type": "number"
+    },
+    "endings": {
+      "additionalProperties": {
+        "maxLength": 64,
+        "minLength": 1,
+        "type": "string"
+      },
+      "propertyNames": {
+        "enum": [
+          "warm",
+          "quiet",
+          "repair",
+          "uneasy",
+          "edge",
+          "goodbye"
+        ]
+      },
+      "title": "Endings",
+      "type": "object"
+    },
+    "objects": {
+      "patternProperties": {
+        "^[a-zA-Z0-9_-]{1,80}$": {
+          "maxItems": 4,
+          "minItems": 4,
+          "prefixItems": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "type": "array"
+        }
+      },
+      "title": "Objects",
+      "type": "object"
+    }
+  },
+  "required": [
+    "opening",
+    "firstLine",
+    "return",
+    "fragile",
+    "linger",
+    "recovery",
+    "edge",
+    "farewell",
+    "close",
+    "endings",
+    "objects"
+  ],
+  "title": "DateSettings",
+  "type": "object"
+}

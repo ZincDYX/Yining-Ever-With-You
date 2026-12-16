@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:StoryBook",
+  "additionalProperties": false,
+  "properties": {
+    "format": {
+      "const": "yining.canon.v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "revision": {
+      "minimum": 0,
+      "title": "Revision",
+      "type": "integer"
+    },
+    "finals": {
+      "patternProperties": {
+        "^[a-zA-Z0-9_-]{1,80}$": {
+          "maxLength": 6000,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "title": "Finals",
+      "type": "object"
+    }
+  },
+  "required": [
+    "format",
+    "revision",
+    "finals"
+  ],
+  "title": "StoryBook",
+  "type": "object"
+}

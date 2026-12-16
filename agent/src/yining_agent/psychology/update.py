@@ -3,6 +3,8 @@
 from datetime import datetime
 from math import exp
 
+from ..story import DATES
+
 from .models import DEFAULT, Appraisal, PsychologicalState, PsychologyConfig
 from .policy import ExpressionPolicy
 
@@ -53,11 +55,27 @@ class StateUpdater:
         g = self.config.gains
         relation = dict(state.relationship)
         trait = state.traits["attachment_anxiety"]
+        if event.kind == "overnight":
+            # One explicit chapter transition, independent of the real time spent offline.
+            k = DATES.recovery
+            affect = {name: v + k * (self.config.affect[name] - v) for name, v in state.affect.items()}
+            for name in ("cognitive_jealousy", "emotional_jealousy"):
+                relation[name] += k * .5 * (self.config.relationship[name] - relation[name])
+            if relation["trust"] <= DATES.edge:
+                worry = .18 + .16 * trait
+                for name in ("anxiety", "negative_affect", "sadness"):
+                    affect[name] = _clip(max(affect[name], state.affect[name]) + worry)
+                affect["joy"] = _clip(min(affect["joy"], state.affect["joy"]) - worry)
+                relation["cognitive_jealousy"] = _clip(state.relationship["cognitive_jealousy"] + worry / 2)
+            return self._next(state, state.updated_at, relation, affect, event.event_id)
         evidence = event.certainty * event.relationship_relevance * event.intensity
         positive = evidence * max(0, event.goal_congruence)
         loss = evidence * max(0, -event.goal_congruence)
         confirmed = event.status == "confirmed" and bool(event.evidence_refs)
-        repair = positive if confirmed and event.kind == "clarification" else 0
+        repair = positive if confirmed and event.kind in ("clarification", "denial", "apology") else 0
+        if confirmed:
+            delta = {"betrayal": -.31, "recall": .055, "apology": .025}.get(event.kind, 0.)
+            relation["trust"] = _clip(relation["trust"] + delta)
         if confirmed and event.kind in ("breach", "fulfillment"):
             relation["trust"] = _clip(relation["trust"] + g.trust * (positive - loss))
 

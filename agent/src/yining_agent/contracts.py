@@ -123,7 +123,7 @@ class WorldSnapshot(Data):
 
 class TurnInput(Data):
     text: Text
-    source: Literal["text", "asr"]
+    source: Literal["text", "asr", "gaze", "point"]
     confidence: Unit | None = None
     timestamp: AwareDatetime | None = None
 
@@ -134,6 +134,7 @@ class Session(Data):
 
 
 class TurnRequest(Session):
+    date_number: int = Field(default=0, ge=0)
     protocol_version: Literal["1.0"]
     request_id: Id
     turn_id: Id

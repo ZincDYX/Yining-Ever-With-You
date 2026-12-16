@@ -106,6 +106,14 @@ def grounded(req: TurnRequest, records: list[MemoryRecord], op: str, expression,
             return say("知道了，你不喝茶。那下次可以考慮水。")
         return say(f"原來你喜歡{claim.value}呀。")
     kind = classify(s)
+    if kind == "betrayal":
+        return say("這句話讓我很難過。我想先停一下，再決定怎麼面對。")
+    if kind == "attraction":
+        return say("聽到這句，我有點不安。你願意說說，那份好感對你是什麼嗎？")
+    if kind == "denial":
+        return say("好，我聽懂你的意思了。謝謝你願意把話說清楚。")
+    if kind == "apology":
+        return say("我聽到了。比起保證，我更想慢慢看到我們做得到的事。")
     if kind == "promise":
         return say("好呀，說好了，一起看書。")
     if kind == "fulfillment":

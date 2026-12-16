@@ -216,6 +216,12 @@ class MemoryStore(Database):
         """Purge record and revisions. Receipts contain only opaque IDs and operations."""
         cur = db.execute("DELETE FROM mem_records WHERE profile_id=? AND id=?",
                          (profile_id, memory_id))
+        if cur.rowcount:
+            removed = {memory_id}
+            for item in reversed(self._all(db, profile_id)):
+                if item.kind == "relationship" and removed.intersection(item.related_event_ids):
+                    db.execute("DELETE FROM mem_records WHERE id=? AND profile_id=?", (item.id, profile_id))
+                    removed.add(item.id)
         return cur.rowcount > 0
 
     def clear(self, db: Connection, profile_id: str) -> None:

@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:DateCommand",
+  "additionalProperties": false,
+  "properties": {
+    "profile_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "session_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Session Id",
+      "type": "string"
+    },
+    "day": {
+      "minimum": 0,
+      "title": "Day",
+      "type": "integer"
+    },
+    "command": {
+      "enum": [
+        "start",
+        "end",
+        "next"
+      ],
+      "title": "Command",
+      "type": "string"
+    }
+  },
+  "required": [
+    "profile_id",
+    "session_id",
+    "day",
+    "command"
+  ],
+  "title": "DateCommand",
+  "type": "object"
+}

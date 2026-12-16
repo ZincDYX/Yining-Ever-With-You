@@ -18,6 +18,8 @@ from .contracts import (ACTIONS, ROOT, ActionResult, Data, Id, Receipt, Session,
 from .coordinator import Coordinator, scrub
 from .memory import MemoryStore
 from .providers import configured_provider
+from . import dates
+from .story import ACTIVE, DateCommand, DateView, Heard, parse_content
 
 
 class Edit(Data):
@@ -83,7 +85,16 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                 return JSONResponse({"detail": "length_required_or_too_large"}, status_code=413)
             if not request.headers.get("content-type", "").startswith("application/json"):
                 return JSONResponse({"detail": "json_required"}, status_code=415)
-        result = await call_next(request)
+        # Pin a validated edition for a whole request, including operations on worker threads.
+        try:
+            edition = parse_content((ROOT / "config/story.json").read_bytes())
+        except (OSError, ValueError):
+            return JSONResponse({"detail": "invalid_story_config"}, status_code=503)
+        handle = ACTIVE.set(edition)
+        try:
+            result = await call_next(request)
+        finally:
+            ACTIVE.reset(handle)
         result.headers["Cache-Control"] = "no-store"
         return result
 
@@ -94,7 +105,22 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     @app.get("/health")
     def health():
         return dict(provider=core.provider.name, mode=mode, protocol_version="1.0",
-                    source=source, status="ok", local_voice_enabled=local_voice_enabled)
+                    source=source, status="ok", local_voice_enabled=local_voice_enabled, story_revision=ACTIVE.get()[0].revision)
+
+    @app.get("/v1/dates", response_model=DateView)
+    def date_view(profile_id: Id):
+        with store.transaction() as db:
+            return dates.snapshot(core, db, profile_id)
+
+    @app.post("/v1/dates", response_model=DateView)
+    def date_action(body: DateCommand):
+        with store.transaction() as db:
+            return dates.transition(core, db, body)
+
+    @app.post("/v1/dates/heard")
+    def confirm_line(body: Heard):
+        with store.transaction() as db:
+            return dates.heard(core, db, body)
 
     @app.get("/v1/capabilities")
     def capabilities():
@@ -155,6 +181,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         with store.transaction() as db:
             if not store.delete(db, profile_id, memory_id):
                 raise HTTPException(404)
+            db.execute("UPDATE dates SET phase='playing',ending='' WHERE profile=?", (profile_id,))
             scrub(db, profile_id)
             return {"deleted": True}
 
@@ -162,6 +189,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     def clear(body: Clear):
         with store.transaction() as db:
             store.clear(db, body.profile_id)
+            db.execute("UPDATE dates SET phase='playing',ending='' WHERE profile=?", (body.profile_id,))
             scrub(db, body.profile_id)
             return {"cleared": True}
 
@@ -169,6 +197,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     def reset(body: Clear):
         with store.transaction() as db:
             store.reset(db, body.profile_id)
+            db.execute("DELETE FROM dates WHERE profile=?", (body.profile_id,))
             db.execute("DELETE FROM turns WHERE profile=?", (body.profile_id,))
             return {"reset": True}
 

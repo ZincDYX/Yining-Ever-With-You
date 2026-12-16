@@ -13,6 +13,8 @@ from .contracts import CATALOG, RULES, ActionResult, Receipt, TurnPlan, TurnRequ
 from .memory import MemoryStore, parse_statement
 from .planning import MISSING, grounded, present, say, validate
 from .psychology import Psychology, classify
+from . import dates
+from .story import ACTIVE
 
 
 def conflict(reason: str):
@@ -32,6 +34,10 @@ def migrate(store):
             profile TEXT, session TEXT, turn TEXT, request TEXT, digest TEXT,
             status TEXT, started REAL, plan TEXT, trace TEXT,
             PRIMARY KEY(profile,turn), UNIQUE(profile,request))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS dates (
+            profile TEXT PRIMARY KEY, day INTEGER, phase TEXT, ending TEXT)""")
+        if "date_number" not in {r[1] for r in db.execute("PRAGMA table_info(turns)")}:
+            db.execute("ALTER TABLE turns ADD COLUMN date_number INTEGER NOT NULL DEFAULT 0")
         db.execute("""CREATE TABLE IF NOT EXISTS steps (
             profile TEXT, turn TEXT, step INTEGER, action TEXT, state TEXT,
             revision INTEGER, receipt TEXT, event TEXT, receipt_digest TEXT,
@@ -51,6 +57,7 @@ class Coordinator:
         self.pending = {}
 
     def prepare(self, db, req):
+        dates.require_date(db, req)
         profile, turn = req.profile_id, req.turn_id
         now = self.store.now().timestamp()
         db.execute("""UPDATE turns SET status='timed_out'
@@ -65,18 +72,24 @@ class Coordinator:
         if db.execute("SELECT 1 FROM turns WHERE profile=? AND status IN ('pending','acting')",
                       (profile,)).fetchone():
             conflict("turn_in_progress")
-        db.execute("INSERT INTO turns VALUES(?,?,?,?,?,'pending',?,NULL,NULL)",
-                   (profile, req.session_id, turn, req.request_id, digest(req), now))
+        db.execute("INSERT INTO turns VALUES(?,?,?,?,?,'pending',?,NULL,NULL,?)",
+                   (profile, req.session_id, turn, req.request_id, digest(req), now, req.date_number))
         return None
 
-    def evidence(self, db, req):
-        text = req.input.text
+    def evidence(self, db, req, event=None, prior=None):
+        text = "" if req.input.source in ("gaze", "point") else req.input.text
         args = (db, req.profile_id, req.session_id, req.turn_id, text)
         op = (self.store.learn(*args) if self.mode != "NoMemory"
               else parse_statement(text).operation)
-        if op in ("DELETE", "CORRECT") or classify(text) == "clarification":
+        if op in ("DELETE", "CORRECT") or classify(text) in ("clarification", "denial"):
             scrub(db, req.profile_id, req.turn_id)
-        state = self.psy.react(*args, mode=self.mode)
+        topic = ""
+        if event and prior:
+            topic = "d" + str(req.date_number) + "_" + prior.value
+            if any(m.key == topic and m.value == event for m in self.store.list(db, req.profile_id)):
+                event = None
+        state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
+                               parent=prior.id if event else None)
         return op, state, self.psy.express(state)
 
     async def turn(self, req: TurnRequest) -> TurnPlan:
@@ -89,7 +102,10 @@ class Coordinator:
                 return old
             # Rehearse evidence under a savepoint. No SQLite lock survives an await.
             db.execute("SAVEPOINT preview")
-            op, state, expression = self.evidence(db, req)
+            p = event = prior = None
+            if req.date_number:
+                p, event, prior = dates.story_action(req, self.store.list(db, profile), self.store.now())
+            op, state, expression = self.evidence(db, req, event, prior)
             db.execute("ROLLBACK TO preview")
             db.execute("RELEASE preview")
             rows = self.store.explain(db, profile, req.input.text, self.mode)
@@ -98,7 +114,8 @@ class Coordinator:
         label = self.provider.name
         needs_provider = False
         error = ""
-        p = grounded(req, records, op, expression, self.store.now())
+        if p is None:
+            p = grounded(req, records, op, expression, self.store.now())
         retrieval_ms = round((time.perf_counter() - started) * 1000, 3)
         try:
             if p is None:
@@ -129,7 +146,7 @@ class Coordinator:
             if not current or current[0] != "pending":
                 conflict("stale_turn")
             if not error:
-                op, state, expression = self.evidence(db, req)
+                op, state, expression = self.evidence(db, req, event, prior)
             plan = present(req, p, expression, label)
             for index, action in enumerate(plan.actions):
                 db.execute("INSERT INTO steps VALUES(?,?,?,?,'planned',?,NULL,NULL,NULL)",
@@ -144,7 +161,9 @@ class Coordinator:
                                           reason=c.reason, selected=c.selected) for c in rows[:20]],
                          error=error, retrieval_ms=retrieval_ms, elapsed_ms=elapsed,
                          summary=f"{label} / {op} / {expression.strategy} / {len(records)} refs / {elapsed} ms")
-            if op in ("DELETE", "CORRECT") or classify(req.input.text) == "clarification":
+            if prior:
+                trace.update(story_ref=prior.id, story_event=event)
+            if op in ("DELETE", "CORRECT") or classify(req.input.text) in ("clarification", "denial"):
                 trace.update(retrieved=[], candidates=[], relationship_delta={})
             db.execute("UPDATE turns SET status=?,plan=?,trace=? WHERE profile=? AND turn=?",
                        ("acting" if plan.actions else "done", plan.model_dump_json(), json.dumps(trace), *key))
@@ -163,6 +182,7 @@ class Coordinator:
 
     def result(self, r: ActionResult) -> Receipt:
         """Accept progress or one terminal receipt. A late event cannot trigger new speech."""
+        _, _, _, DATES = ACTIVE.get()
         key = (r.profile_id, r.turn_id)
         with self.store.transaction() as db:
             t = db.execute("SELECT * FROM turns WHERE profile=? AND turn=? AND session=?",
@@ -216,6 +236,11 @@ class Coordinator:
                     speech = f"我指的是{name}。" if action.type == "point_at" else f"我看到{name}了。"
                     shared = f"我們一起看過{name}。"
                 if self.mode != "NoMemory":
+                    if (t["date_number"] and action.type == "inspect" and action.target_id in DATES.objects
+                            and not late and "player" in event.participants):
+                        known = dates.heard_records(self.store.list(db, r.profile_id))
+                        again = any(m.value == action.target_id for m in known)
+                        speech = DATES.objects[action.target_id][int(again)]
                     self.store.observe(db, r.profile_id, r.session_id, r.turn_id, event_id=event_id,
                                        action_id=r.action_id, actor=event.actor, target_id=event.target_id,
                                        action=event.action, participants=event.participants,
