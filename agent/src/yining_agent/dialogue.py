@@ -98,7 +98,15 @@ class Dialogue:
                 query += " " + decision.prior.value
             # Look up durable IDs before the preview. Preview IDs cannot be cited.
             rows = core.store.explain(db, profile, query, core.mode)
-            candidates = semantic.valid_records([c.memory for c in rows if c.selected])
+            candidates = semantic.valid_records([c.memory for c in rows if c.selected
+                                                  and (core.provider.notes or c.memory.kind != "note")])
+            if core.provider.notes and frame.note != "none":
+                # A semantically requested pet or goal can have no character
+                # overlap with the stored quote and otherwise miss the top six.
+                note = next((c.memory for c in rows if c.memory.kind == "note" and c.memory.key == frame.note
+                             and c.memory.status == "active" and c.memory.valid_from <= now), None)
+                if note:
+                    candidates = [note] + [m for m in candidates if m.id != note.id]
             if decision.prior:
                 candidates = [decision.prior] + [m for m in candidates if m.id != decision.prior.id]
             db.execute("SAVEPOINT proposed")
@@ -182,6 +190,6 @@ class Dialogue:
             trace["summary"] = (f"{label} / {decision.event or '-'} / {op} / {expression.strategy}"
                                 f" / {len(plan.memory_refs)} refs / {trace['elapsed_ms']} ms")
             core.finish(db, req, plan, trace)
-            if not trace["error"]:
+            if not trace["error"] and decision.reason not in ("review_declined", "unreliable_input"):
                 self.remember(req, plan, decision)
             return plan

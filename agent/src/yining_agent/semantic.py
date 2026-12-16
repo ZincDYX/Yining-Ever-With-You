@@ -126,6 +126,10 @@ def decide(frame, req, records, now, allow_notes):
     if kind in STORY_EVENTS:
         if prior and (kind == "forgot" or frame.speaker == "self"):
             result.event, result.prior = kind, prior
+            # The player already heard the answer. Do not replay the
+            # inspection animation and the next chapter on top of it.
+            if frame.action == "inspect":
+                result.action = None
         else:
             result.reason = "no_confirmed_story_or_assertion"
         return result
@@ -153,7 +157,7 @@ def decide(frame, req, records, now, allow_notes):
             else:
                 result.reason = "unsupported_preference"
         elif (allow_notes and frame.note != "none" and frame.operation != "temporary"
-              and len(quote) <= 64 and not PRIVATE.search(quote)):
+              and len(quote) <= 64 and not PRIVATE.search(text)):
             result.note, result.quote = frame.note, quote
             result.statement = Statement(operation=frame.operation.upper())
     return result

@@ -45,7 +45,7 @@ promise 僅指約好共同看書；breach 是承認故意違約，clarification 
 對照 told 中確實播完的故事。玩家說對細節為 recall，明確說錯為 mistake。已知答案又問才是 forgot。要求重播、沒聽清或好奇後續用 action repeat、continue，event none。
 confidence 是 0 到 1 的判斷把握。quote 複製本輪支撐事件或偏好的最短完整原文，保留主語、否定詞與原字形，無則空字串。
 operation 僅限玩家清楚自述的偏好或非敏感日常。首次 add、並存 merge、改變 update、明確糾錯 correct、這次想要 temporary。提問、隨口一提和第三人不寫。
-preference 從列出的標準值擇一，或空字串。其他能長期記住的寵物、愛好、飲食、習慣或願望可選 note，禁止個資、秘密、健康資訊。無則 none。
+preference 從列出的標準值擇一，或空字串。其他能長期記住的寵物、愛好、飲食、習慣或願望可選 note，禁止個資、秘密、健康資訊。詢問此類記憶時也標明 note，operation 為 none。無則 none。
 search 用不超過40字繁體關鍵詞改寫本輪檢索需求，必要時包含物件 ID。historical 只有詢問已改變的舊偏好時為 true。
 target 填清楚對應的物件 ID，無則空字串。action 依當前明確請求，介紹物件可 inspect、指給玩家看 point_at。禁止猜測電源、模糊指代、否定或提及即執行。其餘用 none。"""
 

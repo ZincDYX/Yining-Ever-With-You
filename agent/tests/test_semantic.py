@@ -135,6 +135,43 @@ def test_freeform_note_and_memory_erasure(machine):
     assert not c.get(MEM).json()["items"]
 
 
+def test_previous_notes_are_not_sent_when_disabled(machine):
+    c, play, calls = machine
+    text = "我养了只叫豆包的猫"
+    play(text, frame(text, note="pet", operation="add"))
+    c.app.state.core.provider.notes = False
+    play("宠物呢", frame(search="猫"), session_id="fresh")
+    assert not calls[-1]["evidence"] and not calls[-1]["recent"]
+    assert len(c.get(MEM).json()["items"]) == 1
+
+
+def test_semantic_note_lookup_beats_unrelated_preferences(machine):
+    c, play, calls = machine
+    text = "我领养的边牧叫芝麻"
+    play(text, frame(text, note="pet", operation="add"))
+    for value in ("紅茶", "咖啡", "烏龍茶", "水", "綠茶", "奶茶"):
+        text = "我也喜欢" + value
+        play(text, frame(text, preference=value, operation="merge"))
+    play("那个毛孩子叫什么来着", frame(speaker="question", note="pet"),
+         answer("是芝麻呀。", refs=["m0"]), session_id="new")
+    assert len(calls[-1]["evidence"]) == 6
+    assert "芝麻" in calls[-1]["evidence"][0]["content"]
+
+
+def test_correction_removes_invalid_context_and_avoids_stale_history(machine):
+    c, play, calls = machine
+    play("我最常点红茶", frame("我最常点红茶", preference="紅茶", operation="add"))
+    text = "我刚才讲反了，我一直都选咖啡"
+    play(text, frame(text, preference="咖啡", operation="correct"))
+    assert not calls[-1]["recent"] and calls[-1]["proposed"]["operation"] == "CORRECT"
+    play("之前我选哪杯", frame(search="飲品", historical=True))
+    # The cup still exists in the room. Only its association with the player is invalid.
+    assert any(o["name"] == "紅茶" for o in calls[-1]["scene"]["objects"])
+    assert not calls[-1]["recent"]
+    assert [m["content"] for m in calls[-1]["evidence"]] == ["玩家自述飲品偏好「咖啡」"]
+    assert list(m["value"] for m in c.get(MEM).json()["items"]) == ["咖啡"]
+
+
 def test_a_story_requires_completed_playback(machine):
     c, play, calls = machine
     base = dict(profile_id="fixture", session_id="session_01")
