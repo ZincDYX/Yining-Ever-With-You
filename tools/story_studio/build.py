@@ -28,16 +28,23 @@ def thumbnail():
         return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
 
 
-def build(output):
+def render():
+    from rehearse import simulate
     config = {name: json.loads((ROOT / "config" / f"{name}.json").read_text("utf-8"))
-              for name in ("character", "scenario", "objects")}
+              for name in ("character", "scenario", "objects", "dates", "story", "psychology")}
+    config["trials"] = simulate()
     if config["character"]["identity"]["id"] != "shen_yining" or config["scenario"]["id"] != "first_home_visit":
         raise ValueError("This notebook requires Shen Yining's first home visit")
     page = (HERE / "index.html").read_text("utf-8")
-    for asset in ("studio.css", "window.svg", "chapters.js", "model.js", "brief.js", "studio.js"):
+    for asset in ("studio.css", "window.svg", "chapters.js", "model.js", "brief.js", "sync.js", "studio.js"):
         page = page.replace("{{" + asset + "}}", (HERE / asset).read_text("utf-8"))
     page = page.replace("{{portrait}}", thumbnail())
     page = page.replace("{{baseline}}", json.dumps(config, ensure_ascii=False).replace("<", r"\u003c"))
+    return page
+
+
+def build(output):
+    page = render()
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(page, encoding="utf-8")
     print(output.resolve())

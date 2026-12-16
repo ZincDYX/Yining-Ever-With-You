@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
 <title>以寧手记 · Ever With You</title>
 <style>{{studio.css}}</style>
 </head>
@@ -20,11 +20,13 @@
   </div>
   <nav aria-label="工作区">
     <button id="write" data-icon="pen" aria-pressed="true">写作台</button>
+    <button id="dates" data-icon="moon" aria-pressed="false">约会预演</button>
     <button id="team" data-icon="team" aria-pressed="false">团队对齐</button>
   </nav>
   <div class="actions">
     <span id="saved"></span>
     <button id="file" data-icon="folder" aria-label="文件与备份"><span>文件</span></button>
+    <button id="sync" class="border" data-icon="save">保存定稿</button>
     <button class="solid" id="share" data-icon="share" aria-label="导出团队版">导出<span>团队版</span></button>
   </div>
 </header>
@@ -65,6 +67,7 @@
 </div>
 <button id="shade" hidden aria-label="收起目录"></button>
 <main id="brief" hidden></main>
+<main id="rehearse" hidden></main>
 <dialog id="dialog" aria-labelledby="dlgTitle">
   <div class="row"><h2 id="dlgTitle"></h2><button id="close" aria-label="关闭" data-icon="x"></button></div>
   <div id="content"></div>
@@ -78,6 +81,7 @@ const base = {{baseline}};
 {{chapters.js}}
 {{model.js}}
 {{brief.js}}
+{{sync.js}}
 {{studio.js}}
 </script>
 </body>

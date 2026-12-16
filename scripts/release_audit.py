@@ -57,7 +57,7 @@ def check_public_tree(issues):
             issues.append("ignored file tracked in HEAD " + name)
 
 
-def scan():
+def scan(*, branch="main"):
     issues = []
     if git("remote", "get-url", "origin").decode().strip() != ORIGIN:
         issues.append("unexpected remote")
@@ -68,8 +68,8 @@ def scan():
     check_public_tree(issues)
     if git("rev-parse", "--show-object-format").strip() != b"sha1":
         issues.append("unexpected object format")
-    if git("branch", "--show-current").strip() != b"main":
-        issues.append("run the release audit on main")
+    if git("branch", "--show-current").decode().strip() != branch:
+        issues.append("run the release audit on " + branch)
     if git("status", "--porcelain"):
         issues.append("working tree not clean")
     for address in git("log", "HEAD", "--format=%ae%n%ce").splitlines():

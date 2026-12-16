@@ -28,6 +28,13 @@ const allFields = state => pages(state).flatMap(c=>c.fields);
 function issue(f, value) {
   const s=value.trim();
   if(!s) return "";
+  if(f.id==="duration" && !["一年","1年","一周年","一週年"].includes(s)) return "开场是一周年，请保留一年或留空。";
+  if(f.kind==="age" && s.length>3) return "请填写合理的成年年龄。";
+  if(f.kind==="prop" && (s.split("\n").length!==4 || s.split("\n").some(x=>!x.trim() || len(x.trim())>64)))
+    return "每件物品需写四行，每行 1 到 64 字。";
+  if(f.kind==="ending" && !/^[^｜\n]{1,10}｜[^｜\n]+$/.test(s)) return "请按「标题｜台词」写一行，标题不超过 10 字。";
+  if(f.sample && f.kind!=="prop" && len(s)>64) return "游戏字幕最多 64 字。";
+  if(!f.custom && !f.private && len(s)>6000) return "定稿最多 6000 字，长文可写在自由页。";
   if(f.kind==="age" && (!/^[1-9][0-9]*$/.test(s) || !Number.isSafeInteger(Number(s)) || Number(s)<18))
     return "年龄须是 18 或以上的整数，也可以留白。";
   if(["list","append"].includes(f.kind) && textLines(s).some(x=>len(x)>600))
@@ -53,9 +60,10 @@ function validate(raw) {
   for(const [id,a] of Object.entries(raw.answers)) {
     const f=known.get(id);
     if(!f || !a || typeof a.text!=="string" || !["draft","talk","final"].includes(a.stage) ||
-       (f.private && a.stage!=="draft") || (a.stage!=="draft" && !a.text.trim()) ||
-       (a.stage==="final" && issue(f,a.text))) invalid();
-    out.answers[id]={text:a.text,stage:a.stage};
+       (f.private && a.stage!=="draft") || (a.stage!=="draft" && !a.text.trim())) invalid();
+    // Keep every word when an older notebook predates the anniversary and subtitle limits.
+    const needsReview=a.stage==="final" && issue(f,a.text);
+    out.answers[id]={text:a.text,stage:needsReview?"draft":a.stage};
   }
   out.revision=raw.revision;
   return out;

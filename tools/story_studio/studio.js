@@ -47,7 +47,12 @@ function problem(message) {
 function load() {
   try {
     last=localStorage.getItem(key);
-    if(last) book=validate(JSON.parse(last));
+    if(last) {
+      const raw=JSON.parse(last);
+      book=validate(raw);
+      if(Object.keys(raw.answers).some(id=>raw.answers[id].stage!==book.answers[id].stage))
+        notify("部分旧定稿与新规则冲突，文字已保留为私人草稿。");
+    }
     active=Math.max(0,Math.min(Number.parseInt(localStorage.getItem(key+".page"),10)||0,pages(book).length-1));
     el("saved").innerHTML=icon("done")+(last?"已存本机":"本机自动保存");
   } catch {
@@ -151,11 +156,13 @@ function statusHTML(f,a) {
 }
 function fieldHTML(f) {
   const a=answer(f.id);
-  const help=f.private?"仅保存在私人手记和备份":roleList(f.roles)+(f.bind?"　·　定稿可导出配置":"");
+  const help=f.private?"仅保存在私人手记和备份":roleList(f.roles)+(f.custom?"":"　·　"+mapping(f));
+  const sample=f.sample?`<details class="example"><summary>查看游戏当前台词</summary>
+    <div>${esc(published.finals[f.id]||f.sample)}</div><button data-sample="${f.id}">以这版为起点</button></details>`:"";
   const objects=f.objects?`<div class="small intro">${f.objects.join("　·　")}</div>`:"";
   return `<section class="entry" id="entry-${f.id}">
     <div class="row"><label for="text-${f.id}">${f.core?'<span class="core">关键</span>':""}${esc(f.title)}</label>${statusHTML(f,a)}</div>
-    <textarea id="text-${f.id}" data-field="${f.id}" rows="${f.lines || 4}" ${f.kind==="age"?'inputmode="numeric"':""}
+    ${sample}<textarea id="text-${f.id}" data-field="${f.id}" rows="${f.lines || 4}" ${f.kind==="age"?'inputmode="numeric"':""}
        aria-describedby="help-${f.id} err-${f.id}" placeholder="${esc(f.prompt)}"></textarea>
     <div class="meta"><span id="help-${f.id}">${icon(f.private?"lock":"team")}${help}</span><span id="size-${f.id}"></span></div>
     ${objects}<div class="warning" id="err-${f.id}" role="alert" hidden></div>
@@ -245,6 +252,8 @@ el("next").onclick=()=>{
 };
 function view(team) {
   drawer(false);
+  el("rehearse").hidden=true;
+  el("dates").setAttribute("aria-pressed",false);
   el("workspace").hidden=team;
   el("brief").hidden=!team;
   el("write").setAttribute("aria-pressed",!team);
@@ -316,7 +325,7 @@ function shareDialog() {
   };
 }
 function privacy() {
-  modal("写作和分享",`<p>八章可以任意跳着写。标「关键」的是建议优先写的题，其他想法都可以慢慢补。</p>
+  modal("写作和分享",`<p>各章可以任意跳着写。标「关键」的是建议优先写的题，其他想法都可以慢慢补。</p>
     <h3>每一题单独决定</h3>
     <p>私人草稿只有本机和私人备份里可见。待讨论可以给队友提意见。已定稿可作为制作依据。改字后，该条会自动转回草稿。</p>
     <p>问题下方的 A、B、C 分别代表角色与记忆、场景交互、语音表演。自由页定稿或提交讨论后面向全组。</p>
@@ -370,7 +379,8 @@ function files() {
     ${option("backup","save","下载私人备份 · JSON","包含全部草稿、私人页和确认状态，请勿作为团队版发送。")}
     ${option("restore","folder","从备份恢复","选择此前下载的私人 JSON 文件，确认后再替换。")}
     ${previous?option("previous","refresh","找回上次导入前的手记","保留最近一次导入前的版本。"):""}
-    ${option("settings","book","导出 Agent 配置","仅包含原始配置和已定稿且可映射的字段。")}
+    ${option("saveSettings","save","保存定稿到项目","包含游戏台词、物品、结局与角色设定。")}
+    ${option("settings","book","另存基础角色与情境","兼容旧版的独立文件，不含约会脚本。")}
     ${option("guide","lock","使用与隐私","自动保存、草稿状态和团队版的区别。")}<p id="fileErr" class="warning" role="alert"></p>`);
   el("backup").onclick=()=>{
     download("以寧-私人备份-"+fileTime()+".json",JSON.stringify(book,null,2),"application/json");
@@ -380,6 +390,7 @@ function files() {
   el("restore").onclick=()=>el("import").click();
   if(previous) el("previous").onclick=()=>loadBackup(localStorage.getItem(key+".previous"));
   el("settings").onclick=configDialog;
+  el("saveSettings").onclick=syncDialog;
   el("guide").onclick=privacy;
 }
 function loadBackup(raw) {
@@ -391,7 +402,7 @@ function loadBackup(raw) {
   }
   const n=allFields(restored).filter(f=>restored.answers[f.id]?.text.trim()).length;
   modal("确认恢复手记",`<p>选中的备份有 ${n} 条文字，${restored.extra.length} 个自由页。恢复将替换当前 ${count(allFields(book))} 条文字。</p>
-    <p>将保留导入前的版本，可在「文件」中找回。建议先下载当前备份。</p>
+    <p>将保留导入前的版本，可在「文件」中找回。与一周年或字幕限制冲突的旧定稿将保留为草稿。</p>
     <div class="toolbar"><button id="cancelImport">取消</button><button id="confirmImport" class="solid">确认替换</button></div><p id="fileErr" role="alert"></p>`);
   el("cancelImport").onclick=files;
   el("confirmImport").onclick=()=>{
@@ -441,7 +452,14 @@ function adapt(){
 document.addEventListener("click",e=>{
   const button=e.target.closest("button");
   if(!button) return;
-  const {go,card:idx,jump,role:r}=button.dataset;
+  const {go,card:idx,jump,role:r,sample}=button.dataset;
+  if(sample) {
+    const node=el("text-"+sample);
+    if(node.value.trim() && !confirm("将用当前游戏台词替换本题文字，继续吗？")) return;
+    node.value=published.finals[sample]||eligible.get(sample).sample;
+    updateField(node);
+    node.focus();
+  }
   if(go!==undefined) editor(Number(go));
   if(idx!==undefined) showCard(Number(idx));
   if(jump) goTo(jump);
@@ -451,6 +469,8 @@ el("shuffle").onclick=()=>showCard(card+1);
 el("fromCard").onclick=()=>freePage(undefined,current().prompts[card]);
 el("write").onclick=()=>{if(el("workspace").hidden) editor(active);};
 el("team").onclick=()=>teamView();
+el("dates").onclick=()=>{rehearse();window.scrollTo(0,0);};
+el("sync").onclick=syncDialog;
 el("profile").onclick=profile;
 el("file").onclick=files;
 el("share").onclick=shareDialog;
@@ -468,5 +488,6 @@ document.addEventListener("keydown",e=>{
 window.addEventListener("resize",adapt);
 new ResizeObserver(()=>document.querySelectorAll(".entry textarea").forEach(resize)).observe(el("paper"));
 load();
+seedSettings();
 adapt();
 editor(active);
