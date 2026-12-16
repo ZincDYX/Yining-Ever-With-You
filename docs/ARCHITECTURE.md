@@ -1,5 +1,17 @@
 # 從一句話到下一次見面
 
+## 創作資料與玩家資料
+
+[創作台](../tools/story_studio/serve.py) 只在本機提供手記與一個寫入端點。只收當前來源、指定標頭與符合 [StoryBook](../protocols/StoryBook.schema.json) 和 [領域校驗](../agent/src/yining_agent/story.py) 的新舊版本。比對舊稿、核對版號並以臨時檔原子替換 `config/story.json`。自由頁、作者秘密、草稿與討論稿沒有寫入路徑。同步 Git 透過獨立命令進行。
+
+每個 API 請求固定使用同一份定稿。角色身分、語氣、目標與共同前史疊加到 `character.json` 與 `scenario.json` 的基礎值。物品的四行分別是初次介紹、後續介紹、記對和記錯的完整陳述。遊戲附的台詞是可替換的編劇示例。日常、重要人物、弱點、稱呼、外貌與聲音可作為聊天模型參考。其餘敘事供團隊製作，劇本不會生成虛假的玩家回憶。
+
+## 約會協議
+
+`GET /v1/dates?profile_id=…` 恢復存檔。`POST /v1/dates` 接受 [DateCommand](../protocols/DateCommand.schema.json) 並回傳 [DateView](../protocols/DateView.schema.json)。依次使用 start、end、next，必須帶當前日號。進行中或過期的輪次不可推進。Unity 的 TurnRequest 帶 date_number，0 保留給尚未開啟約會的工具或評測。
+
+`gaze` 與 `point` 透過同一套可見性、距離、能力及時效檢查觸發 inspect。成功回執要有兩人參與才建立共同觀察。單次查看的介紹完成後，Unity 再送 [Heard](../protocols/Heard.schema.json) 至 `POST /v1/dates/heard`。它只能證明已呈現字幕或播完語音。中斷、失敗、缺席、過期回執與未確認講述不產生重問懲罰。變更物品腳本後，舊版本不能作為新台詞已講過的證據。刪除觀察會一起刪除所衍生的講述與反應，再從其餘資料重算。
+
 此原型把數位生命的連續性限定為可檢驗的狀態、記憶與身體表現。它無法證明意識、感受或真人關係。平常使用本機規則，明確選用 chat 才會呼叫語言模型。即使選用 chat，涉及記憶、身分、隱私及場景的確定性分支仍標為 local:grounded。
 
 ```mermaid

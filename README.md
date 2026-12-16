@@ -27,6 +27,12 @@ If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the f
 - `.\scripts\play.ps1 -Sim` or F6 enables simulated aiming with Space. `.\scripts\play.ps1 -XR` requests PCVR with an active OpenXR runtime. Planned controls use the right trigger and grip, left stick and left primary button. Headset and controller support is unverified.
 - Text only with a separate simulated world and save file is available via `.\scripts\start-agent.ps1 -Cli`. Type `/list`, `/clear` or `/quit`. For the Editor, run `.\scripts\start-agent.ps1` in one terminal and `.\scripts\unity.ps1 open` in another. Play `Assets/Scenes/YiningDemo.unity`. Use `CharacterTest.unity` for isolated character controls.
 
+## Anniversary visits and writing
+
+Choose **開始約會** to start your first home visit on your first anniversary. Aim at a prop for 2.4 seconds or point to it directly. Camera direction approximates attention. End the day with **結束今天** and choose **下一次約會** to advance. Relaunching resumes the current visit. Five daily outcomes allow another visit. The farewell ending requires a confirmed profile reset to start over.
+
+After setup, open [scripts/studio.cmd](scripts/studio.cmd) to write and preview eight example interactions on loopback port 8766. The editor is in Chinese. Only selected final entries go into [config/story.json](config/story.json). The Agent reads revisions on the next request. Drafts stay in that browser. Back them up before moving from a standalone file to the local editor. Review the public diff in [scripts/sync-story.cmd](scripts/sync-story.cmd) before typing `PUSH` on your existing feature branch. See the [Chinese authoring guide](README.zh-CN.md).
+
 ## What persists
 
 ```text

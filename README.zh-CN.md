@@ -4,7 +4,7 @@
 
 *Every moment with you becomes a part of her.*
 
-这是你第一次来沈以寧家。告诉她你喜欢乌龙茶，一起看一本书。退出后再来，问她上次看的书。把饮料偏好改成红茶，观察下一次她会指向哪只杯子。
+交往一周年，沈以寧第一次邀请你到她家。把准星停在桌上的书上，听她讲一段往事。结束今天再来，试着说出是谁送的书，或问她「後來呢？」。
 
 **0.1.0 · Windows x64 桌面原型**。同一播放器提供桌面交互、模拟射线与实验性 OpenXR 模式。仓库包含 Unity 工程、完整 VRM 和本地 Python 服务。
 
@@ -26,6 +26,20 @@ Set-Location Yining-Ever-With-You
 - WASD 移动，右键拖动，Home 回桌前，左键选中物品后八秒内可说「看看那個」。F2 管理记忆，Esc 打断或打开菜单。**V 为模拟转录**，默认为固定文本与测试音。可在服务未启动时用 `.\scripts\play.ps1 -LocalVoice` 体验 [Windows 普通话合成](docs/CLIENT.md)。
 - `.\scripts\play.ps1 -Sim` 或 F6 启用准星和空格选择。`.\scripts\play.ps1 -XR` 尝试启动 PCVR。预期右手扳机选中、握把说话，左摇杆转向、主键菜单。头显与手柄尚未实机验证。
 - 纯文本可运行 `.\scripts\start-agent.ps1 -Cli`，使用独立模拟房间和存档，支持 `/list`、`/clear`、`/quit`。编辑器联调时，窗口一执行 `.\scripts\start-agent.ps1`，窗口二执行 `.\scripts\unity.ps1 open`，打开 `Assets/Scenes/YiningDemo.unity` 后 Play。人物单独验收用 `CharacterTest.unity`。必要时 `.\scripts\unity.ps1 prepare` 补齐配置，手调前先备份。
+
+## 一周年与下一次约会
+
+构建后可双击 [scripts/play.cmd](scripts/play.cmd)。在序章点「開始約會」。准星连续对准同一物件约 2.4 秒，或者直接点击、用手柄指向。相机朝向代替眼动。注视只触发介绍，台灯需要明确开关指令。按「結束今天」确认收尾，再选择「下一次約會」。退出重进会延续原进度。
+
+可以先说「我們約好下次一起看書」，当天不打开书。下次她会记得还没履行的约定。听完第一本书的介绍后，试试「再講一次」「第一本書是誰送的？」「這本書是你姊姊送的」。这些是脚本示例，作者定稿后可替换。规则模式按有限句式识别，无法判断所有自然语言的含义。结局和隔夜变化见[心理说明](docs/PSYCHOLOGY.md)。
+
+## 以寧手记
+
+完成 setup 后双击 [scripts/studio.cmd](scripts/studio.cmd)，保留启动窗口。创作台在本机 8766 端口打开。浏览器草稿和旧的离线网页分开保存。换入口前先下载私人备份，再在新入口通过「文件」恢复。
+
+1. 用「约会预演」对比八种情境。数值来自本地心理模块在固定条件下的计算，物件互动使用模拟观察。
+2. 把想采用的题目标成「已定稿」，点「保存定稿」检查并写入 [config/story.json](config/story.json)。只改手记不会撤下旧版，需在「查看或撤下已有定稿」中明确撤下。Agent 在下次请求读取更新。
+3. 「导出团队版」可给 A、B、C 审阅。需要发布时，在已有远端的个人 `feat/` 分支双击 [scripts/sync-story.cmd](scripts/sync-story.cmd)，核对公开差异后输入 `PUSH`。仅提交定稿文件。请勿写入真实隐私。其他成员拉取同一分支，或等 PR 合并后更新主线。
 
 ## 记忆与隐私
 
