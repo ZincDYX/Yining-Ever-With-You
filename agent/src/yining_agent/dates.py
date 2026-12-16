@@ -138,7 +138,9 @@ def heard(core, db, body):
     receipt = Receipt.model_validate_json(row[0])
     if receipt.reconciled or receipt.speech_after not in DATES.objects[target][:2]:
         return {"heard": False}
-    if not any(m.value == target for m in heard_records(records)):
+    # A new playback can bring an older object back into focus. Repeated
+    # confirmations for the same action must not reorder the conversation.
+    if not any(episode.id in m.related_event_ids for m in heard_records(records)):
         now = core.store.now()
         memory = MemoryRecord(id=uuid4().hex, profile_id=p, session_id=body.session_id, turn_id=body.turn_id,
                               kind="relationship", key="heard", value=target, content="以寧講過" + CATALOG[target].name + "的故事",

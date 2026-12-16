@@ -160,6 +160,19 @@ def test_pending_book_and_curious_followup(client):
     assert date(client)["trust"] > .75
 
 
+def test_followup_tracks_latest_confirmed_playback(client):
+    listen(client, "book_01")
+    listen(client, "book_02")
+    listen(client, "book_01")
+    listen(client, "book_02", confirm=False)
+    assert turn(client, "後來呢？")["speech_before"] == DATES.objects["book_01"][1]
+    assert DATES.objects["book_01"][0] in turn(client, "再講一次")["speech_before"]
+    assert date(client)["stories"] == 2
+    events = client.get(MEM).json()["items"]
+    assert len([m for m in events if m["key"] == "heard"]) == 3
+    assert not any(m["value"] == "forgot" for m in events)
+
+
 def test_illegal_cross_day_transition_and_unheard(client):
     p = turn(client, "看看那個", source="point", target="book_01")
     date(client, "end", 1, 409)
