@@ -41,6 +41,18 @@ Set-Location Yining-Ever-With-You
 2. 把想采用的题目标成「已定稿」，点「保存定稿」检查并写入 [config/story.json](config/story.json)。只改手记不会撤下旧版，需在「查看或撤下已有定稿」中明确撤下。Agent 在下次请求读取更新。
 3. 「导出团队版」可给 A、B、C 审阅。需要发布时，在已有远端的个人 `feat/` 分支双击 [scripts/sync-story.cmd](scripts/sync-story.cmd)，核对公开差异后输入 `PUSH`。仅提交定稿文件。请勿写入真实隐私。其他成员拉取同一分支，或等 PR 合并后更新主线。
 
+## 使用大模型约会
+
+完成 setup 和 Windows 构建后，双击 [scripts/model.cmd](scripts/model.cmd)。普通 [play.cmd](scripts/play.cmd) 保留离线演示。两者都使用 8765 端口，请关闭之前的 Agent 再切换。预先在本机核实监听进程的身份。
+
+1. 填服务商的 Base URL、模型 ID 和 API Key。支持根地址、含 `/v1` 的地址或完整 `/chat/completions` 地址。外部地址要求 HTTPS，本机回环可用 HTTP。更换地址会清空密钥输入框。
+2. 点「测试连接」会以虚构的乌龙茶偏好和默认角色发起最多两次请求，可能计费。测试结果会区分接口成功与记忆引用。若提示参数不兼容，按服务商文档选择严格 JSON Schema、JSON 对象或纯文本 JSON，必要时勾选旧版 `max_tokens`。每次只尝试选定的参数。
+3. 点「启动模型与游戏」，确认数据范围并保留窗口。按 T 随意输入。可以说「一进饮料店我总是点红茶」，结束当天，下次问「照老样子，你会给我挑哪杯？」。模型效果依实际服务而异。`chat:模型名` 表示本轮已使用模型，`fallback:原因` 表示本轮失败并保留原记忆，`local:grounded` 用于指向或注视。V 仍是模拟语音输入。
+
+默认使用独立存档 `runtime/chat.sqlite3`。勾选沿用存档才使用 `runtime/local.sqlite3`。可选的生活细节会在本地保存不超过 64 字的玩家原话片段。关闭该选项后停止新增和召回这些片段，F2 可删除既有记录。普通偏好和事件仍按[记忆设计](docs/MEMORY.md)处理。模型会收到本轮文字、同一会话最近至多四轮对话、相关记忆、部分角色定稿、场景和心理状态。请勿输入真实隐私。服务商可能保留请求。
+
+默认不保存密钥。勾选保存后，在测试或启动时使用 Windows 当前账户的 DPAPI 加密连接资料，保存在忽略的 `runtime/model.windows.dpapi`。有权限以相同用户运行的程序仍可能解密。可在窗口中清除。不要提交密钥、连接文件或存档。
+
 ## 记忆与隐私
 
 ```text
@@ -52,7 +64,7 @@ Set-Location Yining-Ever-With-You
 
 沈以寧是虚构成年角色。稳定人格、关系状态和短期情绪按事件更新，纠错和删除可重算贡献。共同经历需要有效结果与参与证据。测试房间以可见性近似共同参与，无法证明玩家实际注视。灯光在重载场景后重置。[角色设定](config/character.json) · [心理机制](docs/PSYCHOLOGY.md) · [记忆](docs/MEMORY.md) · [代码与边界](docs/ARCHITECTURE.md)。
 
-默认 `mock:rules-v1` 离线运行。自由对话可选兼容 Chat Completions 且支持 JSON 的服务，涉及证据的明确分支继续本地处理。真实模型效果未知。[环境变量模板](.env.example) 不会自动加载。以已有的本机兼容服务为例，按实际监听地址填写。
+默认 `mock:rules-v1` 离线运行。`chat` 模式的所有文字和转写先走模型理解，程序负责证据核验和心理计算，模型再生成对白。详见[架构与局限](docs/ARCHITECTURE.md)。命令行也可用[环境变量](.env.example)，文件不会自动加载。以已有的本机兼容服务为例，按实际监听地址填写。
 
 ```powershell
 $env:YINING_PROVIDER = 'chat'

@@ -44,7 +44,9 @@ Unity input + six objects → FastAPI → retrieve evidence → appraisal → pl
 
 The character uses stable traits, relationship state and transient affect. Event replay supports correction and removal. Only successful observations with evidence of joint participation can become shared episodes. Camera visibility is a proxy for attention. The lamp resets with the scene. [Memory](docs/MEMORY.md) · [Psychology](docs/PSYCHOLOGY.md) · [Architecture and limitations](docs/ARCHITECTURE.md).
 
-The default `mock:rules-v1` runs offline. Free conversation can use a chat-completions endpoint with structured JSON output. No hosted model quality was tested. Grounded turns remain local. [Environment template](.env.example) is informational. No automatic dotenv loading. For example, with an already installed compatible server, set its actual model name and endpoint in one terminal.
+Use [scripts/model.cmd](scripts/model.cmd) on Windows to enter a Chat Completions base URL, model ID and key. Test with a synthetic memory, then start the game and keep the window open. Stop any existing Agent on port 8765 first. Each text or transcript turn uses up to two potentially billable calls. The first interprets the input and guides retrieval. The second receives a local preview of the three psychological layers and produces dialogue. Pointing and gaze stay local. The ordinary launcher still uses offline `mock:rules-v1`.
+
+The model launcher uses a separate save by default. Opt in to reuse the original save, store short lifestyle excerpts, or save connection details with current-user Windows DPAPI. The service receives the current input, up to four recent exchanges, relevant memories, authored context, scene data and psychological state. Avoid entering private information. The [environment template](.env.example) is informational. No automatic dotenv loading. To use an already installed compatible server from the command line, set its actual model name and endpoint in one terminal.
 
 ```powershell
 $env:YINING_PROVIDER = 'chat'

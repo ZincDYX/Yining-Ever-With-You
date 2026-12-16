@@ -12,7 +12,7 @@
 
 `gaze` 與 `point` 透過同一套可見性、距離、能力及時效檢查觸發 inspect。成功回執要有兩人參與才建立共同觀察。單次查看的介紹完成後，Unity 再送 [Heard](../protocols/Heard.schema.json) 至 `POST /v1/dates/heard`。它只能證明已呈現字幕或播完語音。中斷、失敗、缺席、過期回執與未確認講述不產生重問懲罰。變更物品腳本後，舊版本不能作為新台詞已講過的證據。刪除觀察會一起刪除所衍生的講述與反應，再從其餘資料重算。
 
-此原型把數位生命的連續性限定為可檢驗的狀態、記憶與身體表現。它無法證明意識、感受或真人關係。平常使用本機規則，明確選用 chat 才會呼叫語言模型。即使選用 chat，涉及記憶、身分、隱私及場景的確定性分支仍標為 local:grounded。
+此原型把數位生命的連續性限定為可檢驗的狀態、記憶與身體表現。它無法證明意識、感受或真人關係。平常使用本機規則，明確選用 chat 才會呼叫語言模型。文字與轉錄先經模型理解，場景觀察保留本機處理。
 
 ```mermaid
 flowchart LR
@@ -20,25 +20,40 @@ flowchart LR
  W[DemoWorld.Capture] --> C
  C --> A[FastAPI]
  A --> S[Coordinator]
- S --> M[(SQLite)]
+ S --> L[語意理解或離線解析]
+ L --> M[(SQLite)]
  M --> R[過濾與排序]
  R --> P[事件評價與表達策略]
- P --> G[本地意圖 / 可選 Chat]
+ P --> G[模型回應或離線台詞]
  G --> V[校驗]
  V --> U[表情、語音、場景執行]
  U --> F[回執與共同參與]
  F --> M
 ```
 
+## 語言理解與回應
+
+離線 `mock` 保留固定規則和可複現的基準。選擇 `chat` 之後，[Coordinator.turn](../agent/src/yining_agent/coordinator.py) 把所有文字與 ASR 轉錄交給 [Dialogue](../agent/src/yining_agent/dialogue.py)，包括原先命中規則的輸入。注視和指向、場景回執與切換日期在本機處理。遊戲顯示最近回應的來源。
+
+1. [ChatProvider.interpret](../agent/src/yining_agent/providers.py) 將當前一句、最近至多四輪暫存、可見物件和播完的故事送往配置的 Chat Completions 端點。[Interpretation](../protocols/Interpretation.schema.json) 包括說話者、關係事件、原文引句、偏好操作、檢索詞、時間意圖、目標與動作。模型可辨識不同措辭，事件種類有明確範圍。
+2. [decide](../agent/src/yining_agent/semantic.py) 核對原文、可信度、歸屬和物件版本。低把握、引述、假設或不符合觀察的說法不應直接改變信任。一般關心與貶低可以影響即時情緒。背叛、心動與澄清有較嚴的歸屬門檻。這些都是遊戲啟發式，模型自報的把握程度未經校準。語意相反、諷刺或否定仍可能誤判。
+3. 將檢索詞附加到原文，按時效、實體、相關性、重要性和新近程度取最多六筆。玩家提到「那個毛孩子」時可由模型選 pet 主題，找回沒有相同字詞的自述。只在使用者啟用生活細節記憶時寫入或召回這些最長 64 字的引句。暫時偏好、更正和舊值遵循原資料庫規則。引句能證明誰說了什麼，無法證明現實中的事實。
+4. 在 SQLite 保存點試算一次事件。回滾後才呼叫 [ChatProvider.respond](../agent/src/yining_agent/providers.py)，提供個性、關係、即時情緒的前後快照、表情策略、角色定稿和匿名記憶代號。[Reaction](../protocols/Reaction.schema.json) 只回傳接受與否、台詞和引用。第二步可以否決第一步，兩次使用同一個模型，仍可能犯同樣的錯。模型無權直接修改信任值、設定結局或傳入任意動作。開關燈另外要求明確指令與現場狀態一致。
+5. [reply](../agent/src/yining_agent/semantic.py) 檢查台詞、記憶引用與能力。取消、失敗、資料過期和刪除優先，模型失敗顯示 `fallback`，不以規則偷偷重做該輪。兩次請求合計最多等 24 秒，Unity HTTP 預設等 28 秒，預約 45 秒後可讓出。真實費用由供應商決定，不自動重試。`/v1/trace/{turn_id}` 回報階段、耗時、操作與事件種類，沒有完整原話、密鑰或模型推理過程。
+
+短期對話暫存在服務程序中，按存檔、會話、約會與定稿版本區分，閒置 15 分鐘後不再使用。換日、編輯、清空和重設會捨棄對應上下文。語意供應商可能已收到資料，刪除無法撤回已送出的請求。Windows 入口將可選的連線資料用 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 綁定目前帳戶，SQLite 仍為未加密本地資料庫。
+
+設計參考 [Generative Agents](https://arxiv.org/abs/2304.03442) 的記憶檢索與行動分工、[LongMemEval](https://arxiv.org/abs/2410.10813) 的跨會話、時間、更新和保留回答，以及 [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) 的輸出約束。專案另做本機領域校驗。這些參考沒有提供本作的實測成績。
+
 ## 請求生命週期
 
 所有 Python 模組位於 agent/src/yining_agent。C# 位於 unity/Yining-Ever-With-You/Assets/Scripts。
 
 1. Client/YiningClient.Submit 拒絕空輸入和重入。DemoWorld.Capture 從註冊物體建立快照，指向超過 8 秒失效。contracts.TurnRequest 只接受版本 1.0、有限數值、唯一物件及受限 ID。api.create_app 限原生客戶端，預設只綁定 127.0.0.1，拒絕瀏覽器 Origin，錯誤回應不回顯正文。
-2. coordinator.Coordinator.prepare 在 BEGIN IMMEDIATE 內以存檔、輪次和請求 ID 建立唯一預約。同一內容重試會取原計畫，動作 ID 不變。只允許一個待生成或執行輪次。當機殘留的預約 30 秒後可讓出。記憶與心理先在 SAVEPOINT preview 內演算再回滾，避免在網路等待期間持有寫鎖。收到有效輸出後才在短交易重算並提交。取消、刪除或並行修改讓舊預約失效。Unity 本輪不自動重投計畫，接入者不可把 HTTP 重試等同重新執行。
-3. memory.statements 只承認完整且可解析的自述。memory.store 保存證據、時效與版本，memory.retrieval 先過濾再對精確鍵及字元片段評分。詳見 [記憶設計](MEMORY.md)。例如「今天想喝水」暫時優先，過期後回到長期偏好。歷史查詢只允許已替換的真實偏好，錯誤陳述不作舊事召回。
+2. coordinator.Coordinator.prepare 在 BEGIN IMMEDIATE 內以存檔、輪次和請求 ID 建立唯一預約。同一內容重試會取原計畫，動作 ID 不變。只允許一個待生成或執行輪次。當機殘留的預約 45 秒後可讓出。記憶與心理先在 SAVEPOINT preview 內演算再回滾，避免在網路等待期間持有寫鎖。收到有效輸出後才在短交易重算並提交。取消、刪除或並行修改讓舊預約失效。Unity 本輪不自動重投計畫，接入者不可把 HTTP 重試等同重新執行。
+3. 離線的 memory.statements 只承認完整且可解析的自述。memory.store 保存證據、時效與版本，memory.retrieval 先過濾再對精確鍵及字元片段評分。詳見 [記憶設計](MEMORY.md)。例如「今天想喝水」暫時優先，過期後回到長期偏好。歷史查詢只允許已替換的真實偏好，錯誤陳述不作舊事召回。
 4. psychology.service 將承諾和帶玩家參與的看書觀察配對。每次讀取按事件重算，刪掉錯誤事件可移除信任變化。這避免了修復多份狀態快照，長期存檔成本隨記錄數增加。參數、推導與衰減機制見 [心理設計](PSYCHOLOGY.md)。
-5. planning.grounded 使用正規化輸入與檢索記錄，推薦飲料時先精確查偏好，再找具有 point_at 的當前實體。未知旅遊、錯誤書號、含糊指向不建立共同經歷。未命中規則時 providers.ChatProvider 將固定設定放 system，輸入和記憶放資料訊息。模型只可提出 Proposal，不能寫 DB、給座標或調用任意程式。validate 對照記憶 ID、場景能力、靜態動詞、遮擋、位置、可達性和距離。模型提出動作時採用執行前短句，改變開關要求明確意圖。輸出失敗時不重試，避免二次計費，回傳 fallback 與空動作。文字防護屬啟發式，未保證自由對話能攔截全部捏造或提示注入。
+5. 離線的 planning.grounded 使用正規化輸入與檢索記錄，推薦飲料時先精確查偏好，再找具有 point_at 的當前實體。未知旅遊、錯誤書號、含糊指向不建立共同經歷。在模型模式，providers.ChatProvider 將固定設定放 system，輸入和記憶放資料訊息。模型輸出經本地檢查組成 Proposal，不能寫 DB、給座標或調用任意程式。validate 對照記憶 ID、場景能力、靜態動詞、遮擋、位置、可達性和距離。模型提出動作時採用執行前短句，改變開關要求明確意圖。輸出失敗時不重試，避免二次計費，回傳 fallback 與空動作。文字防護屬啟發式，未保證自由對話能攔截全部捏造或提示注入。
 6. Client/DemoWorld 每幀檢查 revision 和目標。動畫到位後才改燈光狀態。Coordinator.result 要求正確的輪次、會話、計畫、動作、次序、事件及 revision。toggle 後 revision 加一，純觀看不變。accepted/running 不寫結果，終態回執按摘要去重。複合步驟部分失敗保留先前成功。遲到的真實觀察按原動作對帳，speech_after 為空。這個版本假設本機 Unity 回執可信，不能把埠直接暴露到外網。
 7. 只有 yining、player 都在場的成功觀察才進情景記憶。視錐和遮擋只能近似可見，無法證明玩家注視。燈的物理狀態由當次場景負責，重啟後保留共同經歷，燈依場景初始值載入。沒有背景監聽、主動雲端推理或離線懲罰。
 
