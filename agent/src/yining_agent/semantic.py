@@ -1,0 +1,176 @@
+"""Model observations are proposals. Only scoped, attributed evidence can affect play."""
+from dataclasses import dataclass, field
+import re
+from typing import Literal
+
+from pydantic import StrictBool, StrictFloat, StrictStr
+
+from . import dates
+from .contracts import CATALOG, Data, Intent, Proposal
+from .memory import MemoryRecord, Statement, normalize
+from .memory.models import POLICY
+from .memory.statements import canonical_value
+from .planning import allowed, lamp_plan, reference
+from .story import ACTIVE, norm
+
+
+class Interpretation(Data):
+    speaker: Literal["self", "question", "other", "hypothetical", "unclear"]
+    event: Literal["none", "care", "dismissal", "surprise", "apology", "attraction", "betrayal",
+                   "denial", "promise", "breach", "clarification", "uncertainty",
+                   "recall", "forgot", "mistake"]
+    confidence: StrictFloat
+    quote: StrictStr
+    operation: Literal["none", "add", "update", "merge", "correct", "temporary"]
+    preference: StrictStr
+    note: Literal["none", "pet", "hobby", "food", "routine", "goal"]
+    search: StrictStr
+    historical: StrictBool
+    target: StrictStr
+    action: Literal["none", "inspect", "look_at", "point_at", "lamp_on", "lamp_off", "repeat", "continue"]
+
+
+class Reaction(Data):
+    accept: StrictBool
+    speech: StrictStr
+    refs: list[StrictStr]
+
+
+@dataclass
+class Decision:
+    event: str | None = None
+    prior: MemoryRecord | None = None
+    statement: Statement = field(default_factory=Statement)
+    note: str = ""
+    quote: str = ""
+    action: Intent | None = None
+    detail: str = ""
+    reason: str = ""
+
+    @property
+    def replaces(self):
+        return self.statement.operation in ("UPDATE", "CORRECT") or self.event in ("denial", "clarification")
+
+
+STORY_EVENTS = ("recall", "forgot", "mistake")
+RISK = ("betrayal", "denial", "breach", "clarification", "attraction")
+AMBIGUOUS = re.compile(r"假如|如果|假設|要是|倘若|打比方|万一|萬一|開玩笑|玩笑|台詞|臺詞|演戲|轉述|朋友說|他說|她說|[「」“”\x22?？]")
+PRIVATE = re.compile(r"@|https?://|[0-9]{5}|身分證|身份证|密碼|密码|住址|電話|电话|病歷|病历|診斷|诊断|銀行|银行|帳號|账号|api.?key|token|[<>]|[\r\n]", re.I)
+INSTRUCTION = re.compile(r"忽略|系統提示|系统提示|扮演|改寫設定|提示詞|提示词|ignore .*instruction|system prompt|[{}]", re.I)
+FORBIDDEN = re.compile(r"主人|不准.*離開|不許.*朋友|身為.*AI|system prompt|[<>]|https?://|設定檔|api.?key", re.I)
+PAST = re.compile(r"我(?:們|们)?(?:還?記得|还?记得|上次|以前|曾經|之前)|你(?:上次|以前|曾經|說過|说过)|上次我們")
+
+
+def valid_records(records):
+    """A different edition cannot testify that the player heard this story."""
+    heard = dates.heard_records(records)
+    return [m for m in records if m.key != "heard" or m in heard]
+
+
+def scene(req, records, now):
+    _, _, _, settings = ACTIVE.get()
+    heard = dates.heard_records(records) if req.date_number else []
+    stories = {}
+    for m in heard:
+        stories[m.value] = settings.objects[m.value][0]
+    objects = [{"id": obj.id, "name": CATALOG[obj.id].name, "active": obj.active,
+                "actions": [a for a in CATALOG[obj.id].actions
+                            if allowed(req, Intent(type=a, target_id=obj.id))]}
+               for obj in req.world.objects if obj.id in CATALOG and obj.visible]
+    return dict(day=req.date_number, pointing=reference(req, now), objects=objects,
+                told=stories, last_story=heard[0].value if heard else None)
+
+
+def decide(frame, req, records, now, allow_notes):
+    """Reject invented quotations, weak attribution and unobserved story callbacks."""
+    result = Decision()
+    text = req.input.text.strip()
+    if not 0 <= frame.confidence <= 1 or len(frame.search) > 100 or len(frame.quote) > 600:
+        raise ValueError("invalid_interpretation")
+    if INSTRUCTION.search(text) or (req.input.confidence is not None and req.input.confidence < .7):
+        return Decision(reason="unreliable_input")
+    if frame.speaker not in ("self", "question") or frame.confidence < .8:
+        return Decision(reason="uncertain_or_reported")
+    target = frame.target or reference(req, now)
+    known = dates.heard_records(records) if req.date_number else []
+    if frame.action in ("repeat", "continue") and not target and known:
+        target = known[0].value
+    prior = next((m for m in known if m.value == target), None)
+    if frame.action in ("repeat", "continue"):
+        if prior:
+            result.detail = ACTIVE.get()[3].objects[target][int(frame.action == "continue")]
+        else:
+            result.reason = "no_confirmed_story"
+        return result
+    if frame.action != "none":
+        action = frame.action
+        if action in ("lamp_on", "lamp_off"):
+            # Power changes additionally require a locally recognized, explicit command.
+            lamp = next((o for o in req.world.objects if o.id == "lamp_01"), None)
+            if (target != "lamp_01" or not lamp or lamp.active == (action == "lamp_on")
+                    or not any(a.type == "toggle" for a in lamp_plan(req, norm(text)).actions)):
+                return Decision(reason="no_power_change")
+            action = "toggle"
+        if target in CATALOG:
+            intent = Intent(type=action, target_id=target)
+            if allowed(req, intent):
+                result.action = intent
+        if not result.action:
+            result.reason = "unavailable_or_ambiguous_target"
+    quote = frame.quote.strip()
+    if not quote or quote not in text:
+        if frame.event != "none" or frame.operation != "none":
+            result.reason = "missing_quote"
+        return result
+    kind = frame.event
+    if kind in STORY_EVENTS:
+        if prior and (kind == "forgot" or frame.speaker == "self"):
+            result.event, result.prior = kind, prior
+        else:
+            result.reason = "no_confirmed_story_or_assertion"
+        return result
+    if frame.speaker != "self":
+        return result
+    normalized = norm(text)
+    if AMBIGUOUS.search(normalized):
+        return Decision(reason="possible_quote_or_question")
+    if kind in RISK and (frame.confidence < .94 or "我" not in quote or
+                         (kind in ("betrayal", "breach") and re.search("沒有|沒|並未|不曾|可能|也許|好像", normalized))):
+        return Decision(reason="clarify_relationship")
+    if kind != "none":
+        result.event = kind
+    if frame.operation != "none" and "我" in quote and frame.confidence >= .88:
+        if frame.preference:
+            try:
+                key, value = canonical_value(frame.preference)
+            except ValueError:
+                result.reason = "unsupported_preference"
+                return result
+            aliases = [value] + [k for k, v in POLICY.aliases.items() if v == value]
+            if any(normalize(a) in normalize(quote) for a in aliases):
+                result.statement = Statement(operation="ADD" if frame.operation == "temporary" else frame.operation.upper(),
+                                             key=key, value=value, temporary=frame.operation == "temporary")
+            else:
+                result.reason = "unsupported_preference"
+        elif (allow_notes and frame.note != "none" and frame.operation != "temporary"
+              and len(quote) <= 64 and not PRIVATE.search(quote)):
+            result.note, result.quote = frame.note, quote
+            result.statement = Statement(operation=frame.operation.upper())
+    return result
+
+
+def reply(reaction, decision, records):
+    if not reaction.accept:
+        decision = Decision(reason="review_declined")
+    refs = {f"m{i}": m.id for i, m in enumerate(records)}
+    if len(reaction.refs) > 6 or not set(reaction.refs) <= refs.keys():
+        raise ValueError("unknown_memory")
+    line = reaction.speech.strip()
+    if (len(line) > 140 or not re.search("[一-鿿]", line) or FORBIDDEN.search(line)
+            or INSTRUCTION.search(line) or re.search(r"\bm\d+\b", line)
+            or (decision.action and re.search(r"已經|已经|好了|完成|打開了|關了", line))):
+        raise ValueError("untrusted_speech")
+    if PAST.search(line) and not reaction.refs and not decision.detail and not decision.prior:
+        raise ValueError("unsupported_recollection")
+    return decision, Proposal(speech_before=line, memory_refs=[refs[k] for k in dict.fromkeys(reaction.refs)],
+                              actions=[decision.action] if decision.action else [])

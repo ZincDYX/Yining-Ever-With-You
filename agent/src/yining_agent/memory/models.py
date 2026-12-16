@@ -79,7 +79,7 @@ class ObservedEvent(StrictModel):
 class MemoryRecord(StrictModel):
     id: Identifier
     profile_id: Identifier
-    kind: Literal["preference", "episode", "relationship", "hypothesis"]
+    kind: Literal["preference", "episode", "relationship", "hypothesis", "note"]
     key: Identifier
     value: str = Field(min_length=1, max_length=128)
     content: str = Field(min_length=1, max_length=300)

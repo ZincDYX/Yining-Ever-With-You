@@ -90,7 +90,7 @@ class Appraisal(StrictModel):
     event_id: Identifier
     kind: Literal["promise", "breach", "fulfillment", "uncertainty", "clarification",
                   "disappointment", "shared", "surprise", "betrayal", "attraction", "denial",
-                  "apology", "recall", "forgot", "mistake", "overnight"]
+                  "apology", "recall", "forgot", "mistake", "overnight", "care", "dismissal"]
     source_kind: Identifier
     source_ref: Identifier
     timestamp: AwareDatetime

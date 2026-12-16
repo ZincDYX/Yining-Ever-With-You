@@ -1,0 +1,209 @@
+"""Controlled model outputs exercise the real HTTP adapter, memory and interpreter."""
+import asyncio
+import json
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from yining_agent.api import create_app
+from yining_agent.contracts import ROOT
+from yining_agent.providers import ChatProvider, endpoint
+from yining_agent.semantic import Interpretation, Reaction
+
+
+def frame(text="", **changes):
+    return dict(dict(speaker="self", event="none", confidence=.98, quote=text, operation="none",
+                     preference="", note="none", search="", historical=False, target="", action="none"), **changes)
+
+
+def answer(text="嗯，我想多聽你說一點。", **changes):
+    return dict(dict(accept=True, speech=text, refs=[]), **changes)
+
+
+def body(text, **changes):
+    data = json.loads((ROOT / "protocols/turn.json").read_bytes())
+    data.update(turn_id=uuid4().hex, request_id=uuid4().hex)
+    data["input"]["text"] = text
+    data.update(changes)
+    return data
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    calls, outputs = [], []
+
+    async def send(self, url, **kwargs):
+        assert url == "https://model.invalid/v1/chat/completions"
+        assert kwargs["headers"]["Authorization"] == "Bearer fictional"
+        data = kwargs["json"]
+        assert data["response_format"]["json_schema"]["strict"] is True
+        assert "fictional" not in json.dumps(data)
+        context = json.loads(data["messages"][1]["content"])
+        assert "profile_id" not in context and "session_id" not in context
+        calls.append(context)
+        item = outputs.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return httpx.Response(200, request=httpx.Request("POST", url),
+                              json={"choices": [{"message": {"content": json.dumps(item)}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", send)
+    provider = ChatProvider("https://model.invalid/v1", "demo", "fictional", output="json_schema", notes=True)
+    with TestClient(create_app(tmp_path / "save.db", provider=provider)) as c:
+        def play(text, analysis, response=None, **changes):
+            outputs.extend([analysis, answer() if response is None else response])
+            req = body(text, **changes)
+            r = c.post("/v1/turns", json=req)
+            assert r.status_code == 200, r.text
+            assert c.post("/v1/turns", json=req).json() == r.json()
+            return r.json()
+        yield c, play, calls
+
+
+MEM = "/v1/memories?profile_id=fixture"
+STATE = "/v1/state?profile_id=fixture"
+
+
+def test_even_rule_hits_use_model_and_recall_across_sessions(machine):
+    c, play, calls = machine
+    text = "我出轨了"
+    p = play(text, frame(text, speaker="other"), answer("你是在引用那段台詞嗎？"))
+    assert p["provider"] == "chat:demo" and not c.get(MEM).json()["items"]
+    text = "外面再热，我一到咖啡馆总是点红茶，不加糖"
+    p = play(text, frame(text, operation="add", preference="紅茶"))
+    assert calls[-1]["proposed"]["operation"] == "ADD"
+    assert calls[-1]["recent"][0]["player"] == "我出轨了"
+    stored = c.get(MEM).json()["items"][0]
+    assert stored["value"] == "紅茶"
+    p = play("照旧给我来一杯吧", frame(search="飲品"), answer("你上次說喜歡紅茶呀。", refs=["m0"]),
+             session_id="next")
+    assert p["memory_refs"] == [stored["id"]] and not calls[-1]["recent"]
+    assert len(calls) == 6
+    assert set(calls[-1]["after"]) == {"traits", "relationship", "affect"}
+    assert "紅茶" in calls[-1]["evidence"][0]["content"]
+
+
+@pytest.mark.parametrize("text", ["我朋友说我出轨了", "假如我背叛了你呢？", "我没有跟别人交往", "如果我真的变心"])
+def test_relationship_evidence_guard(machine, text):
+    c, play, calls = machine
+    play(text, frame(text, event="betrayal"))
+    assert c.get(STATE).json()["relationship"]["trust"] == .75
+    assert not c.get(MEM).json()["items"]
+
+
+def test_preview_commit_and_retraction(machine):
+    c, play, calls = machine
+    text = "有件事得坦白，我背着你和同事谈了两个月恋爱"
+    play(text, frame(text, event="betrayal"))
+    reaction = calls[-1]
+    assert reaction["before"]["relationship"]["trust"] == .75
+    assert reaction["after"]["relationship"]["trust"] == pytest.approx(.44)
+    assert c.get(STATE).json()["relationship"]["trust"] == pytest.approx(.44)
+    correction = "刚才我只是在念剧本，那段话不是我的经历"
+    play(correction, frame(correction, event="denial"))
+    assert c.get(STATE).json()["relationship"]["trust"] == .75
+    assert not calls[-1]["recent"]
+    assert not any(m["value"] == "betrayal" for m in c.get(MEM).json()["items"])
+
+
+@pytest.mark.parametrize("bad", [answer(refs=["invented"]), answer(accept=False),
+                                  answer(trust=.9), httpx.ReadTimeout("timeout"), {"wrong":"wrong"}])
+def test_failed_or_vetoed_second_pass_never_writes(machine, bad):
+    c, play, calls = machine
+    text = "你冷不冷，我去给你拿条毛毯"
+    p = play(text, frame(text, event="care"), bad)
+    assert calls[-1]["after"]["affect"]["joy"] > calls[-1]["before"]["affect"]["joy"]
+    assert not c.get(MEM).json()["items"] and not p["actions"]
+    assert p["provider"].startswith("fallback:") or bad == answer(accept=False)
+
+
+def test_freeform_note_and_memory_erasure(machine):
+    c, play, calls = machine
+    text = "我养了只叫豆包的猫"
+    play(text, frame(text, note="pet", operation="add"))
+    note, = c.get(MEM).json()["items"]
+    assert note["kind"] == "note" and note["value"] == text
+    play("那只毛孩子叫什么", frame(search="寵物 貓"), answer("叫豆包呀。", refs=["m0"]))
+    assert "豆包" in calls[-1]["evidence"][0]["content"]
+    assert c.delete("/v1/memories/" + note["id"] + "?profile_id=fixture").is_success
+    play("有只什么动物", frame())
+    assert not calls[-1]["recent"] and not calls[-1]["evidence"]
+    play("我家有只猫", frame("我家养了三只猫", note="pet", operation="add"))
+    play("我电话是123456789", frame("我电话是123456789", note="pet", operation="add"))
+    assert not c.get(MEM).json()["items"]
+
+
+def test_a_story_requires_completed_playback(machine):
+    c, play, calls = machine
+    base = dict(profile_id="fixture", session_id="session_01")
+    c.post("/v1/dates", json=dict(base, command="start", day=0)).raise_for_status()
+    text = "送书那位原来是你姐姐呀"
+    f = frame(text, event="recall", target="book_01")
+    play(text, f, date_number=1)
+    assert c.get(STATE).json()["relationship"]["trust"] == .75
+    p = play("想听听这本的来历", frame(action="inspect", target="book_01"), date_number=1)
+    a, = p["actions"]
+    delivery = dict(base, turn_id=p["turn_id"], action_id=a["action_id"])
+    c.post("/v1/actions/results", json=dict(delivery, protocol_version="1.0", plan_id=p["plan_id"],
+           status="succeeded", world_revision=1, duration_ms=123, observed_events=[dict(event_id=uuid4().hex,
+           actor="yining", action="inspect", target_id="book_01", participants=["player","yining"],
+           active=True)])).raise_for_status()
+    play(text, f, date_number=1)
+    assert not calls[-1]["scene"]["told"]
+    assert c.post("/v1/dates/heard", json=delivery).json()["heard"]
+    play(text, f, date_number=1)
+    assert calls[-1]["scene"]["told"]["book_01"]
+    assert c.get(STATE).json()["relationship"]["trust"] == pytest.approx(.805)
+    play(text, f, date_number=1)
+    assert c.get(STATE).json()["relationship"]["trust"] == pytest.approx(.805)
+
+
+def test_server_controls_side_effects(machine):
+    c, play, calls = machine
+    for text in ("你觉得灯怎么样", "看看灯", "不要开灯"):
+        assert not play(text, frame(action="lamp_on", target="lamp_01"))["actions"]
+    assert not play("看看书", frame(action="inspect", target="book_88"))["actions"]
+    play("我喜欢红茶", frame("我喜欢红茶", operation="add", preference="烏龍茶"))
+    assert not c.get(MEM).json()["items"]
+
+
+def test_edit_between_phases_prevents_commit(tmp_path):
+    async def run():
+        entered = asyncio.Event()
+        resume = asyncio.Event()
+
+        class Waiting:
+            name, semantic, notes, budget = "chat:test", True, False, 3
+
+            async def interpret(self, text, *args):
+                return Interpretation(**frame(text, event="care"))
+
+            async def respond(self, data):
+                entered.set()
+                await resume.wait()
+                return Reaction(**answer())
+
+        app = create_app(tmp_path / "isolated.db", provider=Waiting())
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost") as c:
+            task = asyncio.create_task(c.post("/v1/turns", json=body("我想把我的围巾借你")))
+            await asyncio.wait_for(entered.wait(), 2)
+            assert (await c.post("/v1/memories/clear", json=dict(profile_id="fixture",confirm=True))).is_success
+            resume.set()
+            assert (await task).status_code == 409
+            assert not (await c.get(MEM)).json()["items"]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("value", ["http://public.invalid", "https://user@localhost", "http://localhost:0",
+                                   "https://example.test?key=1", "https://example.test/#x"])
+def test_endpoint_validation(value):
+    with pytest.raises(ValueError):
+        endpoint(value)
+
+
+def test_endpoint_variants():
+    assert endpoint("https://model.invalid/") == "https://model.invalid/v1/chat/completions"
+    assert endpoint("http://localhost:11434/v1/chat/completions/") == "http://localhost:11434/v1/chat/completions"
+    assert endpoint("https://model.invalid/api/v3") == "https://model.invalid/api/v3/chat/completions"

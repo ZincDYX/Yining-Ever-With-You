@@ -156,7 +156,10 @@ def test_real_adapter_wire_protocol(tmp_path, monkeypatch):
         assert data["messages"][0]["role"] == "system"
         assert "今天心情如何" not in data["messages"][0]["content"]
         assert kwargs["headers"] == {}
-        body = dict(actions=[], memory_refs=[], speech_before="還不錯，你呢？")
+        context = json.loads(data["messages"][1]["content"])
+        body = (dict(accept=True, refs=[], speech="還不錯，你呢？") if "proposed" in context else
+                dict(speaker="question", event="none", confidence=1., quote="", operation="none",
+                     preference="", note="none", search="心情", historical=False, target="", action="none"))
         return httpx.Response(200, request=httpx.Request("POST", url),
                               json={"choices": [{"message": {"content": json.dumps(body)}}]})
 

@@ -9,10 +9,12 @@ sys.path.insert(0, str(root / "agent/src"))
 
 from yining_agent import contracts as c
 from yining_agent.story import DateSettings, StoryBook, DateCommand, DateView, Heard
+from yining_agent.semantic import Interpretation, Reaction
 
 schemas = [c.TurnRequest, c.TurnPlan, c.ActionResult, c.Receipt, c.Proposal, c.ASRResult,
            c.SpeechRequest, c.SpeechPlaybackEvent, c.Character, c.Scenario, c.Behavior,
-           c.Catalog, c.ActionSettings, DateSettings, StoryBook, DateCommand, DateView, Heard]
+           c.Catalog, c.ActionSettings, DateSettings, StoryBook, DateCommand, DateView, Heard,
+           Interpretation, Reaction]
 if (root / "agent/src/yining_agent/memory/__init__.py").exists():
     from yining_agent.memory import MemoryPolicy, MemoryRecord
     schemas.extend([MemoryPolicy, MemoryRecord])

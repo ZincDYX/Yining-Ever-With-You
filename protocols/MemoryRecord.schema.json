@@ -92,7 +92,8 @@
         "preference",
         "episode",
         "relationship",
-        "hypothesis"
+        "hypothesis",
+        "note"
       ],
       "title": "Kind",
       "type": "string"

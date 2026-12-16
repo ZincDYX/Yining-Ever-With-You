@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Reaction",
+  "additionalProperties": false,
+  "properties": {
+    "accept": {
+      "title": "Accept",
+      "type": "boolean"
+    },
+    "speech": {
+      "title": "Speech",
+      "type": "string"
+    },
+    "refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Refs",
+      "type": "array"
+    }
+  },
+  "required": [
+    "accept",
+    "speech",
+    "refs"
+  ],
+  "title": "Reaction",
+  "type": "object"
+}

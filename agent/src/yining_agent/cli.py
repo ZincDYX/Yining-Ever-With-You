@@ -28,6 +28,7 @@ async def chat():
             with store.transaction() as db:
                 if line == "/clear" and input("輸入 YES 清除測試存檔 > ") == "YES":
                     store.reset(db, req.profile_id)
+                    core.dialogue.forget(req.profile_id)
                     db.execute("DELETE FROM turns WHERE profile=?", (req.profile_id,))
                 for item in store.list(db, req.profile_id):
                     print(item.created_at, item.source_kind, item.content)

@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Interpretation",
+  "additionalProperties": false,
+  "properties": {
+    "speaker": {
+      "enum": [
+        "self",
+        "question",
+        "other",
+        "hypothetical",
+        "unclear"
+      ],
+      "title": "Speaker",
+      "type": "string"
+    },
+    "event": {
+      "enum": [
+        "none",
+        "care",
+        "dismissal",
+        "surprise",
+        "apology",
+        "attraction",
+        "betrayal",
+        "denial",
+        "promise",
+        "breach",
+        "clarification",
+        "uncertainty",
+        "recall",
+        "forgot",
+        "mistake"
+      ],
+      "title": "Event",
+      "type": "string"
+    },
+    "confidence": {
+      "title": "Confidence",
+      "type": "number"
+    },
+    "quote": {
+      "title": "Quote",
+      "type": "string"
+    },
+    "operation": {
+      "enum": [
+        "none",
+        "add",
+        "update",
+        "merge",
+        "correct",
+        "temporary"
+      ],
+      "title": "Operation",
+      "type": "string"
+    },
+    "preference": {
+      "title": "Preference",
+      "type": "string"
+    },
+    "note": {
+      "enum": [
+        "none",
+        "pet",
+        "hobby",
+        "food",
+        "routine",
+        "goal"
+      ],
+      "title": "Note",
+      "type": "string"
+    },
+    "search": {
+      "title": "Search",
+      "type": "string"
+    },
+    "historical": {
+      "title": "Historical",
+      "type": "boolean"
+    },
+    "target": {
+      "title": "Target",
+      "type": "string"
+    },
+    "action": {
+      "enum": [
+        "none",
+        "inspect",
+        "look_at",
+        "point_at",
+        "lamp_on",
+        "lamp_off",
+        "repeat",
+        "continue"
+      ],
+      "title": "Action",
+      "type": "string"
+    }
+  },
+  "required": [
+    "speaker",
+    "event",
+    "confidence",
+    "quote",
+    "operation",
+    "preference",
+    "note",
+    "search",
+    "historical",
+    "target",
+    "action"
+  ],
+  "title": "Interpretation",
+  "type": "object"
+}

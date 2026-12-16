@@ -115,7 +115,9 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     @app.post("/v1/dates", response_model=DateView)
     def date_action(body: DateCommand):
         with store.transaction() as db:
-            return dates.transition(core, db, body)
+            view = dates.transition(core, db, body)
+            core.dialogue.forget(body.profile_id)
+            return view
 
     @app.post("/v1/dates/heard")
     def confirm_line(body: Heard):
@@ -174,6 +176,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             except ValueError:
                 raise HTTPException(422, "invalid_correction") from None
             scrub(db, profile_id)
+            core.dialogue.forget(profile_id)
             return change
 
     @app.delete("/v1/memories/{memory_id}")
@@ -183,6 +186,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                 raise HTTPException(404)
             db.execute("UPDATE dates SET phase='playing',ending='' WHERE profile=?", (profile_id,))
             scrub(db, profile_id)
+            core.dialogue.forget(profile_id)
             return {"deleted": True}
 
     @app.post("/v1/memories/clear")
@@ -191,12 +195,14 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             store.clear(db, body.profile_id)
             db.execute("UPDATE dates SET phase='playing',ending='' WHERE profile=?", (body.profile_id,))
             scrub(db, body.profile_id)
+            core.dialogue.forget(body.profile_id)
             return {"cleared": True}
 
     @app.post("/v1/profiles/reset")
     def reset(body: Clear):
         with store.transaction() as db:
             store.reset(db, body.profile_id)
+            core.dialogue.forget(body.profile_id)
             db.execute("DELETE FROM dates WHERE profile=?", (body.profile_id,))
             db.execute("DELETE FROM turns WHERE profile=?", (body.profile_id,))
             return {"reset": True}

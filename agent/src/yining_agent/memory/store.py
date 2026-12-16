@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .db import Database
 from .models import (
-    POLICY, Clock, EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode, ObservedEvent,
+    POLICY, Clock, EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode, ObservedEvent, Statement,
 )
 from .retrieval import Candidate, rank
 from .statements import canonical_value, parse_statement
@@ -111,13 +111,13 @@ class MemoryStore(Database):
         return m
 
     def learn(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
-              text: str) -> str:
-        """Resolve a trusted grammar candidate once. Returns the effective operation."""
+              text: str, *, statement: Statement | None = None) -> str:
+        """Resolve a validated semantic candidate or use the offline parser."""
         ref = json.dumps([session_id, turn_id])
         seen = _receipt(db, profile_id, "learn", ref)
         if seen:
             return seen
-        s = parse_statement(text, self.policy)
+        s = statement if statement is not None else parse_statement(text, self.policy)
         op = s.operation
         if op == "NO_OP":
             return op
@@ -153,6 +153,25 @@ class MemoryStore(Database):
             self._preference(db, profile_id, session_id, turn_id, s.key, s.value,
                              s.temporary, op, replaces[0].id if replaces else None)
         _remember(db, profile_id, "learn", ref, op)
+        return op
+
+    def remember_note(self, db, profile, session, turn, key, quote, op):
+        """Store only a bounded, exact player excerpt. No assistant-written biography."""
+        active = [m for m in self.list(db, profile) if m.kind == "note" and m.key == key]
+        if any(m.value == quote for m in active):
+            return "NO_OP"
+        now = self.now()
+        if op in ("CORRECT", "UPDATE"):
+            if len(active) > 1:
+                return "CLARIFY"
+            for item in active:
+                self._retire(db, item, "corrected" if op == "CORRECT" else "superseded",
+                             session, turn, now)
+        record = MemoryRecord(id=_id(), profile_id=profile, session_id=session, turn_id=turn,
+                              kind="note", key=key, value=quote, content="玩家自述「" + quote + "」",
+                              source_kind="attributed_user_statement", source_ref=turn,
+                              created_at=now, updated_at=now, valid_from=now, confidence=.9, importance=.75)
+        _write(db, record, op, session, turn)
         return op
 
     def correct(self, db: Connection, profile_id: str, memory_id: str, value: str,

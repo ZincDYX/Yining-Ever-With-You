@@ -62,7 +62,8 @@ class Psychology:
         return self.updater.policy.choose(state)
 
     def react(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
-              text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None) -> PsychologicalState:
+              text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None,
+              interpret_text=True) -> PsychologicalState:
         """Admit at most one claim. In ablations, read no history and persist no state."""
         if mode not in ("NoMemory", "NaiveMemory", "StructuredMemory", "FullSystem"):
             raise ValueError("unknown_memory_mode")
@@ -71,7 +72,7 @@ class Psychology:
         ref = json.dumps([session_id, turn_id])
         if persist and _receipt(db, profile_id, "psych", ref):
             return self.state(db, profile_id)
-        kind = story_event or classify(text)
+        kind = story_event or (classify(text) if interpret_text else None)
         if kind is None:
             return self.state(db, profile_id) if persist else self.updater.initial(now)
         if persist:

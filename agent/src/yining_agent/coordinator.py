@@ -14,6 +14,7 @@ from .memory import MemoryStore, parse_statement
 from .planning import MISSING, grounded, present, say, validate
 from .psychology import Psychology, classify
 from . import dates
+from .dialogue import Dialogue
 from .story import ACTIVE
 
 
@@ -55,6 +56,7 @@ class Coordinator:
         self.store, self.provider, self.mode, self.source = store, provider, mode, source
         self.psy = Psychology(store)
         self.pending = {}
+        self.dialogue = Dialogue(self)
 
     def prepare(self, db, req):
         dates.require_date(db, req)
@@ -76,12 +78,24 @@ class Coordinator:
                    (profile, req.session_id, turn, req.request_id, digest(req), now, req.date_number))
         return None
 
-    def evidence(self, db, req, event=None, prior=None):
+    def evidence(self, db, req, event=None, prior=None, *, decision=None):
         text = "" if req.input.source in ("gaze", "point") else req.input.text
         args = (db, req.profile_id, req.session_id, req.turn_id, text)
-        op = (self.store.learn(*args) if self.mode != "NoMemory"
-              else parse_statement(text).operation)
-        if op in ("DELETE", "CORRECT") or classify(text) in ("clarification", "denial"):
+        if decision is None:
+            op = (self.store.learn(*args) if self.mode != "NoMemory"
+                  else parse_statement(text).operation)
+            kind = classify(text)
+        else:
+            event, prior = decision.event, decision.prior
+            kind = event
+            if self.mode == "NoMemory":
+                op = "NO_OP"
+            elif decision.note:
+                op = self.store.remember_note(*args[:4], decision.note, decision.quote,
+                                              decision.statement.operation)
+            else:
+                op = self.store.learn(*args, statement=decision.statement)
+        if op in ("DELETE", "CORRECT") or kind in ("clarification", "denial"):
             scrub(db, req.profile_id, req.turn_id)
         topic = ""
         if event and prior:
@@ -89,10 +103,12 @@ class Coordinator:
             if any(m.key == topic and m.value == event for m in self.store.list(db, req.profile_id)):
                 event = None
         state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
-                               parent=prior.id if event else None)
+                               parent=prior.id if event and prior else None, interpret_text=decision is None)
         return op, state, self.psy.express(state)
 
     async def turn(self, req: TurnRequest) -> TurnPlan:
+        if getattr(self.provider, "semantic", False) and req.input.source in ("text", "asr"):
+            return await self.dialogue.turn(req)
         started = time.perf_counter()
         profile, turn = req.profile_id, req.turn_id
         key = (profile, turn)
@@ -114,6 +130,8 @@ class Coordinator:
         label = self.provider.name
         needs_provider = False
         error = ""
+        if p is None and getattr(self.provider, "semantic", False):
+            p = say("你指的是哪一個呀？")
         if p is None:
             p = grounded(req, records, op, expression, self.store.now())
         retrieval_ms = round((time.perf_counter() - started) * 1000, 3)
@@ -148,9 +166,6 @@ class Coordinator:
             if not error:
                 op, state, expression = self.evidence(db, req, event, prior)
             plan = present(req, p, expression, label)
-            for index, action in enumerate(plan.actions):
-                db.execute("INSERT INTO steps VALUES(?,?,?,?,'planned',?,NULL,NULL,NULL)",
-                           (*key, index, action.action_id, req.world.revision))
             elapsed = round((time.perf_counter() - started) * 1000, 3)
             delta = {k: round(v - before.relationship[k], 5)
                      for k, v in state.relationship.items()} if before else {}
@@ -165,9 +180,17 @@ class Coordinator:
                 trace.update(story_ref=prior.id, story_event=event)
             if op in ("DELETE", "CORRECT") or classify(req.input.text) in ("clarification", "denial"):
                 trace.update(retrieved=[], candidates=[], relationship_delta={})
-            db.execute("UPDATE turns SET status=?,plan=?,trace=? WHERE profile=? AND turn=?",
-                       ("acting" if plan.actions else "done", plan.model_dump_json(), json.dumps(trace), *key))
+            self.finish(db, req, plan, trace)
             return plan
+
+    @staticmethod
+    def finish(db, req, plan, trace):
+        key = req.profile_id, req.turn_id
+        for index, action in enumerate(plan.actions):
+            db.execute("INSERT INTO steps VALUES(?,?,?,?,'planned',?,NULL,NULL,NULL)",
+                       (*key, index, action.action_id, req.world.revision))
+        db.execute("UPDATE turns SET status=?,plan=?,trace=? WHERE profile=? AND turn=?",
+                   ("acting" if plan.actions else "done", plan.model_dump_json(), json.dumps(trace), *key))
 
     def cancel(self, profile, session, turn):
         with self.store.transaction() as db:
