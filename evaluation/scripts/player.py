@@ -42,8 +42,9 @@ def run():
     parser.add_argument("--actor-only", action="store_true")
     parser.add_argument("--local-voice", action="store_true")
     parser.add_argument("--check-fallback", action="store_true")
+    parser.add_argument("--dates-only", action="store_true")
     options = parser.parse_args()
-    if not options.skip_actor:
+    if not options.skip_actor and not options.dates_only:
         play("actor")
     if options.actor_only:
         return
@@ -52,7 +53,7 @@ def run():
                YINING_PROVIDER="mock", YINING_SOURCE="unity", PYTHONUTF8="1",
                YINING_LOCAL_VOICE="1" if options.local_voice else "0")
     results = {}
-    phases = ["record", "recall", "correct", "clear"]
+    phases = ["dates"] if options.dates_only else ["record", "recall", "correct", "clear"]
     if options.check_fallback:
         phases.append("silent")
     for phase in phases:

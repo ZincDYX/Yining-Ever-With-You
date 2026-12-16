@@ -22,6 +22,11 @@ namespace Yining
         float pitch;
         float deviceHeight;
         bool trigger, grip, snap, menu, sim, hardware;
+        string watching;
+        float gazeTime;
+        int attendedDay;
+        readonly HashSet<string> introduced = new();
+        public float Attention { get; private set; }
         public string Mode => hardware ? "PCVR" : sim ? "XR 模擬" : "PC";
         public bool Hardware => hardware;
         public string Notice { get; private set; } = "";
@@ -73,6 +78,26 @@ namespace Yining
         {
             RoomItem item = client.World.Pick(ray);
             SelectTarget(item ? item.Id : "");
+            if (item && ui.CanAttend && client.Attend(item.Id, true)) introduced.Add(item.Id);
+        }
+
+        void Dwell()
+        {
+            var date = client.Date;
+            if (attendedDay != (date?.day ?? 0))
+            {
+                attendedDay = date?.day ?? 0;
+                introduced.Clear();
+            }
+            var item = ui.CanAttend && date?.phase == "playing"
+                ? client.World.Pick(view.ViewportPointToRay(new Vector3(.5f, .5f, 0))) : null;
+            string id = item && !introduced.Contains(item.Id) ? item.Id : "";
+            if (id != watching) { watching = id; gazeTime = 0; }
+            Attention = 0;
+            if (id == "") return;
+            gazeTime += Mathf.Min(.1f, Time.unscaledDeltaTime);
+            Attention = Mathf.Clamp01(gazeTime / Mathf.Max(1f, date.linger));
+            if (Attention >= 1 && client.Attend(id, false)) introduced.Add(id);
         }
 
         void Update()
@@ -81,8 +106,10 @@ namespace Yining
             if (hardware)
             {
                 TrackDevice();
+                Dwell();
                 return;
             }
+            Dwell();
             var keys = Keyboard.current;
             if (keys != null && keys.escapeKey.wasPressedThisFrame)
             {
@@ -152,7 +179,7 @@ namespace Yining
 
             var left = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
             left.TryGetFeatureValue(CommonUsages.primary2DAxis, out var stick);
-            if (Mathf.Abs(stick.x) > .75f && !snap)
+            if (Mathf.Abs(stick.x) > .75f && !snap && !ui.BlocksMovement)
             {
                 transform.RotateAround(view.transform.position, Vector3.up, 30 * Mathf.Sign(stick.x));
                 snap = true;

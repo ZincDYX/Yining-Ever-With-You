@@ -15,7 +15,13 @@ namespace Yining
         [SerializeField] YiningPlayer controls;
         [SerializeField] Camera view;
         Canvas canvas;
-        RectTransform root, memory, pause, debug;
+        RectTransform root, memory, pause, debug, dateScreen, chat;
+        Text chapter, dateTitle, dateCopy, dateNote, dayLabel, dateActionText, secondaryText;
+        Button primary, secondary, finish;
+        bool endingPrompt, resetting;
+        public bool OnCover => dateScreen && dateScreen.gameObject.activeSelf;
+        public bool CanAttend => Ready && !BlocksMovement && !client.Busy && input.text.Length == 0 &&
+            client.State != DialogueState.Review && (!debug || !debug.gameObject.activeSelf);
         InputField input, edit;
         Text subtitle, status, banner, target, info, details, count, prompt, listenText, cursor;
         Button send, listen, change, remove, clear, back, next;
@@ -33,7 +39,7 @@ namespace Yining
         static readonly Color Gold = new(1f, .8f, .57f, 1);
         static readonly Color Sea = new(.19f, .39f, .38f, 1);
         public bool Ready { get; private set; }
-        bool Modal => memory.gameObject.activeSelf || pause.gameObject.activeSelf;
+        bool Modal => OnCover || memory.gameObject.activeSelf || pause.gameObject.activeSelf;
         public bool BlocksMovement => Ready && (input.isFocused || Modal);
 
         public void Initialize(YiningClient coordinator, YiningPlayer rig, Camera camera)
@@ -67,8 +73,10 @@ namespace Yining
             BuildJournal();
             BuildMenu();
             if (Debug.isDebugBuild) BuildDebug();
+            BuildDates();
             client.Cleared += ResetView;
             Ready = true;
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") < 0) _ = OpenDates();
         }
 
         static RectTransform Rect(Transform parent, string name, float x, float y, float w, float h, float anchor = .5f)
@@ -128,14 +136,23 @@ namespace Yining
 
         void BuildChat()
         {
-            var header = Panel(root, "Mode", -365, -38, 510, 40, Ink, 1);
-            banner = Label(header, "", 0, 0, 484, 38, 16, Paper, TextAnchor.MiddleLeft);
-            var top = Rect(root, "Tools", 496, -38, 248, 40, 1);
+            chat = Rect(root, "Play", 0, 0, 0, 0);
+            chat.anchorMin = Vector2.zero;
+            chat.anchorMax = Vector2.one;
+            var header = Panel(chat, "Mode", -388, -38, 464, 40, Ink, 1);
+            banner = Label(header, "", 0, 0, 442, 38, 15, Paper, TextAnchor.MiddleLeft);
+            var top = Rect(chat, "Tools", 496, -38, 248, 40, 1);
+            finish = Btn(top, "結束今天", -194, 0, 130, Plum, AskEnd);
+            dayLabel = Label(Panel(chat, "Visit", -388, -83, 464, 38, Ink, 1), "", 0, 0, 443, 36,
+                17, Gold, TextAnchor.MiddleLeft);
             Btn(top, "記憶   F2", -62, 0, 116, Sea, ToggleMemory);
             Btn(top, "選單   Esc", 62, 0, 116, Ink, ToggleMenu);
-            var bar = Panel(root, "Conversation", 0, 74, 1060, 122, Ink, 0);
+            var bar = Panel(chat, "Conversation", 0, 74, 1060, 122, Ink, 0);
             Label(bar, "沈以寧", -463, 27, 104, 40, 23, Gold);
             subtitle = Label(bar, "", 0, 28, 788, 58, 20, Paper, TextAnchor.MiddleLeft);
+            subtitle.resizeTextForBestFit = true;
+            subtitle.resizeTextMinSize = 15;
+            subtitle.resizeTextMaxSize = 20;
             status = Label(bar, "", 460, 28, 118, 50, 16, Gold);
             input = Field(bar, "按 T 或點選輸入，Enter 送出。試試「一起看第一本書吧」", -156, -29, 714);
             input.onSubmit.AddListener(_ => Submit());
@@ -147,17 +164,141 @@ namespace Yining
             });
             listenText = listen.GetComponentInChildren<Text>();
             Btn(bar, "打斷", 471, -29, 84, Plum, client.CancelTurn);
-            var selected = Panel(root, "Selection", 0, -39, 206, 38, Ink, 1);
+            var selected = Panel(chat, "Selection", 0, -39, 206, 38, Ink, 1);
             selected.GetComponent<Image>().raycastTarget = false;
             target = Label(selected, "", 0, 0, 198, 38, 17, Paper);
             cursor = Label(root, "+", 0, 0, 40, 40, 28, Gold);
+        }
+
+        void BuildDates()
+        {
+            dateScreen = Panel(root, "Anniversary", 0, 0, 0, 0, new Color(.14f, .07f, .12f, .22f));
+            dateScreen.anchorMin = Vector2.zero;
+            dateScreen.anchorMax = Vector2.one;
+            var page = Panel(dateScreen, "Letter", -332, 0, 490, 494, new Color(.15f, .12f, .17f, .96f));
+            Panel(page, "Ribbon", -201, 225, 31, 44, Plum);
+            Panel(page, "Rule", 0, 87, 401, 1, new Color(1, .83f, .72f, .34f));
+            chapter = Label(page, "", 0, 159, 400, 30, 16, Gold, TextAnchor.MiddleLeft);
+            dateTitle = Label(page, "", 0, 119, 404, 62, 36, Paper, TextAnchor.MiddleLeft);
+            dateCopy = Label(page, "", 0, 17, 402, 131, 21, Paper, TextAnchor.MiddleLeft);
+            dateCopy.lineSpacing = 1.18f;
+            dateCopy.resizeTextForBestFit = true;
+            dateCopy.resizeTextMinSize = 16;
+            dateCopy.resizeTextMaxSize = 21;
+            dateNote = Label(page, "", 0, -91, 402, 72, 16, Gold, TextAnchor.MiddleLeft);
+            primary = Btn(page, "開始約會", -99, -167, 201, Plum, () => _ = Advance());
+            secondary = Btn(page, "離開", 115, -167, 171, Sea, Secondary);
+            dateActionText = primary.GetComponentInChildren<Text>();
+            secondaryText = secondary.GetComponentInChildren<Text>();
+            Label(page, "Y I N I N G     /     E V E R   W I T H   Y O U", 0, -219, 403, 26, 12,
+                new Color(.84f,.73f,.72f), TextAnchor.MiddleLeft);
+            dateScreen.gameObject.SetActive(false);
+        }
+
+        void Cover(bool visible)
+        {
+            dateScreen.gameObject.SetActive(visible);
+            chat.gameObject.SetActive(!visible);
+            cursor.transform.SetAsLastSibling();
+            if (visible && debug) debug.gameObject.SetActive(false);
+        }
+
+        public async Task OpenDates()
+        {
+            endingPrompt = resetting = false;
+            Cover(true);
+            chapter.text = "01    /    一週年";
+            dateTitle.text = "與以寧的約會";
+            dateCopy.text = "正在讀取約會手記…";
+            dateNote.text = "";
+            primary.interactable = secondary.interactable = false;
+            bool ok = await client.Calendar();
+            if (!this) return;
+            primary.interactable = secondary.interactable = true;
+            if (ok) ShowDate();
+            else
+            {
+                dateCopy.text = client.Error;
+                dateNote.text = "請啟動最新的 Agent 後重試。";
+                dateActionText.text = "重新連線";
+                secondaryText.text = "離開";
+            }
+        }
+
+        void ShowDate()
+        {
+            var date = client.Date;
+            bool ended = date.phase == "ended" || date.phase == "finished";
+            chapter.text = date.day == 0 ? "PROLOGUE    /    一週年" : $"DATE   {date.day:00}    /    約會手記";
+            dateTitle.text = ended ? date.ending : date.day > 0 ? "繼續今天的約會" : "第一次到她家";
+            dateCopy.text = date.day == 0 ? date.opening : date.line;
+            dateNote.text = ended ? $"聽過 {date.stories} 件物品的故事。進度已保存在本機。" :
+                "準星停留或指向桌上的物品，聽她說故事。\n按 T 聊天，按住 V 試用模擬語音。";
+            dateActionText.text = date.phase switch { "new" => "開始約會", "playing" => "繼續約會",
+                "ended" => "下一次約會", _ => "重新開始" };
+            secondaryText.text = "離開";
+        }
+
+        public void AskEnd()
+        {
+            if (client.Busy || Modal || client.Date?.phase != "playing") return;
+            endingPrompt = true;
+            Cover(true);
+            chapter.text = $"DATE   {client.Date.day:00}    /    道別";
+            dateTitle.text = "今天就到這裡？";
+            dateCopy.text = "以寧會記得你們一起做過的事，也會帶著今天的感受，和你道別。";
+            dateNote.text = "結束後會保存今天的結局。";
+            dateActionText.text = "結束今天";
+            secondaryText.text = "再待一下";
+        }
+
+        public async Task Advance()
+        {
+            if (client.Busy || !OnCover) return;
+            if (client.Date == null || client.Error != "") { await OpenDates(); return; }
+            var phase = client.Date.phase;
+            if (phase == "finished")
+            {
+                if (!resetting)
+                {
+                    resetting = true;
+                    dateNote.text = "再按一次將刪除這份存檔、所有記憶與約會進度。";
+                    dateActionText.text = "確認重設";
+                    secondaryText.text = "取消";
+                    return;
+                }
+                if (await client.ResetProfile(true) && this) await OpenDates();
+                return;
+            }
+            string command = endingPrompt ? "end" : phase == "new" ? "start" : phase == "ended" ? "next" : "";
+            if (command != "" && !await client.Calendar(command))
+            {
+                if (this) { dateNote.text = client.Error; dateActionText.text = "重新讀取"; }
+                return;
+            }
+            if (!this) return;
+            endingPrompt = false;
+            if (command == "end") ShowDate();
+            else Cover(false);
+        }
+
+        void Secondary()
+        {
+            if (client.Busy) return;
+            if (endingPrompt) { endingPrompt = false; Cover(false); return; }
+            if (resetting) { resetting = false; ShowDate(); return; }
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
         }
 
         void BuildMenu()
         {
             pause = Panel(root, "Pause", 0, 20, 690, 426, Ink);
             Label(pause, "操作說明", 0, 158, 630, 58, 29, Gold);
-            Label(pause, "WASD 移動，右鍵拖曳轉向，Home 回到桌前。\n左鍵選物，八秒內說「那個」。F6 切換 XR 模擬，空白鍵選取準星物品。\n按住 V 再放開，確認轉錄後送出。模擬語音只使用固定文字和提示音。\nPCVR 右手扳機選取、握把說話，左搖桿轉向，左主鍵選單。",
+            Label(pause, "WASD 移動，右鍵轉向，Home 回到桌前。準星停留聽故事。\n左鍵指物，八秒內說「那個」。F6 切換模擬，空白鍵選取。\n按住 V 再放開，確認模擬轉錄後送出。按 T 可打字。\n試試「後來呢？」「再講一次」「我們約好下次一起看書」。\nPCVR 右扳機指物、握把說話，左搖桿轉向、左主鍵選單。",
                 0, 43, 606, 180, 19, Paper, TextAnchor.MiddleLeft);
             Btn(pause, "繼續", -240, -109, 142, Sea, ToggleMenu);
             Btn(pause, "管理記憶", -80, -109, 142, Sea, () => { ToggleMenu(); ToggleMemory(); });
@@ -238,11 +379,14 @@ namespace Yining
             }
             resetPending = false;
             bool ok = await client.ResetProfile(true);
-            if (this) menuMessage.text = ok ? "已重設 Agent 存檔。重新載入場景可復原物品。" : client.Error;
+            if (!this) return;
+            if (ok) { pause.gameObject.SetActive(false); await OpenDates(); }
+            else menuMessage.text = client.Error;
         }
 
         public void ToggleMenu()
         {
+            if (OnCover) { if (endingPrompt || resetting) Secondary(); return; }
             if (memory.gameObject.activeSelf) { ToggleMemory(); return; }
             if (debug) debug.gameObject.SetActive(false);
             if (client.Busy) client.CancelTurn();
@@ -260,7 +404,7 @@ namespace Yining
 
         public void ToggleMemory()
         {
-            if (client.Busy || pause.gameObject.activeSelf) return;
+            if (OnCover || client.Busy || pause.gameObject.activeSelf) return;
             if (debug) debug.gameObject.SetActive(false);
             memory.gameObject.SetActive(!memory.gameObject.activeSelf);
             items = Array.Empty<MemoryItem>();
@@ -346,7 +490,17 @@ namespace Yining
             RoomItem item = client.World.Find(client.World.Selected);
             target.transform.parent.gameObject.SetActive(item);
             if (item) target.text = "已指向   " + item.Label;
-            if (!controls.Hardware) cursor.enabled = controls.Mode == "XR 模擬";
+            var date = client.Date;
+            finish.interactable = date?.phase == "playing" && !client.Busy && !Modal;
+            dayLabel.transform.parent.gameObject.SetActive(date != null);
+            if (date != null)
+            {
+                string feeling = date.mood < .45f ? "低落" : date.mood < .7f ? "有些在意" :
+                    date.mood > .88f ? "愉快" : "自在";
+                dayLabel.text = $"第 {date.day} 次約會     /     {feeling}     /     聽過 {date.stories} 件物品的故事";
+            }
+            cursor.text = controls.Attention > 0 ? $"{controls.Attention * 100:0}" : "·";
+            if (!controls.Hardware) cursor.enabled = !Modal && date != null;
             if (debug && debug.gameObject.activeSelf)
                 info.text = $"{client.LastTargetId}   {client.LastActionStatus}    r{client.WorldRevision}   {validation}\n" +
                     $"point_at / inspect / look_at / toggle\n{client.DebugInfo}";

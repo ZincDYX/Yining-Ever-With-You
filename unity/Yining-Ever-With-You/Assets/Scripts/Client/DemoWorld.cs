@@ -155,6 +155,8 @@ namespace Yining
                 character.LookAt(item.LookPoint);
                 bool point = action.type == "point_at";
                 if (point && !character.PointAt(item.LookPoint)) return Finish("failed", "ik_unavailable");
+                // A look can be accompanied by an optional gesture, never by moving the prop.
+                if (action.type == "inspect" && item.Supports("point_at")) character.PointAt(item.LookPoint);
                 double stable = -1;
                 //等待实际到位后再保持一小段展示时间，超时绝不生成成功观察。
                 while (true)

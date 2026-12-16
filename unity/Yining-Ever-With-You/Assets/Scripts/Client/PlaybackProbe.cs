@@ -159,7 +159,53 @@ namespace Yining
             Debug.Log("YINING_MODE " + FindAnyObjectByType<YiningPlayer>().Mode);
             Capture("room-" + phase);
             yield return null;
-            if (phase == "actor")
+            if (phase == "dates")
+            {
+                var ui = FindAnyObjectByType<DialogueView>();
+                var opening = ui.OpenDates();
+                while (!opening.IsCompleted) yield return null;
+                Require(ui.OnCover && client.Date?.phase == "new", "date cover");
+                yield return null;
+                Capture("date-opening");
+                var entry = ui.Advance();
+                while (!entry.IsCompleted || client.Busy) yield return null;
+                Require(!ui.OnCover && client.Date?.day == 1, "date admission");
+                var item = client.World.Find("book_01");
+                var camera = Camera.main.transform;
+                var original = camera.rotation;
+                camera.LookAt(item.GetComponentInChildren<Collider>().bounds.center);
+                double deadline = Time.realtimeSinceStartupAsDouble + 15;
+                bool captured = false;
+                while (client.Date.stories == 0 && Time.realtimeSinceStartupAsDouble < deadline)
+                {
+                    if (!captured && client.State == DialogueState.Acting)
+                    {
+                        yield return new WaitForSeconds(.38f);
+                        Capture("date-gesture");
+                        captured = true;
+                    }
+                    yield return null;
+                }
+                camera.rotation = original;
+                Require(client.Date.stories == 1 && client.LastTargetId == item.Id, "gaze " + client.Error);
+                yield return null;
+                Capture("date-story");
+                ui.AskEnd();
+                var end = ui.Advance();
+                while (!end.IsCompleted) yield return null;
+                Require(ui.OnCover && client.Date.phase == "ended", "date outcome");
+                yield return null;
+                Capture("date-ending");
+                var again = ui.Advance();
+                while (!again.IsCompleted || client.Busy) yield return null;
+                Require(client.Date.day == 2 && client.Date.stories == 1, "date continuity");
+                yield return Turn("第一本書是誰送的？", "", "我說過一次");
+                Require(client.Attend("lamp_01", true), "point");
+                while (client.Busy) yield return null;
+                Require(client.Date.stories == 2, "lamp story");
+                Capture("date-return");
+            }
+            else if (phase == "actor")
             {
                 CharacterProbe.Capture = Capture;
                 yield return CharacterProbe.Run();

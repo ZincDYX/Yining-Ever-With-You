@@ -29,6 +29,15 @@ namespace Yining
 
         static string Escape(string id) => Uri.EscapeDataString(id);
 
+        public Task<DateView> ReadDate(string profile, CancellationToken token) =>
+            Send<DateView>("GET", "/v1/dates?profile_id=" + Escape(profile), null, token);
+
+        public Task<DateView> ChangeDate(DateCommand command, CancellationToken token) =>
+            Send<DateView>("POST", "/v1/dates", command, token);
+
+        public Task Heard(Heard body, CancellationToken token) =>
+            Send<object>("POST", "/v1/dates/heard", body, token);
+
         public Task<TurnPlan> Turn(TurnRequest request, CancellationToken token) =>
             Send<TurnPlan>("POST", "/v1/turns", request, token);
 

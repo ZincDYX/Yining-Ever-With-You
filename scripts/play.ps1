@@ -10,7 +10,7 @@ function Assert-YiningAutoMode {
 function Assert-YiningAgentHealth {
     param($Info, [bool]$VoiceRequested)
     $hint='Stop the previous Yining server with Ctrl+C. For a hidden process, verify the Yining listener on port 8765 in Resource Monitor before ending it, then retry.'
-    if ($Info.protocol_version -cne '1.0' -or $Info.status -cne 'ok' -or
+    if ($null -eq $Info.story_revision -or $Info.protocol_version -cne '1.0' -or $Info.status -cne 'ok' -or
         $Info.source -cne 'unity' -or $Info.mode -cne 'FullSystem' -or
         $Info.provider -isnot [string] -or $Info.provider -cne 'mock:rules-v1') {
         throw "Port 8765 is not serving the expected local mock Agent. $hint"

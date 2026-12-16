@@ -40,6 +40,7 @@ namespace Yining
         public int WorldRevision => world.Revision;
         public DemoWorld World => world;
         public string DebugInfo { get; private set; } = "";
+        public DateView Date { get; private set; }
         public event Action Cleared;
 
         public void Initialize(Camera view, YiningCharacterController person, DemoWorld room)
@@ -67,6 +68,7 @@ namespace Yining
             bridge = next;
             endpoint = address;
             profile = profileId;
+            Date = null;
             ClearView();
         }
 
@@ -132,9 +134,50 @@ namespace Yining
             });
         }
 
-        public bool Submit(string text)
+        public async Task<bool> Calendar(string command = "")
         {
-            if (Busy || !isActiveAndEnabled) return false;
+            if (Busy) return false;
+            editing = true;
+            Error = "";
+            try
+            {
+                Date = command == "" ? await bridge.ReadDate(profile, lifetime.Token) :
+                    await bridge.ChangeDate(new DateCommand { profile_id = profile, session_id = sessionId,
+                        day = Date?.day ?? 0, command = command }, lifetime.Token);
+                if (command == "start" || command == "next")
+                {
+                    ClearView();
+                    SelectTarget("");
+                    Subtitle = Date.line;
+                    character.SetExpression(Date.trust <= .47f ? "sad" : "happy", .55f, .4f);
+                    character.PlayGesture(Date.trust <= .47f ? "nod" : "wave");
+                    LastTurnId = Guid.NewGuid().ToString("N");
+                    _ = Run(token => Speak(Date.line, null, token));
+                }
+                else if (Date.phase == "playing" && LastTurnId == "") Subtitle = Date.line;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (this) Recover(ex);
+                return false;
+            }
+            finally { editing = false; }
+        }
+
+        public bool Attend(string id, bool pointed)
+        {
+            if (Busy || State == DialogueState.Review || Date?.phase != "playing") return false;
+            SelectTarget(id);
+            return world.Selected == id && SendInput("看看這個", pointed ? "point" : "gaze");
+        }
+
+        public bool Submit(string text) => SendInput(text, State == DialogueState.Review &&
+            text?.Trim() == Transcript ? "asr" : "text");
+
+        bool SendInput(string text, string source)
+        {
+            if (Busy || !isActiveAndEnabled || (Date != null && Date.phase != "playing")) return false;
             if (string.IsNullOrWhiteSpace(text))
             {
                 Error = "請先輸入文字";
@@ -144,8 +187,8 @@ namespace Yining
             {
                 profile_id = profile, session_id = sessionId,
                 request_id = Guid.NewGuid().ToString("N"), turn_id = Guid.NewGuid().ToString("N"),
-                input = new TurnInput { text = text.Trim(), source = State == DialogueState.Review &&
-                    text.Trim() == Transcript ? "asr" : "text" },
+                date_number = Date?.day ?? 0,
+                input = new TurnInput { text = text.Trim(), source = source },
                 world = world.Capture()
             };
             LastTurnId = request.turn_id;
@@ -235,8 +278,17 @@ namespace Yining
                 }
                 token.ThrowIfCancellationRequested();
                 await Speak(ack.speech_after, plan.speech_style, token);
+                if (Date != null && plan.actions.Length == 1 && action.type == "inspect" &&
+                    result.status == "succeeded" && !ack.reconciled && !string.IsNullOrWhiteSpace(ack.speech_after))
+                {
+                    // Playback completion means the line was presented, not that anyone understood it.
+                    if (SubtitleOnly) await Task.Delay(1800, token);
+                    await bridge.Heard(new Heard { profile_id = profile, session_id = sessionId,
+                        turn_id = request.turn_id, action_id = action.action_id }, token);
+                }
                 if (result.status != "succeeded") break;
             }
+            if (Date != null) Date = await bridge.ReadDate(profile, token);
         }
 
         async Task Speak(string text, SpeechStyle style, CancellationToken token)
@@ -323,6 +375,7 @@ namespace Yining
                     await bridge.Correct(profile, id, value.Trim(), token);
                 else return (await bridge.Read(profile, token)).items;
                 ClearView();
+                if (Date != null) Date = await bridge.ReadDate(profile, token);
                 return (await bridge.Read(profile, token)).items;
             }
             catch (Exception ex)
@@ -352,6 +405,7 @@ namespace Yining
             try
             {
                 await bridge.Reset(profile, lifetime.Token);
+                Date = null;
                 ClearView();
                 return true;
             }

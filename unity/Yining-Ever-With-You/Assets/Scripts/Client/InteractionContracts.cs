@@ -33,9 +33,31 @@ namespace Yining
     [Serializable]
     public class TurnRequest
     {
+        public int date_number;
         public string protocol_version = "1.0", profile_id, session_id, turn_id, request_id;
         public TurnInput input;
         public WorldSnapshot world;
+    }
+
+    [Serializable]
+    public class DateCommand
+    {
+        public string profile_id, session_id, command;
+        public int day;
+    }
+
+    [Serializable]
+    public class DateView
+    {
+        public int day, stories, revision;
+        public float mood, trust, concern, linger;
+        public string phase, line, ending, emotion, opening;
+    }
+
+    [Serializable]
+    public class Heard
+    {
+        public string profile_id, session_id, action_id, turn_id;
     }
 
     [Serializable]
