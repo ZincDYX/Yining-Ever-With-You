@@ -26,6 +26,7 @@ __pycache__/
 !/THIRD_PARTY_ASSETS.md
 /docs/*
 !/docs/ARCHITECTURE.md
+!/docs/ASR.md
 !/docs/CHARACTER.md
 !/docs/CLIENT.md
 !/docs/MEMORY.md

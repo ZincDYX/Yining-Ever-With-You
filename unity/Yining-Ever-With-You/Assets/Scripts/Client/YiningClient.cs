@@ -15,6 +15,7 @@ namespace Yining
         [SerializeField] DemoWorld world;
         [SerializeField] Camera player;
         [SerializeField] string voiceProfile = "default";
+        [SerializeField] private bool useLocalRecognition;
 
         readonly MockSpeech mock = new();
         AgentBridge bridge;
@@ -52,7 +53,7 @@ namespace Yining
         void Awake()
         {
             lifetime = new CancellationTokenSource();
-            BindSpeech(mock, mock);
+            BindSpeech(useLocalRecognition ? (IRecognitionProvider)new LocalRecognition() : mock, mock);
             Configure(endpoint, profile);
         }
 
