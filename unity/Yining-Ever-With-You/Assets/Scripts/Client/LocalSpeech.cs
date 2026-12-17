@@ -14,11 +14,22 @@ namespace Yining
         [Serializable] sealed class Payload
         {
             public string text;
-            public string locale = "zh-CN";
+            public string locale;
         }
 
-        readonly string endpoint = Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") >= 0
-            ? "http://127.0.0.1:18765/v1/speech" : "http://127.0.0.1:8765/v1/speech";
+        readonly string endpoint;
+        readonly string localeOverride;
+
+        public LocalSpeech(string endpoint = null, string localeOverride = "zh-CN")
+        {
+            this.endpoint = string.IsNullOrWhiteSpace(endpoint)
+                ? (Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") >= 0
+                    ? "http://127.0.0.1:18765/v1/speech"
+                    : "http://127.0.0.1:8765/v1/speech")
+                : endpoint;
+            this.localeOverride = localeOverride;
+        }
+
         CancellationTokenSource active;
         AudioSource playing;
         public event Action<SpeechPlaybackEvent> Playback;
@@ -41,56 +52,153 @@ namespace Yining
             token.ThrowIfCancellationRequested();
             if (!voice || voice.isPlaying || active != null || !Supports(request.Locale, request.VoiceProfile))
                 throw new AgentException("本機語音不可用");
+
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
             active = cts;
+
             AudioClip clip = null;
+            Task download = null;
             var oldClip = voice.clip;
-            float oldPitch = voice.pitch, oldVolume = voice.volume;
-            float seconds = 0;
+            float oldPitch = voice.pitch;
+            float oldVolume = voice.volume;
+            bool oldLoop = voice.loop;
             string status = "error";
+            float seconds = 0f;
+
             try
             {
-                using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
+                bool streaming = endpoint.EndsWith("/synthesize-stream", StringComparison.Ordinal);
+
+                using var http = new HttpClient(
+                    new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
                 {
-                    Timeout = TimeSpan.FromSeconds(18), MaxResponseContentBufferSize = 16 * 1024 * 1024
+                    Timeout = TimeSpan.FromSeconds(18),
+                    MaxResponseContentBufferSize = 16 * 1024 * 1024
                 };
-                var json = JsonUtility.ToJson(new Payload { text = request.Text });
+
+                var json = JsonUtility.ToJson(new Payload
+                {
+                    text = request.Text,
+                    locale = localeOverride ?? request.Locale
+                });
                 using var body = new StringContent(json, Encoding.UTF8, "application/json");
-                using var response = await http.PostAsync(endpoint, body, cts.Token);
+                using var message = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Content = body
+                };
+                using var response = await http.SendAsync(
+                    message, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 response.EnsureSuccessStatusCode();
-                byte[] wav = await response.Content.ReadAsByteArrayAsync();
+
+                SpeechBuffer buffer = null;
+                if (streaming)
+                {
+                    buffer = new SpeechBuffer();
+                    download = ReceivePcmAsync(response, buffer, cts.Token);
+
+                    // Buffer about 200 ms before starting playback.
+                    while (buffer.BufferedSamples < SpeechBuffer.SampleRate / 5 &&
+                           !download.IsCompleted)
+                    {
+                        cts.Token.ThrowIfCancellationRequested();
+                        await Task.Yield();
+                    }
+
+                    if (download.IsCompleted)
+                        await download;
+
+                    if (buffer.BufferedSamples == 0)
+                        throw new AgentException("沒有收到語音");
+
+                    clip = AudioClip.Create(
+                        "Yining streamed speech", SpeechBuffer.SampleRate * 60,
+                        1, SpeechBuffer.SampleRate, true, buffer.ReadSamples);
+                }
+                else
+                {
+                    clip = DecodePcm(await response.Content.ReadAsByteArrayAsync());
+                }
+
                 cts.Token.ThrowIfCancellationRequested();
-                if (!voice || voice.isPlaying) throw new AgentException("音源忙碌");
-                clip = DecodePcm(wav);
+                if (!voice || voice.isPlaying)
+                    throw new AgentException("音源忙碌");
+
                 playing = voice;
                 voice.clip = clip;
+                voice.loop = false;
                 voice.pitch = Mathf.Clamp(request.Rate, .5f, 2f);
                 voice.volume = Mathf.Clamp01(request.Volume);
                 voice.Play();
-                if (!voice.isPlaying) throw new AgentException("無法播放語音");
+
+                if (!voice.isPlaying)
+                    throw new AgentException("無法播放語音");
+
                 Playback?.Invoke(new SpeechPlaybackEvent(request, "started", 0));
+
                 while (voice && voice.isPlaying)
                 {
                     cts.Token.ThrowIfCancellationRequested();
                     seconds = (float)voice.timeSamples / clip.frequency;
+
+                    if (download != null && download.IsCompleted)
+                    {
+                        await download;
+                        if (buffer.BufferedSamples == 0 &&
+                            voice.timeSamples >= buffer.LastAudioSample)
+                            break;
+                    }
+
                     await Task.Yield();
                 }
+
                 cts.Token.ThrowIfCancellationRequested();
                 status = "ended";
             }
             finally
             {
+                bool cancelled = cts.IsCancellationRequested;
+                cts.Cancel();
+
                 if (voice && clip && voice.clip == clip)
                 {
                     voice.Stop();
+                    voice.clip = oldClip;
                     voice.pitch = oldPitch;
                     voice.volume = oldVolume;
-                    voice.clip = oldClip;
+                    voice.loop = oldLoop;
                 }
-                if (clip) UnityEngine.Object.Destroy(clip);
+
+                if (clip)
+                    UnityEngine.Object.Destroy(clip);
+
                 playing = null;
                 active = null;
-                Playback?.Invoke(new SpeechPlaybackEvent(request, cts.IsCancellationRequested ? "cancelled" : status, seconds));
+
+                if (download != null)
+                {
+                    try { await download; }
+                    catch (Exception) { /* Playback already handles failure or cancellation. */ }
+                }
+
+                Playback?.Invoke(new SpeechPlaybackEvent(
+                    request, cancelled ? "cancelled" : status, seconds));
+            }
+        }
+
+        private static async Task ReceivePcmAsync(
+            HttpResponseMessage response, SpeechBuffer buffer, CancellationToken token)
+        {
+            using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            var bytes = new byte[4096];
+
+            while (true)
+            {
+                int count = await stream.ReadAsync(bytes, 0, bytes.Length, token)
+                    .ConfigureAwait(false);
+                if (count == 0)
+                    return;
+
+                buffer.AddBytes(bytes, count);
             }
         }
 

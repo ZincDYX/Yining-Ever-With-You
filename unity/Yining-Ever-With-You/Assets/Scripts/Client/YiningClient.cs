@@ -16,6 +16,7 @@ namespace Yining
         [SerializeField] Camera player;
         [SerializeField] string voiceProfile = "default";
         [SerializeField] private bool useLocalRecognition;
+        [SerializeField] private string ttsEndpoint = "";
 
         readonly MockSpeech mock = new();
         AgentBridge bridge;
@@ -53,7 +54,15 @@ namespace Yining
         void Awake()
         {
             lifetime = new CancellationTokenSource();
-            BindSpeech(useLocalRecognition ? (IRecognitionProvider)new LocalRecognition() : mock, mock);
+            IRecognitionProvider recognizer = useLocalRecognition
+                ? new LocalRecognition()
+                : mock;
+
+            ISpeechPlaybackProvider playback = string.IsNullOrWhiteSpace(ttsEndpoint)
+                ? mock
+                : new LocalSpeech(ttsEndpoint, localeOverride: null);
+
+            BindSpeech(recognizer, playback);
             Configure(endpoint, profile);
         }
 
@@ -204,8 +213,7 @@ namespace Yining
             if (target && target.Available) character.LookAt(target.LookPoint);
             else if (plan.gaze?.kind == "away") character.LookAway();
             else character.LookAtPlayer();
-            if (!string.IsNullOrEmpty(plan.gesture) && plan.gesture != "none") character.PlayGesture(plan.gesture);
-            await Speak(plan.speech_before, plan.speech_style, token);
+            await Speak(plan.speech_before, plan.speech_style, token, plan.gesture);
             int revision = plan.world_revision;
             foreach (var action in plan.actions)
             {
@@ -240,22 +248,55 @@ namespace Yining
             }
         }
 
-        async Task Speak(string text, SpeechStyle style, CancellationToken token)
+        async Task Speak(string text, SpeechStyle style, CancellationToken token, string gesture = null)
         {
-            if (string.IsNullOrWhiteSpace(text)) return;
+            bool gesturePlayed = false;
+
+            void PlayReplyGesture()
+            {
+                if (gesturePlayed || token.IsCancellationRequested ||
+                    string.IsNullOrEmpty(gesture) || gesture == "none")
+                    return;
+
+                gesturePlayed = true;
+                character.PlayGesture(gesture);
+            }
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                PlayReplyGesture();
+                return;
+            }
+
             State = DialogueState.Speaking;
             Subtitle = text;
+
             var request = new SpeechRequest
             {
-                Text = text, SpeechId = Guid.NewGuid().ToString("N"), TurnId = LastTurnId,
-                Locale = style?.locale ?? "zh-TW", Tone = style?.tone ?? "gentle",
-                Rate = style?.rate ?? 1, Pitch = style?.pitch ?? 1, Volume = style?.volume ?? 1,
+                Text = text,
+                SpeechId = Guid.NewGuid().ToString("N"),
+                TurnId = LastTurnId,
+                Locale = style?.locale ?? "zh-TW",
+                Tone = style?.tone ?? "gentle",
+                Rate = style?.rate ?? 1,
+                Pitch = style?.pitch ?? 1,
+                Volume = style?.volume ?? 1,
                 VoiceProfile = voiceProfile
             };
+
+            void OnPlayback(SpeechPlaybackEvent playbackEvent)
+            {
+                if (playbackEvent.SpeechId == request.SpeechId &&
+                    playbackEvent.Status == "started")
+                    PlayReplyGesture();
+            }
+
+            speech.Playback += OnPlayback;
             try
             {
                 if (speech != mock && !speech.Supports(request.Locale, request.VoiceProfile))
                     throw new AgentException("語音設定不可用");
+
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
                 await speech.PlayAsync(request, character.Voice, timeout.Token);
@@ -264,7 +305,13 @@ namespace Yining
             {
                 speech.Stop();
                 SubtitleOnly = true;
+                PlayReplyGesture();
             }
+            finally
+            {
+                speech.Playback -= OnPlayback;
+            }
+
             token.ThrowIfCancellationRequested();
         }
 

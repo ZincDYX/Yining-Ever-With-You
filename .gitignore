@@ -1,6 +1,7 @@
 # local runtime and developer data
 runtime/
 .venv/
+/.venv-tts/
 *.env
 .env.*
 !.env.example
@@ -32,6 +33,7 @@ __pycache__/
 !/docs/MEMORY.md
 !/docs/PSYCHOLOGY.md
 !/docs/TEAM_INTERFACES.md
+!/docs/TTS.md
 
 # Local test output and screenshots. Keep source assets and test fixtures.
 /evaluation/results/
