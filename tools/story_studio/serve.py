@@ -1,4 +1,4 @@
-"""Local authoring endpoint. Only config/story.json is writable. Git stays outside the browser."""
+"""Loopback authoring and opt-in writing tools. No Git access from the browser."""
 import argparse
 import hashlib
 import http.client
@@ -14,6 +14,7 @@ from pathlib import Path
 from build import ROOT, render
 sys.path.insert(0, str(ROOT / "agent/src"))
 from yining_agent.story import StoryBook
+from assistant_tools import assist
 
 TARGET = ROOT / "config/story.json"
 WRITE = threading.Lock()
@@ -89,29 +90,36 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         length = self.headers.get("Content-Length", "")
-        if not length.isdecimal() or len(length) > 7 or not 0 < int(length) <= 2000000:
+        if not length.isdecimal() or len(length) > 7 or not 0 < int(length) <= 2200000:
             return self.reply(413, {})
         # Drain the bounded body before closing. Windows can otherwise reset
         # the socket before the caller receives a cross-origin rejection.
         self.connection.settimeout(5)
         body = self.rfile.read(int(length))
-        if (not self.allowed() or self.path != "/save"
+        if (not self.allowed() or self.path not in ("/save", "/tools", "/polish", "/review", "/dictate", "/handoff")
                 or self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get("Content-Type") != "application/json"
                 or self.headers.get("X-Yining-Editor") != "1"):
             return self.reply(403, {})
         try:
             raw = json.loads(body)
+            if self.path != "/save":
+                return self.reply(200, assist(self.path, raw, TARGET))
             previous = StoryBook.model_validate(raw["previous"])
             candidate = StoryBook.model_validate(raw["candidate"])
             with WRITE:
                 replace_story(TARGET, previous, candidate)
         except FileExistsError:
             return self.reply(409, {})
+        except BlockingIOError:
+            return self.reply(429, {})
         except (ValueError, TypeError, KeyError):
             return self.reply(422, {})
         except OSError:
             return self.reply(500, {})
+        except Exception:
+            # Never put API diagnostics, spoken text or credentials in errors.
+            return self.reply(502, {})
         self.reply(200, {"revision":candidate.revision})
 
 
