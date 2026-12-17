@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'">
 <title>以寧手记 · Ever With You</title>
-<style>{{studio.css}}</style>
+<style>{{studio.css}}
+{{writing.css}}</style>
 </head>
 <body>
 <header class="bar">
@@ -47,6 +48,7 @@
  <main id="paper">
    <div class="row"><div class="eyebrow" id="chapterNo"></div><button data-icon="focus" id="focus">专注写作</button></div>
    <div id="heading"></div>
+   <section id="reviewStrip" aria-label="设定检查"></section>
    <div id="mobileIdea"></div>
    <div id="questions"></div>
    <div id="turn" class="row"></div>
@@ -82,6 +84,8 @@ const base = {{baseline}};
 {{model.js}}
 {{brief.js}}
 {{sync.js}}
+{{review.js}}
+{{dictation.js}}
 {{studio.js}}
 </script>
 </body>

@@ -1,4 +1,6 @@
 const paths={
+  mic:"M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v4m-4 0h8",
+  stop:"M6 6h12v12H6z",
   door:"M3 21h18M5 21V4h14v17M8 21V5l8-2v18M12 12v1",
   sun:"M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5 M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0",
   heart:"M12 21 4 13C-3 5 7 0 12 7 17 0 27 5 20 13Z",
@@ -68,6 +70,7 @@ function save() {
     localStorage.setItem(key,json);
     last=json;
     el("saved").innerHTML=icon("done")+"已存本机";
+    queueReview();
   } catch { problem("浏览器无法写入或存储已满。"); }
 }
 window.addEventListener("storage",event=>{
@@ -164,8 +167,11 @@ function fieldHTML(f) {
     <div class="row"><label for="text-${f.id}">${f.core?'<span class="core">关键</span>':""}${esc(f.title)}</label>${statusHTML(f,a)}</div>
     ${sample}<textarea id="text-${f.id}" data-field="${f.id}" rows="${f.lines || 4}" ${f.kind==="age"?'inputmode="numeric"':""}
        aria-describedby="help-${f.id} err-${f.id}" placeholder="${esc(f.prompt)}"></textarea>
-    <div class="meta"><span id="help-${f.id}">${icon(f.private?"lock":"team")}${help}</span><span id="size-${f.id}"></span></div>
+    <div class="meta"><span id="help-${f.id}">${icon(f.private?"lock":"team")}${help}</span>
+      <div class="fieldTools"><button data-speak="${f.id}">${icon("mic")}口述</button>
+      <button data-refine="${f.id}">${icon("star")}润色</button><span id="size-${f.id}"></span></div></div>
     ${objects}<div class="warning" id="err-${f.id}" role="alert" hidden></div>
+    <button class="reviewFlag" id="check-${f.id}" hidden></button>
   </section>`;
 }
 function resize(node) {
@@ -207,6 +213,7 @@ function editor(i,jump) {
   if(el("toTeam")) el("toTeam").onclick=()=>teamView();
   showCard(0);
   notesForPage();
+  paintReview();
   window.scrollTo(0,0);
   if(jump){
     el("entry-"+jump).scrollIntoView({block:"start"});
@@ -278,12 +285,14 @@ function teamView(filter="all",include=true) {
   window.scrollTo(0,0);
 }
 function modal(title,body) {
+  releaseVoice();
   el("dlgTitle").textContent=title;
   el("content").innerHTML=body;
   if(!el("dialog").open) el("dialog").showModal();
   el("dialog").scrollTop=0;
 }
-function closeDialog(){el("dialog").close();}
+function closeDialog(){releaseVoice(); el("dialog").close();}
+el("dialog").addEventListener("cancel",releaseVoice);
 function option(id,name,label,info) {
   return `<button class="option" id="${id}">${icon(name)}<span><b>${label}</b><small>${info}</small></span></button>`;
 }
@@ -453,6 +462,8 @@ document.addEventListener("click",e=>{
   const button=e.target.closest("button");
   if(!button) return;
   const {go,card:idx,jump,role:r,sample}=button.dataset;
+  if(button.dataset.speak) voiceDesk(button.dataset.speak,true);
+  if(button.dataset.refine) voiceDesk(button.dataset.refine,false);
   if(sample) {
     const node=el("text-"+sample);
     if(node.value.trim() && !confirm("将用当前游戏台词替换本题文字，继续吗？")) return;
@@ -491,3 +502,4 @@ load();
 seedSettings();
 adapt();
 editor(active);
+connectTools();

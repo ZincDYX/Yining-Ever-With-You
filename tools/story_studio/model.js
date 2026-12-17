@@ -8,7 +8,7 @@ const notes = {
   C:"用定稿试读语速、停顿、情绪和打断。真实台湾华语音色需要另行试听，当前原型的模拟语音不能代表定稿。"
 };
 const key = "yining.story.v1";
-const fresh = () => ({format:key, revision:0, extra:[], answers:{}});
+const fresh = () => ({format:key, revision:0, extra:[], answers:{}, dictation:{}});
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const len = s => Array.from(s).length;
 const textLines = s => s.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
@@ -57,6 +57,10 @@ function validate(raw) {
     out.extra.push({id:item.id,title:item.title,seed:item.seed});
   }
   const known=new Map(allFields(out).map(f=>[f.id,f]));
+  for(const [id,value] of Object.entries(raw.dictation||{})){
+    if(!known.has(id) || typeof value!=="string") invalid();
+    out.dictation[id]=value;
+  }
   for(const [id,a] of Object.entries(raw.answers)) {
     const f=known.get(id);
     if(!f || !a || typeof a.text!=="string" || !["draft","talk","final"].includes(a.stage) ||

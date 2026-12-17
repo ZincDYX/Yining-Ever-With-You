@@ -1,0 +1,49 @@
+/* Short controls stay with the text they change, including in focus mode. */
+#heading{padding-bottom:20px;border-bottom:none}
+#reviewStrip{border-block:1px solid var(--line);padding:12px 0 14px;font-size:13px}
+#reviewStrip button{font-size:13px;color:var(--wine);padding:2px 0;gap:8px;flex-wrap:wrap}
+#reviewStrip button span:first-of-type{font-weight:600;font-size:14px}
+#reviewStrip button b{border-radius:5px;padding:2px 7px;font-size:12px;color:var(--green);background:#eaf1e9}
+#reviewStrip.caution button b{color:#8c4e20;background:#f9ead8}
+#reviewHint{margin-top:4px;color:var(--muted)}
+#reviewStrip.caution #reviewHint{color:#8c4e20}
+#editionCheck{display:flex;text-align:left;margin-top:6px}
+.reviewFlag{font-size:13px;text-align:left;color:#8c4e20;background:#fff6e8;margin-top:8px;line-height:1.6}
+.entry .meta{flex-wrap:wrap;gap:4px 10px}
+.entry .fieldTools{display:flex;align-items:center;gap:3px;margin-left:auto}
+.entry .fieldTools button{color:var(--wine);background:#faf1ef;font-size:13px;padding:5px 9px;gap:4px;border-radius:6px}
+.entry .fieldTools button:hover{background:#f6e0de}
+.entry .fieldTools span{padding-left:6px;min-width:40px;text-align:right;justify-content:flex-end}
+dialog:has(.voiceBox),dialog:has(#reviewBody){width:min(610px,95vw)}
+.voiceBox .voiceTitle{color:var(--wine);font-size:16px;margin:13px 0}
+.listenRow{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.listenRow select,#writeMode{flex:1;min-width:144px;max-width:220px;font-size:13px}
+#micButton{min-width:134px}
+#micButton:not(:disabled):has(+ select:disabled){background:#a33838}
+#listenState{color:var(--wine);font-size:14px}
+.voiceBox textarea{width:100%;resize:vertical;min-height:96px;display:block;padding:11px 14px;font-size:15px;line-height:1.8;border:1px solid #decec8;border-radius:9px;background:#fff}
+.voiceBox label{font-weight:600;margin:11px 0 5px}
+.voiceBox .toolbar,.tabs.toolbar{gap:7px;margin-top:10px}
+.voiceBox .toolbar button{padding:9px 12px;font-size:13px}
+.voiceBox .small,#voicePrivacy{font-size:12px;line-height:1.7;color:var(--muted)}
+#revisionText{background:#f1f6ef;border-color:#c8d8c7}
+#revisionQuestion{color:var(--green);font-size:13px}
+#reviewBody .tabs button{color:var(--wine);font-size:14px}
+#reviewBody .tabs button[aria-pressed=true]{background:var(--rose);font-weight:600}
+#reviewBody .finding{padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}
+.finding blockquote{margin:6px 0;padding:5px 12px;border-left:3px solid #dfbcb3;color:#745959;background:#faf5f0}
+.finding b{display:block;font-weight:500}
+.finding .jumpField{margin-right:10px;padding:5px 0;color:var(--wine);font-size:13px;text-align:left}
+.finding .jumpField svg{width:14px}
+.modelReview{background:var(--bg);padding:16px;border-radius:10px}
+.modelReview p,.modelReview label{font-size:13px}
+#reviewBody details{margin:14px 0}
+@media(max-width:760px){
+  .entry .fieldTools button{font-size:12px}
+  #reviewStrip{padding-block:10px}
+  #reviewStrip button{font-size:12px}
+  #reviewBody .toolbar button{padding-inline:7px}
+  .voiceBox .toolbar button{padding:8px 10px}
+  #micButton{min-width:113px;padding:10px}
+  .listenRow select{font-size:12px}
+}

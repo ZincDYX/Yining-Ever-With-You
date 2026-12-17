@@ -105,6 +105,7 @@ function syncDialog(){
       else if(!el("brief").hidden) teamView(role,discussions);
       else rehearse();
       notify("本地仓库已保存 v"+published.revision+"，尚未上传 GitHub。");
+      afterEdition();
     }catch(err){
       if(el("syncError")) el("syncError").textContent=err.name==="AbortError"?"已取消，本次没有写入。":err.message;
     }finally{btn.disabled=false;}

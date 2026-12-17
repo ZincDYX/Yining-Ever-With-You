@@ -36,7 +36,8 @@ def render():
     if config["character"]["identity"]["id"] != "shen_yining" or config["scenario"]["id"] != "first_home_visit":
         raise ValueError("This notebook requires Shen Yining's first home visit")
     page = (HERE / "index.html").read_text("utf-8")
-    for asset in ("studio.css", "window.svg", "chapters.js", "model.js", "brief.js", "sync.js", "studio.js"):
+    for asset in ("studio.css", "writing.css", "window.svg", "chapters.js", "model.js", "brief.js", "sync.js",
+                  "review.js", "dictation.js", "studio.js"):
         page = page.replace("{{" + asset + "}}", (HERE / asset).read_text("utf-8"))
     page = page.replace("{{portrait}}", thumbnail())
     page = page.replace("{{baseline}}", json.dumps(config, ensure_ascii=False).replace("<", r"\u003c"))
