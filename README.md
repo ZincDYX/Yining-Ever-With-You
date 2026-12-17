@@ -57,6 +57,10 @@ $env:YINING_MODEL = Read-Host 'Installed model ID'
 
 In a second terminal run `.\scripts\play.ps1 -NoAgent` only after verifying the foreground service. Supply `YINING_API_KEY` through a protected environment when required. Never put credentials in Unity. A remote HTTPS provider can receive the current input, selected memories, state and object IDs. Obtain consent first. Local SQLite files in `runtime/` are unencrypted. F2 lets you correct preferences, delete or clear with confirmation. Esc offers a separate profile reset. Deletion cannot remove external copies or backups. Keep the API on trusted loopback.
 
+## Writing by voice
+
+Open [the studio](scripts/studio.cmd) and select the microphone beside a question. The Windows option transcribes locally with a zh-CN desktop recognizer. Browser recognition may send audio to a speech service. Review the text before adopting it as a draft. Local checks run after edits. Optional model polishing and review of saved editions require a configured provider and explicit consent. A separate selection dialog can write a private review copy outside the repository. See the [Chinese workflow](README.zh-CN.md).
+
 ## Development and troubleshooting
 
 - [Unity project](unity/Yining-Ever-With-You) uses URP 17.7.0, Input System 6.7.0, UniVRM v0.131.5, OpenXR 1.19.0, XR Management 6.0.0 and XRI 3.7.0. [Python](agent/src/yining_agent) uses FastAPI, Pydantic, Uvicorn and HTTPX with [pinned dependencies](agent/requirements.txt).
