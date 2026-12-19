@@ -210,6 +210,14 @@ def validate(req, proposal, records, *, generated=False):
     return proposal
 
 
+def execution_timeout(req: TurnRequest, target_id: str) -> float:
+    # Navigation can take 14 seconds, before the final turn, gesture and hold.
+    if ("approach_" + target_id in req.world.capabilities
+            and any(o.id == target_id and not o.reachable for o in req.world.objects)):
+        return ACTIONS.approach_timeout_seconds
+    return ACTIONS.timeout_seconds
+
+
 def present(req, p, e, provider):
     gesture = {"look_away": "none", "head_tilt": "headtilt"}.get(e.gesture, e.gesture)
     return TurnPlan(
@@ -220,5 +228,5 @@ def present(req, p, e, provider):
         gaze=Gaze(kind=e.gaze), speech_style=SpeechStyle(tone=e.tone, rate=e.rate),
         memory_refs=p.memory_refs, speech_before=p.speech_before,
         actions=[PlannedAction(**a.model_dump(), action_id=uuid4().hex,
-                               timeout_seconds=ACTIONS.timeout_seconds) for a in p.actions],
+                               timeout_seconds=execution_timeout(req, a.target_id)) for a in p.actions],
         follow_up_policy="on_result" if p.actions else "none")

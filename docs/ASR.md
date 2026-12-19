@@ -4,7 +4,7 @@
 
 ## 啟動
 
-建議先用 Python 3.13 執行 `.\scripts\setup-voice.ps1`，再開 `scripts/play.cmd`。啟動器會檢查 `GET /health` 的服務標識及版本，按需啟動本機辨識。ASR 只接受回環連線，轉錄使用 `POST /transcribe`、`X-Yining-ASR: 1` 和不超過 5 MB 的 WAV。原音只在記憶體處理，玩家確認後才把文字送給 Agent。創作台另用 8768 與自己的聽寫介面。
+建議先用 Python 3.13 執行 `.\scripts\setup-voice.ps1`，再開 `scripts/play.cmd`。啟動器會檢查 `GET /health` 的服務標識及版本，按需啟動本機辨識。ASR 只接受回環連線，轉錄使用 `POST /transcribe`、`X-Yining-ASR: 1` 和不超過 5 MB 的 WAV。原音只在記憶體處理，玩家確認後才把文字送給 Agent。錄音結束時鎖定有效指向。校對後仍保留 asr 來源，送出前比對畫面所示的物件與快照，失效時不改用下一個物件。
 
 ### 手動啟動服務
 

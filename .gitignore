@@ -96,3 +96,12 @@ __pycache__/
 *.keystore
 .DS_Store
 Thumbs.db
+
+# Local authoring workspace and its own tests
+/tools/story_studio/
+/scripts/studio.cmd
+/scripts/migrate-studio.cmd
+/scripts/sync-story.cmd
+/scripts/sync_story.py
+/agent/tests/test_studio_assistant.py
+/agent/tests/test_story_sync.py

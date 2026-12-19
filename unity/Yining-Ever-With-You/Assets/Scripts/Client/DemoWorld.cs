@@ -3,10 +3,11 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.AI;
 
 namespace Yining
 {
-    /// <summary>一张固定桌面的执行器。没有导航或拿取能力，越界时报告失败。</summary>
+    /// <summary>桌面动作执行器。必要时先走到可操作位置，执行前复核目标。</summary>
     public sealed class DemoWorld : MonoBehaviour, IWorldStateProvider, IActionExecutor
     {
         [SerializeField] RoomItem[] items;
@@ -15,13 +16,93 @@ namespace Yining
         [SerializeField, Min(.1f)] float tabletopRadius = 1.4f;
         readonly Dictionary<string, RoomItem> registry = new();
         readonly Dictionary<string, (bool available, bool active, Vector3 position, Quaternion rotation)> previous = new();
+        const double SelectionLifetimeSeconds = 8;
+        const double VoiceLockLifetimeSeconds = 30;
+
         string selected = "";
-        DateTime timestamp;
+        DateTime timestamp; // 当前时间戳
+
+        // 语音目标锁定
+        string voiceLocked = "";
+        DateTime voicePointedAt;
+        DateTime voiceLockExpiresAt;
+        bool voiceContextPending;
+
         bool executing;
+        bool facePlayerAfterAction;
+
+        void Update()
+        {
+            if (!facePlayerAfterAction || executing || !player || !character) return;
+            var root = character.transform;
+            var nav = root.GetComponent<YiningNavigationController>();
+            if (nav && nav.IsMoving) { facePlayerAfterAction = false; return; }
+            Vector3 toPlayer = Vector3.ProjectOnPlane(player.transform.position - root.position, Vector3.up);
+            if (toPlayer.sqrMagnitude < .001f) { facePlayerAfterAction = false; return; }
+            var goal = Quaternion.LookRotation(toPlayer);
+            root.rotation = Quaternion.RotateTowards(root.rotation, goal, 240f * Time.deltaTime);
+            facePlayerAfterAction = Quaternion.Angle(root.rotation, goal) > 1f;
+        }
 
         public int Revision { get; private set; } = 1;
+
         public bool LampOn => Find("lamp_01") && Find("lamp_01").Active;
-        public string Selected => (DateTime.UtcNow - timestamp).TotalSeconds <= 8 ? selected : "";
+
+        // 普通指向：8 秒有效
+        public string Selected =>
+            (DateTime.UtcNow - timestamp).TotalSeconds <= SelectionLifetimeSeconds
+                ? selected : "";
+
+        // 当前是否处于语音目标上下文
+        public bool HasPendingVoiceContext => voiceContextPending;
+
+        // 当前有效的语音锁定目标
+        public string VoiceLockedTarget
+        {
+            get
+            {
+                if (!voiceContextPending ||
+                    string.IsNullOrEmpty(voiceLocked) ||
+                    DateTime.UtcNow > voiceLockExpiresAt)
+                    return "";
+
+                RoomItem item = Find(voiceLocked);
+
+                return item && item.Available ? voiceLocked : "";
+            }
+        }
+
+        // 在语音结束时锁定当前指向
+        public void LockSelectedTargetForVoice()
+        {
+            voiceContextPending = true;
+
+            string candidate = Selected;
+            RoomItem item = Find(candidate);
+
+            if (item && item.Available)
+            {
+                voiceLocked = item.Id;
+                voicePointedAt = timestamp;
+            }
+            else
+            {
+                voiceLocked = "";
+                voicePointedAt = DateTime.UtcNow;
+            }
+
+            voiceLockExpiresAt =
+                DateTime.UtcNow.AddSeconds(VoiceLockLifetimeSeconds);
+        }
+
+        // 清除语音目标上下文
+        public void ClearVoiceContext()
+        {
+            voiceContextPending = false;
+            voiceLocked = "";
+            voicePointedAt = default;
+            voiceLockExpiresAt = default;
+        }
 
         public void Initialize(Camera view, YiningCharacterController person, RoomItem[] collection)
         {
@@ -101,6 +182,17 @@ namespace Yining
         public WorldSnapshot Capture()
         {
             Refresh();
+            bool hasVoiceContext = voiceContextPending;
+
+            string pointedTarget = hasVoiceContext
+                ? VoiceLockedTarget
+                : Selected;
+
+            DateTime pointedTime = pointedTarget == ""
+                ? DateTime.UtcNow
+                : hasVoiceContext
+                    ? voicePointedAt
+                    : timestamp;
             var records = new List<WorldObject>();
             foreach (var item in items)
             {
@@ -119,8 +211,154 @@ namespace Yining
                 capabilities = new[] { "inspect", "point_at", "look_at", "toggle" },
                 player_position = Coordinates(player.transform.position),
                 character_position = Coordinates(character.transform.position),
-                pointed_object_id = Selected, pointed_at = (Selected == "" ? DateTime.UtcNow : timestamp).ToString("O")
+                pointed_object_id = pointedTarget,
+                pointed_at = pointedTime.ToString("O")
             };
+        }
+
+        // Keep the immediate reach check independent of walking. Only a submitted turn
+        // pays for a path search. No new verb is exposed to the language model.
+        public WorldSnapshot CaptureForTurn()
+        {
+            WorldSnapshot snapshot = Capture();
+            if (!character || executing) return snapshot;
+            var nav = character.GetComponent<YiningNavigationController>();
+            if (!nav || !nav.isActiveAndEnabled || nav.IsMoving) return snapshot;
+            var capabilities = new List<string>(snapshot.capabilities);
+            foreach (var record in snapshot.objects)
+            {
+                if (record.reachable || !record.visible) continue;
+                RoomItem item = Find(record.id);
+                if (!item || !item.Available || record.id.Length > 71 || capabilities.Count >= 32) continue;
+                if (WhStand(item, out Vector3 stand))
+                {
+                    capabilities.Add("approach_" + record.id);
+                    if (Debug.isDebugBuild) Debug.Log($"[WH/Turn] route {record.id} stand={stand:F3}", this);
+                }
+                else if (Debug.isDebugBuild) Debug.Log($"[WH/Turn] {record.id} no_clear_stand", this);
+            }
+            snapshot.capabilities = capabilities.ToArray();
+            return snapshot;
+        }
+
+        static float WhSegment(Vector3 a, Vector3 b, Vector3 p)
+        {
+            a.y = b.y = p.y = 0;
+            Vector3 ab = b - a;
+            float k = Mathf.Clamp01(Vector3.Dot(p - a, ab) / Mathf.Max(.000001f, ab.sqrMagnitude));
+            return Vector3.Distance(p, a + k * ab);
+        }
+
+        bool WhStand(RoomItem item, out Vector3 best)
+        {
+            best = character.transform.position;
+            var agent = character.GetComponent<NavMeshAgent>();
+            if (!agent || !agent.isActiveAndEnabled || !agent.isOnNavMesh || agent.pathPending ||
+                agent.hasPath || !item || !item.Available) return false;
+            Vector3 target = item.LookPoint.position;
+            Vector3 start = best;
+            Vector3 eye = start + Vector3.up * 1.25f;
+            if (Vector3.Distance(eye, target) <= tabletopRadius && Unobstructed(eye, item)) return true;
+            var filter = new NavMeshQueryFilter { agentTypeID = agent.agentTypeID, areaMask = agent.areaMask };
+            var path = new NavMeshPath();
+            float score = float.PositiveInfinity;
+            for (int ring = 0; ring < 5; ring++)
+            for (int i = 0; i < 32; i++)
+            {
+                float angle = i * Mathf.PI / 16f;
+                Vector3 sample = target + new Vector3(Mathf.Cos(angle), 0f, Mathf.Sin(angle)) *
+                    Mathf.Lerp(.5f, tabletopRadius, ring / 4f);
+                sample.y = start.y;
+                if (!NavMesh.SamplePosition(sample, out var hit, .16f, filter) ||
+                    Mathf.Abs(hit.position.y - start.y) > .10f) continue;
+                Vector3 origin = hit.position + Vector3.up * 1.25f;
+                float distance = Vector3.Distance(origin, target);
+                if (distance > tabletopRadius - .035f || distance < .4f || !Unobstructed(origin, item)) continue;
+                if (!agent.CalculatePath(hit.position, path) || path.status != NavMeshPathStatus.PathComplete) continue;
+                // Leave the player a view of the prop, even when the shortest path ends
+                // between the camera and the switch. Prefer a stand beside the table.
+                float viewCost = 0f;
+                if (player)
+                {
+                    Vector3 cameraPosition = player.transform.position;
+                    float clearance = WhSegment(cameraPosition, target, hit.position);
+                    if (clearance < agent.radius + .10f) continue;
+                    float separation = Vector3.ProjectOnPlane(hit.position - cameraPosition, Vector3.up).magnitude;
+                    viewCost = 6f * Mathf.Max(0f, 1.35f - separation) +
+                               3f * Mathf.Max(0f, .55f - clearance);
+                }
+                Vector3[] corners = path.corners;
+                if (corners.Length < 2) continue;
+                float length = 0;
+                for (int j = 1; j < corners.Length; j++)
+                {
+                    if (player && WhSegment(corners[j-1], corners[j], player.transform.position) < .66f)
+                    { length = float.PositiveInfinity; break; }
+                    length += Vector3.Distance(corners[j-1], corners[j]);
+                }
+                float cost = length + viewCost + (distance > tabletopRadius - .11f ? 1.5f : 0f);
+                if (cost < score) { score = cost; best = hit.position; }
+            }
+            return !float.IsInfinity(score);
+        }
+
+        async Task<string> WhApproachAsync(RoomItem item, int revision, double deadline, CancellationToken token)
+        {
+            var nav = character.GetComponent<YiningNavigationController>();
+            if (!nav || !nav.isActiveAndEnabled || nav.IsMoving) return "unreachable";
+            if (!WhStand(item, out Vector3 stand)) return "no_clear_stand";
+            string Check()
+            {
+                token.ThrowIfCancellationRequested();
+                if (!this || !isActiveAndEnabled || !character || !nav || !nav.isActiveAndEnabled) return "unavailable";
+                if (Time.realtimeSinceStartupAsDouble >= deadline) return "timeout";
+                if (!item || !item.Available || Find(item.Id) != item) return "unavailable";
+                Refresh();
+                return Revision == revision ? "" : "stale_world";
+            }
+            string reason = Check();
+            if (reason != "") return reason;
+            bool ownsPath = false;
+            try
+            {
+                if (Vector3.Distance(character.transform.position, stand) > .01f)
+                {
+                    character.ClearTarget();
+                    if (!nav.MoveForAction(stand)) return "unreachable";
+                    ownsPath = true;
+                    if (Debug.isDebugBuild) Debug.Log($"[WH/Turn] approach {item.Id} stand={stand:F3}", this);
+                    while (nav && nav.IsMoving)
+                    {
+                        await Task.Yield();
+                        reason = Check();
+                        if (reason != "") return reason;
+                    }
+                    ownsPath = false;
+                    if (!nav || !nav.HasReachedDestination) return nav ? nav.LastResult : "unavailable";
+                }
+                while (true)
+                {
+                    reason = Check();
+                    if (reason != "") return reason;
+                    Vector3 delta = Vector3.ProjectOnPlane(item.LookPoint.position - character.transform.position, Vector3.up);
+                    if (delta.sqrMagnitude < .001f) return "unreachable";
+                    Quaternion goal = Quaternion.LookRotation(delta);
+                    var root = character.transform;
+                    root.rotation = Quaternion.RotateTowards(root.rotation, goal, 240f * Time.deltaTime);
+                    if (Quaternion.Angle(root.rotation, goal) < 1f) break;
+                    await Task.Yield();
+                }
+                await Task.Yield();
+                reason = Check();
+                if (reason != "") return reason;
+                if (!Reachable(item)) return "unreachable";
+                if (Debug.isDebugBuild) Debug.Log($"[WH/Turn] in_range {item.Id}", this);
+                return "";
+            }
+            finally
+            {
+                if (ownsPath && nav && nav.IsMoving) nav.StopMoving();
+            }
         }
 
         public async Task<ActionResult> ExecuteAsync(PlannedAction action, int revision, CancellationToken token)
@@ -134,6 +372,8 @@ namespace Yining
                 result.status = status;
                 result.reason_code = reason;
                 result.world_revision = Revision;
+                if (Debug.isDebugBuild)
+                    Debug.Log($"[WH/Turn] {action.type} {action.target_id} {status} reason={reason} ms={result.duration_ms} revision={Revision}", this);
                 return result;
             }
             token.ThrowIfCancellationRequested();
@@ -144,7 +384,9 @@ namespace Yining
             if (!item.Available) return Finish("failed", "unavailable");
             Refresh();
             if (revision != Revision) return Finish("failed", "stale_world");
-            if (!Reachable(item)) return Finish("failed", "unreachable");
+            if (!character) return Finish("failed", "unavailable");
+            var whNav = character.GetComponent<YiningNavigationController>();
+            if (whNav && whNav.IsMoving) return Finish("failed", "busy");
             if (!(action.timeout_seconds > 0 && action.timeout_seconds <= 30))
                 return Finish("failed", "invalid_timeout");
 
@@ -152,6 +394,17 @@ namespace Yining
             try
             {
                 character.CancelGesture();
+                if (!Reachable(item))
+                {
+                    facePlayerAfterAction = true;
+                    string approachError = await WhApproachAsync(item, revision, start + action.timeout_seconds, token);
+                    token.ThrowIfCancellationRequested();
+                    if (approachError != "")
+                        return Finish(approachError == "timeout" ? "timed_out" : "failed", approachError);
+                    Refresh();
+                    if (Revision != revision) return Finish("failed", "stale_world");
+                    if (!Reachable(item)) return Finish("failed", "unreachable");
+                }
                 character.LookAt(item.LookPoint);
                 bool point = action.type == "point_at";
                 if (point && !character.PointAt(item.LookPoint)) return Finish("failed", "ik_unavailable");

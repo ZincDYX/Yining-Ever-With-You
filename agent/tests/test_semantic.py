@@ -476,7 +476,8 @@ def test_malformed_rankings_never_authorize_writes(machine, monkeypatch, scores)
 
 def test_approach_requires_target_permission_and_visibility():
     from yining_agent.contracts import TurnRequest, Intent
-    from yining_agent.planning import allowed
+    from yining_agent.planning import allowed, execution_timeout
+    from yining_agent.contracts import ACTIONS
     req = TurnRequest.model_validate(body("這個"))
     obj = req.world.objects[0]
     intent = Intent(type="inspect", target_id=obj.id)
@@ -485,6 +486,11 @@ def test_approach_requires_target_permission_and_visibility():
     assert not allowed(req, intent)
     req.world.capabilities.append("approach_" + obj.id)
     assert allowed(req, intent)
+    assert execution_timeout(req, obj.id) == ACTIONS.approach_timeout_seconds
+    assert execution_timeout(req, "water") == ACTIONS.timeout_seconds
+    obj.reachable = True
+    assert execution_timeout(req, obj.id) == ACTIONS.timeout_seconds
+    obj.reachable = False
     obj.visible = False
     assert not allowed(req, intent)
     obj.visible = True

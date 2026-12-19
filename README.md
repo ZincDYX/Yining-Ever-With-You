@@ -28,11 +28,13 @@ If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the f
 - `.\scripts\play.ps1 -Sim` or F6 enables simulated aiming with Space. `.\scripts\play.ps1 -XR` requests PCVR with an active OpenXR runtime. Planned controls use the right trigger and grip, left stick and left primary button. Headset and controller support is unverified.
 - Text only with a separate simulated world and save file is available via `.\scripts\start-agent.ps1 -Cli`. Type `/list`, `/clear` or `/quit`. For the Editor, run `.\scripts\start-agent.ps1` in one terminal and `.\scripts\unity.ps1 open` in another. Play `Assets/Scenes/YiningDemo.unity`. Use `CharacterTest.unity` for isolated character controls.
 
-## Anniversary visits and writing
+## Anniversary visits
 
 Choose **開始約會** to start your first home visit on your first anniversary. Aim at a prop for 2.4 seconds or point to it directly. Camera direction approximates attention. End the day with **結束今天** and choose **下一次約會** to advance. Relaunching resumes the current visit. Five daily outcomes allow another visit. The farewell ending requires a confirmed profile reset to start over.
 
-After setup, open [scripts/studio.cmd](scripts/studio.cmd) to write and preview eight example interactions on loopback port 8768 (8766 is reserved for speech recognition). The editor is in Chinese. Only selected final entries go into [config/story.json](config/story.json). The Agent reads revisions on the next request. Drafts stay in that browser. Back them up before moving from a standalone file to the local editor. Review the public diff in [scripts/sync-story.cmd](scripts/sync-story.cmd) before typing `PUSH` on your existing feature branch. See the [Chinese authoring guide](README.zh-CN.md).
+The [anniversary story](config/story.json) supplies the character and the couple's shared backstory. The game keeps session memories separate. Build the checked-in `YiningDemo` scene directly. Rebuilding the original demo layout would replace the baked navigation setup. Approach paths avoid the table, bench and shelves. Yining checks the destination again before reporting success.
+
+During recording, select an object before releasing V or the right grip. Check its name before sending the transcript. Looking elsewhere during recognition leaves the reviewed selection unchanged. A lock expires after 30 seconds. For optional stick travel run `.\scripts\play.ps1 -XR -StickTravel`. In simulation use I and K.
 
 ## What persists
 
@@ -60,13 +62,9 @@ In a second terminal run `.\scripts\play.ps1 -NoAgent` only after verifying the 
 
 For local use with an existing Ollama installation you can also create an ignored `runtime/local-ollama.json` with `model` set to an installed model ID and `models` set to the absolute path of its Ollama model directory. No key is needed. With no saved profile or environment selection, the launcher uses this model on loopback port 11439. It only starts the local process on demand. In this keyless local profile, a speaker attribution error may trigger one additional on-device rewrite within the same time limit. No weights ship in Git. A CPU-only model can take over a minute per turn. For an interactive demo choose a faster compatible endpoint and check the measured time with the connection test.
 
-## Writing by voice
-
-Open [the studio](scripts/studio.cmd) and select the microphone beside a question. After voice setup, local Whisper is selected by default. Windows offline dictation remains available. Audio is processed independently of the game. Browser recognition may send audio to a speech service. Review the text before adopting it as a draft. Local checks run after edits. Optional model polishing and review of saved editions require a configured provider and explicit consent. A separate selection dialog can write a private review copy outside the repository. See the [Chinese workflow](README.zh-CN.md).
-
 ## Development and troubleshooting
 
-- [Unity project](unity/Yining-Ever-With-You) uses URP 17.7.0, Input System 6.7.0, UniVRM v0.131.5, OpenXR 1.19.0, XR Management 6.0.0 and XRI 3.7.0. [Python](agent/src/yining_agent) uses FastAPI, Pydantic, Uvicorn and HTTPX with [pinned dependencies](agent/requirements.txt).
+- [Unity project](unity/Yining-Ever-With-You) uses AI Navigation 2.0.17, URP 17.7.0, Input System 6.7.0, UniVRM v0.131.5, OpenXR 1.19.0, XR Management 6.0.0 and XRI 3.7.0. [Python](agent/src/yining_agent) uses FastAPI, Pydantic, Uvicorn and HTTPX with [pinned dependencies](agent/requirements.txt).
 - [Configuration](config) · [Contracts](protocols) · [Character controls](docs/CHARACTER.md) · [Desktop and XR](docs/CLIENT.md) · [Character](config/character.json) · [Scenario](config/scenario.json).
 - Troubleshooting. Stop a foreground server with Ctrl+C before changing modes. For a hidden server verify the recorded PID and listener in Resource Monitor first. A missing headset permits desktop use. A loopback model can run without a key. For Burst pipe timeouts, close the affected Editor, check Hub licensing and package resolution, then retry with the same Editor and inspect `runtime/build.log`. Keep the original project and package lock.
 

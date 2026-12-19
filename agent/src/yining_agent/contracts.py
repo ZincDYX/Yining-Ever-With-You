@@ -72,6 +72,7 @@ class Catalog(Data):
 class ActionSettings(Data):
     allowed: list[Verb]
     timeout_seconds: float = Field(gt=0, le=30)
+    approach_timeout_seconds: float = Field(default=18, gt=0, le=30)
     max_steps: int = Field(ge=1, le=2)
 
 

@@ -225,7 +225,7 @@ class Window:
             return
 
         mic, audio = self.mic.get(), self.audio.get()
-        flags = [arg for arg in sys.argv if arg in ("--xr", "--xr-sim")]
+        flags = [arg for arg in sys.argv if arg in ("--xr", "--xr-sim", "--stick-travel")]
         flags.append("--whisper" if mic else "--no-mic")
         if audio:
             flags.append("--azure-voice" if self.azure else "--local-voice")

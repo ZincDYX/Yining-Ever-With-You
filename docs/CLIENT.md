@@ -6,7 +6,7 @@
 
 1. Windows 遊玩請直接開啟 `scripts/play.cmd`。若要單獨啟動 Editor，先依 `.env.example` 設定模型環境變數，在倉庫根目錄執行 `.\scripts\start-agent.ps1 -LocalVoice`，另依 [ASR](ASR.md) 啟動辨識。服務預設監聽 `127.0.0.1:8765`，`GET /health` 顯示模型來源與語音開關。
 2. 在另一個 PowerShell 視窗執行 `.\scripts\unity.ps1 open`，於 Unity 6000.7.0f1 打開 `YiningDemo` 後按 Play。首次匯入會檢查 VRM 及材質。若出現空 Shader，先關閉 Editor，執行 `.\scripts\unity.ps1 import`，檢查 `runtime/import.log` 中的 `YINING_IMPORT ready`。
-3. 場景和人物已配置。需要重建時先備份手動修改，再選 **Tools → Yining → Rebuild Demo...**。單獨建立角色請參考[人物控制器](CHARACTER.md)。
+3. 場景和人物已配置。請直接載入已提交的場景。**Rebuild Demo** 會覆蓋目前的導航與障礙物配置。單獨建立角色請參考[人物控制器](CHARACTER.md)。
 
 ## 操作與存檔
 
@@ -21,11 +21,17 @@ F2 開啟記憶面板，可查來源、時間和狀態，更正偏好或刪除�
 | 移動與視角 | WASD、按住右鍵拖曳、Home 回到桌前 | 頭部追蹤、左搖桿水平分段旋轉 30° |
 | 指向 | 左鍵點物體。F6 切換 XR 模擬後可用空白鍵選準星物體 | 右手扳機，UI 按鈕優先 |
 | 語音 | 按住 V 再放開，或點「說話」再點「結束」 | 右手握把按下與放開 |
-| 確認與重試 | 檢閱轉錄，修改後以文字送出，或按重試 | 右手射線選「送出」「重試」 |
+| 確認與重試 | 檢閱轉錄，修改後仍標示語音來源，或按重試 | 右手射線選「送出」「重試」 |
 | 打斷、退出 | 「打斷」或忙碌時 Esc，空閒時 Esc 開啟選單 | 左手主鍵開啟選單 |
 | 調試 | Editor 與 Development Build 可使用 F3 開啟或隱藏 | 正常體驗不顯示內部心理數值 |
 
 Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。程式會等候 `XRBootstrap.Ready`，檢查裝置是否實際啟用，失敗顯示 PC 提示。這套接口直接讀取 XRNode 裝置並把射線交給共用物品註冊表。它沒有實作完整 XRI 抓取、傳送與虛擬鍵盤。頭顯追蹤、按鍵映射與控制器操作仍需實機驗證。
+
+## 導航和語音指向
+
+- `YiningNavigationController` 使用 AI Navigation 2.0.17。`Navigation` 載入已烘焙的 NavMesh，角色等到場景啟用後才在出生點綁定。選站位時會避開玩家到目標的視線，操作後轉身面向玩家。只在移動家具後重設禁行區並重新烘焙。為避免初始鏡頭與移動方向相反，水平轉向保留在 Player 根節點，相機只保存俯仰角。
+- `CaptureForTurn` 只對可見但未能直接觸及的目標評估路徑。有效的 `approach_<id>` 能力允許先移動。一般動作預算 5 秒，帶路徑的動作 18 秒。若玩家阻路、目標狀態改變或逾時則中止。`-XR -StickTravel` 啟用左搖桿移動，預設關閉。模擬模式可按 I、K。
+- 錄音時點選，或按右手扳機選擇物品。鬆開錄音鍵時鎖定仍在 8 秒有效期內的選擇，最多保留 30 秒。`SubmitReviewed` 比對畫面物品和當前快照。玩家確認後才更新指向時間。目標失效或取消後不會自動綁定下一個瞄準物。
 
 ## 場景與互動
 
@@ -33,7 +39,7 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 - `Scripts/Client/InteractionContracts.cs` 對應 [協議目錄](../protocols)。[Unity 6.7 JsonUtility](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/jsonutility) 依欄位序列化，集合採物件包裝，因此記憶 API 回傳 `{"items":[...]}`。`AgentBridge.cs` 僅接受 `127.0.0.1` 的 HTTP 服務，關閉重新導向、代理，請求預設 150 秒逾時。程式不更改 Unity 全案的明文連線設定，不在玩家端存取模型密鑰。
 - `YiningClient.cs` 是唯一的輪次協調器。`Submit` 在忙碌時回傳 false。協調器核對協議、turn、revision 及不重複的 action ID，再依序播放前句、執行、回報、播放後句。已發生的物理效果在打斷時仍回報原有 action ID。連線異常只對相同回執重試一次，不重新執行場景效果。應用程式若在回執確認前崩潰，尚無本地耐久化 outbox 保證補送。
 - `DemoWorld.cs` 在快照和執行期間比對位置、旋轉、可用性與燈狀態。物品被移動時舊 revision 失效。桌面動作驗證前方、1.4 公尺範圍和遮擋，等待 `IsLookingAt`，指向另需 `IsPointing`，連續穩定 0.48 秒才成功。燈須有可用 Light 且讀回狀態確實改變。燈是直接場景切換，未實作手指按壓與開關物理。失敗動作不發送成功觀察。`MockWorld` 永遠不會製造場景成功證據。
-- 共同參與的演示判據為實際執行成功，且結束時玩家相機在 4 公尺內可看見目標、連線沒有被其他碰撞體遮住。這是同屏可見代理，無法證明玩家確實看向該物體。整合場景時可改接明確確認操作、手柄交互或取得授權的其他證據。正式場景如需移動、拿取和坐下，應先接入導航、手持與結果檢查，再擴充白名單。
+- 共同參與的演示判據為實際執行成功，且結束時玩家相機在 4 公尺內可看見目標、連線沒有被其他碰撞體遮住。這是同屏可見代理，無法證明玩家確實看向該物體。整合場景時可改接明確確認操作、手柄交互或取得授權的其他證據。尚未提供拿取與坐下動作。
 - `YiningPlayer.cs` 以 [GetDeviceAtXRNode](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/xr/inputdevices/getdeviceatxrnode) 讀取左右手資料，與桌面共享 `DemoWorld.Pick`。`DialogueView.cs` 使用 UGUI 的普通面板與開發面板。`YiningIme.cs` 對接專案鎖定的 Input System 之 `onIMECompositionChange` 和 `SetIMECursorPosition`。真實 IME 候選字確認、黏貼和不同鍵盤配置需另外手測。
 
 ## Windows 本機語音

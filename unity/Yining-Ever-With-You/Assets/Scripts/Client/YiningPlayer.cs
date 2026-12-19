@@ -50,11 +50,30 @@ namespace Yining
             sim = Array.Exists(args, s => s == "--xr-sim");
             if (!Array.Exists(args, s => s == "--xr")) yield break;
             while (!ui.Ready) yield return null;
-            double deadline = Time.realtimeSinceStartupAsDouble + 20;
-            while (!XRBootstrap.Ready && Time.realtimeSinceStartupAsDouble < deadline) yield return null;
-            if (XRSettings.isDeviceActive && XRBootstrap.Ready)
+            Debug.Log("[WH/XR] v1 requested");
+            var retry = new WaitForSecondsRealtime(.25f);
+            while (true)
             {
+                double deadline = Time.realtimeSinceStartupAsDouble + 20;
+                bool warned = false;
+                while (!XRBootstrap.Ready || !WHDisplayRunning())
+                {
+                    if (!warned && Time.realtimeSinceStartupAsDouble >= deadline)
+                    {
+                        warned = true;
+                        Notice = "XR 等待連接，暫用 PC";
+                        Debug.LogWarning($"[WH/XR] waiting ready={XRBootstrap.Ready} display={WHDisplayRunning()} active={XRSettings.isDeviceActive}");
+                    }
+                    yield return retry;
+                }
+                Notice = "";
                 hardware = true;
+                sim = false;
+                deviceHeight = 0f;
+                whLostAt = -1;
+                whNextLog = 0;
+                whSamples = 0;
+                trigger = grip = menu = snap = false;
                 body.enabled = false;
                 var systems = new List<XRInputSubsystem>();
                 SubsystemManager.GetSubsystems(systems);
@@ -68,15 +87,20 @@ namespace Yining
                 }
                 view.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
                 ui.SetHardware(true);
+                Debug.Log($"[WH/XR] mode=PCVR display=True active={XRSettings.isDeviceActive}");
+                while (hardware) yield return retry;
             }
-            else Notice = "XR 未連接，已回到 PC";
         }
 
         public void SelectTarget(string objectId) => client.SelectTarget(objectId);
 
         void Pick(Ray ray)
         {
-            RoomItem item = client.World.Pick(ray);
+            Choose(client.World.Pick(ray));
+        }
+
+        void Choose(RoomItem item)
+        {
             SelectTarget(item ? item.Id : "");
             if (item && ui.CanAttend && client.Attend(item.Id, true)) introduced.Add(item.Id);
         }
@@ -105,8 +129,13 @@ namespace Yining
             if (!body || !ui || !ui.Ready) return;
             if (hardware)
             {
-                TrackDevice();
-                Dwell();
+                if (TrackDevice()) Dwell();
+                else
+                {
+                    // Never introduce a prop from a stale tracking pose.
+                    watching = "";
+                    Attention = gazeTime = 0;
+                }
                 return;
             }
             Dwell();
@@ -158,10 +187,182 @@ namespace Yining
                 Pick(view.ScreenPointToRay(mouse.position.ReadValue()));
         }
 
-        void TrackDevice()
+        readonly List<XRDisplaySubsystem> whDisplays = new List<XRDisplaySubsystem>();
+        double whLostAt = -1, whNextLog;
+        int whSamples;
+
+        bool WHDisplayRunning()
         {
-            if (!XRSettings.isDeviceActive)
+            whDisplays.Clear();
+            SubsystemManager.GetSubsystems(whDisplays);
+            foreach (var display in whDisplays)
+                if (display.running) return true;
+            return false;
+        }
+
+        static bool WHRotation(UnityEngine.XR.InputDevice device, out Quaternion rotation)
+        {
+            rotation = Quaternion.identity;
+            if (!device.isValid) return false;
+            if (device.TryGetFeatureValue(CommonUsages.trackingState, out var state) &&
+                (state & UnityEngine.XR.InputTrackingState.Rotation) == 0) return false;
+            if (device.TryGetFeatureValue(CommonUsages.centerEyeRotation, out rotation) &&
+                Quaternion.Dot(rotation, rotation) > .5f) return true;
+            return device.TryGetFeatureValue(CommonUsages.deviceRotation, out rotation) &&
+                Quaternion.Dot(rotation, rotation) > .5f;
+        }
+
+        static bool WHPosition(UnityEngine.XR.InputDevice device, out Vector3 position)
+        {
+            position = Vector3.zero;
+            if (!device.isValid) return false;
+            if (device.TryGetFeatureValue(CommonUsages.trackingState, out var state) &&
+                (state & UnityEngine.XR.InputTrackingState.Position) == 0) return false;
+            return device.TryGetFeatureValue(CommonUsages.centerEyePosition, out position) ||
+                device.TryGetFeatureValue(CommonUsages.devicePosition, out position);
+        }
+
+        // WH/Pointer v1. Use the OpenXR aim pose where possible, keeping grip
+        // tracking as a fallback for controllers without the pointer controls.
+        LineRenderer whBeam, whTip;
+        double whReportAt;
+        UnityEngine.InputSystem.XR.XRController whController;
+        UnityEngine.InputSystem.Controls.Vector3Control whAimPos;
+        UnityEngine.InputSystem.Controls.QuaternionControl whAimRot;
+        UnityEngine.InputSystem.Controls.ButtonControl whAimTracked;
+        UnityEngine.InputSystem.Controls.AxisControl whTriggerAxis;
+
+        void WHReadRightControls()
+        {
+            var right = UnityEngine.InputSystem.XR.XRController.rightHand;
+            if (right == whController) return;
+            whController = right;
+            whAimPos = right?.TryGetChildControl<UnityEngine.InputSystem.Controls.Vector3Control>("pointer/position")
+                ?? right?.TryGetChildControl<UnityEngine.InputSystem.Controls.Vector3Control>("pointerPosition");
+            whAimRot = right?.TryGetChildControl<UnityEngine.InputSystem.Controls.QuaternionControl>("pointer/rotation")
+                ?? right?.TryGetChildControl<UnityEngine.InputSystem.Controls.QuaternionControl>("pointerRotation");
+            whAimTracked = right?.TryGetChildControl<UnityEngine.InputSystem.Controls.ButtonControl>("pointer/isTracked");
+            whTriggerAxis = right?.TryGetChildControl<UnityEngine.InputSystem.Controls.AxisControl>("trigger");
+        }
+
+        bool WHRightRay(UnityEngine.XR.InputDevice hand, out Ray ray, out string source)
+        {
+            ray = default;
+            source = "none";
+            Vector3 p = Vector3.zero;
+            Quaternion q = default;
+            if (whAimPos != null && whAimRot != null && (whAimTracked == null || whAimTracked.isPressed))
             {
+                p = whAimPos.ReadValue();
+                q = whAimRot.ReadValue();
+                if (Quaternion.Dot(q, q) > .5f && p.sqrMagnitude > .000001f) source = "aim";
+            }
+            if (source == "none")
+            {
+                if (!hand.isValid ||
+                    (hand.TryGetFeatureValue(CommonUsages.isTracked, out var tracked) && !tracked) ||
+                    !hand.TryGetFeatureValue(CommonUsages.devicePosition, out p) ||
+                    !hand.TryGetFeatureValue(CommonUsages.deviceRotation, out q) ||
+                    !(Quaternion.Dot(q, q) > .5f)) return false;
+                source = "grip";
+            }
+            ray = new Ray(transform.TransformPoint(p + Vector3.up * deviceHeight),
+                transform.TransformDirection(q.normalized * Vector3.forward));
+            return true;
+        }
+
+        LineRenderer WHMakeLine(string title, float width)
+        {
+            var go = new GameObject(title);
+            go.transform.SetParent(transform, false);
+            var line = go.AddComponent<LineRenderer>();
+            line.useWorldSpace = true;
+            line.positionCount = 2;
+            line.alignment = LineAlignment.View;
+            line.numCapVertices = 8;
+            line.startWidth = line.endWidth = width;
+            line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            line.receiveShadows = false;
+            // The existing uGUI canvas already includes this stereo-compatible
+            // vertex color material in the Windows build. No runtime Shader.Find.
+            line.sharedMaterial = UnityEngine.UI.Graphic.defaultGraphicMaterial;
+            return line;
+        }
+
+        void WHClearRay()
+        {
+            if (whBeam) whBeam.enabled = false;
+            if (whTip) whTip.enabled = false;
+            if (ui && ui.Ready) ui.WHAimHint(null);
+        }
+
+        void OnDisable() => WHClearRay();
+
+        void WHShowRay(Ray ray, float distance, Color color)
+        {
+            if (!whBeam) whBeam = WHMakeLine("WH right ray", .005f);
+            if (!whTip) whTip = WHMakeLine("WH aim dot", .021f);
+            whBeam.enabled = whTip.enabled = true;
+            whBeam.startColor = whBeam.endColor = whTip.startColor = whTip.endColor = color;
+            Vector3 end = ray.GetPoint(Mathf.Max(.001f, distance - .008f));
+            whBeam.SetPosition(0, ray.origin);
+            whBeam.SetPosition(1, end);
+            Vector3 edge = view.transform.right * .0015f;
+            whTip.SetPosition(0, end - edge);
+            whTip.SetPosition(1, end + edge);
+        }
+
+        bool WHRightPointer(UnityEngine.XR.InputDevice hand, double now)
+        {
+            WHReadRightControls();
+            bool hasButton = hand.TryGetFeatureValue(CommonUsages.triggerButton, out var button);
+            bool hasAxis = hand.TryGetFeatureValue(CommonUsages.trigger, out float axis);
+            if (!hasAxis && whTriggerAxis != null)
+            {
+                axis = whTriggerAxis.ReadValue();
+                hasAxis = true;
+            }
+            bool down = (hasButton && button) || (hasAxis && axis >= (trigger ? .30f : .67f));
+            bool click = down && !trigger;
+            bool report = click || now >= whReportAt;
+            if (report) whReportAt = now + 2;
+            if (!WHRightRay(hand, out var ray, out string source))
+            {
+                WHClearRay();
+                ui.WHAimHint("右手未追蹤");
+                if (report) Debug.Log($"[WH/Pointer] no_pose right={hand.isValid} click={click} axis={axis:F2}");
+                return down;
+            }
+
+            bool uiHit = ui.PointAtUI(ray, click, out float uiDistance);
+            bool blocked = ui.BlocksMovement;
+            // Reuse the same registered 4 m collider pick as the desktop and WH tests.
+            RoomItem item = !uiHit && !blocked ? client.World.Pick(ray) : null;
+            bool hit = Physics.Raycast(ray, out var surface, 4f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            float length = uiHit ? uiDistance : (hit ? surface.distance : 4f);
+            Color color = uiHit ? new Color(1f,.72f,.12f) :
+                item ? new Color(.12f,1f,.3f) : new Color(.08f,.83f,1f);
+            WHShowRay(ray, length, color);
+            ui.WHAimHint(uiHit ? "介面" : blocked ? "請關閉選單或輸入框" : item ? item.Label : "未瞄準物品");
+            if (click && !uiHit && !blocked) Choose(item);
+            if (report)
+            {
+                string colliderName = hit ? surface.collider.name : "-";
+                string targetId = item ? item.Id : "-";
+                Debug.Log($"[WH/Pointer] pose={source} click={click} axis={axis:F2} ui={uiHit} blocked={blocked} collider={colliderName} target={targetId} selected={client.World.Selected}");
+            }
+            return down;
+        }
+
+        bool TrackDevice()
+        {
+            double now = Time.realtimeSinceStartupAsDouble;
+            if (!WHDisplayRunning())
+            {
+                WHClearRay();
+                if (whLostAt < 0) whLostAt = now;
+                if (now - whLostAt < 2) return false;
+                Debug.LogWarning("[WH/XR] display stopped, waiting for restart");
                 client.CancelTurn();
                 hardware = sim = false;
                 transform.SetPositionAndRotation(spawn, spawnRotation);
@@ -169,15 +370,24 @@ namespace Yining
                 body.enabled = true;
                 ui.SetHardware(false);
                 Notice = "XR 已中斷，回到 PC";
-                return;
+                return false;
             }
-            var head = InputDevices.GetDeviceAtXRNode(XRNode.CenterEye);
-            if (!head.isValid) head = InputDevices.GetDeviceAtXRNode(XRNode.Head);
-            if (head.TryGetFeatureValue(CommonUsages.devicePosition, out var headPosition) &&
-                head.TryGetFeatureValue(CommonUsages.deviceRotation, out var headRotation))
-                view.transform.SetLocalPositionAndRotation(headPosition + Vector3.up * deviceHeight, headRotation);
+            whLostAt = -1;
+            var center = InputDevices.GetDeviceAtXRNode(XRNode.CenterEye);
+            var head = InputDevices.GetDeviceAtXRNode(XRNode.Head);
+            bool rotOK = WHRotation(center, out var headRotation) || WHRotation(head, out headRotation);
+            bool posOK = WHPosition(center, out var headPosition) || WHPosition(head, out headPosition);
+            if (rotOK) view.transform.localRotation = headRotation.normalized;
+            if (posOK) view.transform.localPosition = headPosition + Vector3.up * deviceHeight;
 
             var left = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
+            if (whSamples < 60 && now >= whNextLog)
+            {
+                whNextLog = now + 1;
+                whSamples++;
+                bool rightOK = InputDevices.GetDeviceAtXRNode(XRNode.RightHand).isValid;
+                Debug.Log($"[WH/XR] rot={rotOK} pos={posOK} yaw={view.transform.localEulerAngles.y:F1} center={center.isValid} head={head.isValid} L={left.isValid} R={rightOK}");
+            }
             left.TryGetFeatureValue(CommonUsages.primary2DAxis, out var stick);
             if (Mathf.Abs(stick.x) > .75f && !snap && !ui.BlocksMovement)
             {
@@ -189,16 +399,8 @@ namespace Yining
             if (opening && !menu) ui.ToggleMenu();
             menu = opening;
             var hand = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
-            hand.TryGetFeatureValue(CommonUsages.triggerButton, out var pressed);
+            bool pressed = WHRightPointer(hand, now);
             hand.TryGetFeatureValue(CommonUsages.gripButton, out var listening);
-            if (hand.TryGetFeatureValue(CommonUsages.devicePosition, out var handPosition) &&
-                hand.TryGetFeatureValue(CommonUsages.deviceRotation, out var handRotation))
-            {
-                var ray = new Ray(transform.TransformPoint(handPosition + Vector3.up * deviceHeight),
-                    transform.TransformDirection(handRotation * Vector3.forward));
-                bool uiHit = ui.PointAtUI(ray, pressed && !trigger);
-                if (pressed && !trigger && !uiHit && !ui.BlocksMovement) Pick(ray);
-            }
             if (listening && !grip && !ui.BlocksMovement) client.BeginListening();
             if (!listening && grip)
             {
@@ -207,6 +409,7 @@ namespace Yining
             }
             trigger = pressed;
             grip = listening;
+            return rotOK && posOK;
         }
     }
 }

@@ -5,6 +5,8 @@
 *.md text eol=lf
 *.json text eol=lf
 *.asset text eol=lf
+*.mat text eol=lf
+NavMesh-*.asset binary
 *.unity text eol=lf
 *.anim text eol=lf
 *.controller text eol=lf

@@ -2,11 +2,7 @@
 
 ## 創作資料與玩家資料
 
-[創作台](../tools/story_studio/serve.py) 只在本機提供手記服務。POST 只收當前來源、指定標頭與限長 JSON。`/save` 核對 [StoryBook](../protocols/StoryBook.schema.json) 和 [領域校驗](../agent/src/yining_agent/story.py)，比對舊稿、核對版號並以臨時檔原子替換 `config/story.json`。自由頁、作者秘密、草稿與討論稿不寫入此檔。同步 Git 透過獨立命令進行。
-
-[口述](../tools/story_studio/dictation.js) 由使用者按鍵啟動。Windows 模式將音訊轉為 16 kHz 單聲道 PCM，透過 `/dictate` 和標準輸入交給 [System.Speech](../tools/story_studio/dictate.ps1)，不建立錄音檔。關窗時終止擷取。另選瀏覽器模式時，[SpeechRecognition](https://developer.mozilla.org/en-US/docs/Web/API/SpeechRecognition) 可能在伺服器上辨識。草稿與口述區分開保存，團隊匯出只讀各題已獲同意的正文。
-
-[設定檢查](../tools/story_studio/review.js) 在瀏覽器內核對各題，排除玩家記錯的示例和互斥結局。`/handoff` 只保存作者手動勾選的正文到倉庫外。選用[模型服務](../tools/story_studio/assistant_tools.py)前顯示目的地並核對連線，`/polish` 使用作者選定的一段文字，`/review` 只使用與磁碟一致的當前定稿，過時回覆和不符合原文的引句會丟棄。原文不因模型建議而改變。檢查用的問句和模型產生的潤色文字均不寫進遊戲記憶。
+遊戲透過 [StoryBook](../protocols/StoryBook.schema.json) 和[領域校驗](../agent/src/yining_agent/story.py) 載入 [一週年劇本](../config/story.json)。變更劇本時遞增 revision，確認資料符合 schema，保留物件識別碼。角色前史和實際遊玩證據各有獨立來源。
 
 每個 API 請求固定使用同一份定稿。角色身分、語氣、目標與共同前史疊加到 `character.json` 與 `scenario.json` 的基礎值。物品的四行分別是初次介紹、後續介紹、記對和記錯的完整陳述。遊戲附的台詞是可替換的編劇示例。日常、重要人物、弱點、稱呼、外貌與聲音可作為聊天模型參考。其餘敘事供團隊製作，劇本不會生成虛假的玩家回憶。
 

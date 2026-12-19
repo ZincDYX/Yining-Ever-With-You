@@ -358,9 +358,10 @@ namespace Yining
             validation = result.reason_code;
         }
 
+        string displayedTarget = "";
         void Submit()
         {
-            if (!Modal && client.Submit(input.text))
+            if (!Modal && client.SubmitReviewed(input.text, displayedTarget))
             {
                 input.text = "";
                 input.DeactivateInputField();
@@ -488,9 +489,15 @@ namespace Yining
             listen.interactable = !Modal && (!client.Busy || client.State == DialogueState.Listening);
             listenText.text = client.State == DialogueState.Listening ? "結束" :
                 client.State == DialogueState.Review ? "重試" : "說話   V";
-            RoomItem item = client.World.Find(client.World.Selected);
-            target.transform.parent.gameObject.SetActive(item);
-            if (item) target.text = "已指向   " + item.Label;
+            var world = client.World;
+            bool reviewing = client.State == DialogueState.Review && world.HasPendingVoiceContext;
+            RoomItem item = world.Find(reviewing ? world.VoiceLockedTarget : world.Selected);
+            bool valid = item && item.Available;
+            displayedTarget = reviewing && valid ? item.Id : "";
+            target.transform.parent.gameObject.SetActive(reviewing || valid);
+            if (reviewing)
+                target.text = valid ? "送出確認：" + item.Label : "無有效指向";
+            else if (valid) target.text = "已指向   " + item.Label;
             var date = client.Date;
             finish.interactable = date?.phase == "playing" && !client.Busy && !Modal;
             dayLabel.transform.parent.gameObject.SetActive(date != null);
@@ -526,18 +533,47 @@ namespace Yining
             }
         }
 
-        public bool PointAtUI(Ray ray, bool click)
+        // WH/Pointer v1. Keep hover feedback separate from the confirmed selection.
+        Text whAimText;
+        string whLastAim;
+
+        public void WHAimHint(string label)
         {
-            if (!new Plane(root.forward, root.position).Raycast(ray, out float distance)) return false;
+            if (!Ready || !root) return;
+            if (label == null)
+            {
+                if (cursor) cursor.enabled = false;
+                if (whAimText) whAimText.transform.parent.gameObject.SetActive(false);
+                whLastAim = null;
+                return;
+            }
+            if (!whAimText)
+            {
+                var bar = Panel(root, "WH Aim", 0, -84, 300, 38, Ink, 1);
+                bar.GetComponent<Image>().raycastTarget = false;
+                whAimText = Label(bar, "", 0, 0, 296, 36, 19, Paper);
+            }
+            if (whLastAim == label) return;
+            whLastAim = label;
+            whAimText.transform.parent.gameObject.SetActive(true);
+            whAimText.text = "瞄準  " + label;
+        }
+
+        public bool PointAtUI(Ray ray, bool click) => PointAtUI(ray, click, out _);
+
+        public bool PointAtUI(Ray ray, bool click, out float distance)
+        {
+            cursor.enabled = false;
+            if (!new Plane(root.forward, root.position).Raycast(ray, out distance)) return false;
             var point = ray.GetPoint(distance);
-            cursor.enabled = true;
-            cursor.rectTransform.position = point;
             for (int i = buttons.Count - 1; i >= 0; i--)
             {
                 var button = buttons[i];
                 if (!button.isActiveAndEnabled || !button.interactable) continue;
                 var rect = (RectTransform)button.transform;
                 if (!rect.rect.Contains(rect.InverseTransformPoint(point))) continue;
+                cursor.enabled = true;
+                cursor.rectTransform.position = point;
                 if (click) button.onClick.Invoke();
                 return true;
             }

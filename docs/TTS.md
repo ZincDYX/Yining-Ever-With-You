@@ -32,8 +32,7 @@ python3.13 -m venv .venv-tts
 ```
 
 啟動時依提示輸入 Azure Speech 金鑰。看到 `Azure TTS ready on port 8767`
-後保留終端機。若使用其他區域的 Speech 資源，將 `AZURE_URL` 中的
-`eastus` 改為該資源的區域代碼。金鑰請勿提交至倉庫。
+後保留終端機。使用其他區域時，啟動服務前將 `YINING_AZURE_REGION` 設為該資源的區域代碼。金鑰請勿提交至倉庫。
 
 ## Unity 驗證
 

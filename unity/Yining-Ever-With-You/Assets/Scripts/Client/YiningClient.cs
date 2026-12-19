@@ -91,6 +91,7 @@ namespace Yining
 
         void ClearView()
         {
+            world?.ClearVoiceContext();
             sessionId = Guid.NewGuid().ToString("N");
             if (LastTurnId != "" || State == DialogueState.Review) Subtitle = "";
             LastTurnId = LastActionStatus = LastTargetId = DebugInfo = Transcript = Error = "";
@@ -111,6 +112,7 @@ namespace Yining
         public bool BeginListening()
         {
             if (Busy) return false;
+            world.ClearVoiceContext();
             Error = Transcript = "";
             try
             {
@@ -138,6 +140,9 @@ namespace Yining
         public void EndListening()
         {
             if (State != DialogueState.Listening) return;
+            // Freeze the selection at the end of recording. Looking away during
+            // recognition must not bind a different prop to the user's words.
+            world.LockSelectedTargetForVoice();
             State = DialogueState.Recognizing;
             _ = Run(async token =>
             {
@@ -190,10 +195,14 @@ namespace Yining
             return world.Selected == id && SendInput("看看這個", pointed ? "point" : "gaze");
         }
 
-        public bool Submit(string text) => SendInput(text, State == DialogueState.Review &&
-            text?.Trim() == Transcript ? "asr" : "text");
+        public bool Submit(string text) => SubmitReviewed(text, "");
 
-        bool SendInput(string text, string source)
+        public bool SubmitReviewed(string text, string displayedTarget)
+        {
+            return SendInput(text, State == DialogueState.Review ? "asr" : "text", displayedTarget);
+        }
+
+        bool SendInput(string text, string source, string displayedTarget = "")
         {
             if (Busy || !isActiveAndEnabled || (Date != null && Date.phase != "playing")) return false;
             if (string.IsNullOrWhiteSpace(text))
@@ -201,14 +210,28 @@ namespace Yining
                 Error = "請先輸入文字";
                 return false;
             }
+            var snapshot = world.CaptureForTurn();
+            if (source == "asr" && world.HasPendingVoiceContext)
+            {
+                // A confirmed item gets a new timestamp only if the review
+                // label still refers to that exact, available selection.
+                if (displayedTarget != world.VoiceLockedTarget || displayedTarget != snapshot.pointed_object_id)
+                {
+                    Error = "指向已變更，請重新確認";
+                    return false;
+                }
+                if (!string.IsNullOrEmpty(displayedTarget))
+                    snapshot.pointed_at = DateTime.UtcNow.ToString("O");
+            }
             var request = new TurnRequest
             {
                 profile_id = profile, session_id = sessionId,
                 request_id = Guid.NewGuid().ToString("N"), turn_id = Guid.NewGuid().ToString("N"),
                 date_number = Date?.day ?? 0,
                 input = new TurnInput { text = text.Trim(), source = source },
-                world = world.Capture()
+                world = snapshot
             };
+            world.ClearVoiceContext();
             LastTurnId = request.turn_id;
             Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = "";
             SubtitleOnly = false;
@@ -384,6 +407,7 @@ namespace Yining
 
         public void CancelTurn()
         {
+            world?.ClearVoiceContext();
             bool cancelAgent = inFlight && !awaitingResult && State != DialogueState.Recognizing && LastTurnId != "";
             turn?.Cancel();
             speech?.Stop();
@@ -411,6 +435,7 @@ namespace Yining
 
         void Recover(Exception ex)
         {
+            world?.ClearVoiceContext();
             State = DialogueState.Recovery;
             Error = ex switch
             {
