@@ -16,7 +16,7 @@
 
 `gaze` 與 `point` 透過同一套可見性、距離、能力及時效檢查觸發 inspect。成功回執要有兩人參與才建立共同觀察。單次查看的介紹完成後，Unity 再送 [Heard](../protocols/Heard.schema.json) 至 `POST /v1/dates/heard`。它只能證明已呈現字幕或播完語音。中斷、失敗、缺席、過期回執與未確認講述不產生重問懲罰。變更物品腳本後，舊版本不能作為新台詞已講過的證據。刪除觀察會一起刪除所衍生的講述與反應，再從其餘資料重算。
 
-此原型把數位生命的連續性限定為可檢驗的狀態、記憶與身體表現。它無法證明意識、感受或真人關係。平常使用本機規則，明確選用 chat 才會呼叫語言模型。文字與轉錄先經模型理解，場景觀察保留本機處理。
+此原型把數位生命的連續性限定為可檢驗的狀態、記憶與身體表現。它無法證明意識、感受或真人關係。一般遊玩需要使用者配置的語言模型。文字與轉錄先經模型理解，指向和注視直接採用場景感測目標。
 
 ```mermaid
 flowchart LR
@@ -37,13 +37,14 @@ flowchart LR
 
 ## 語言理解與回應
 
-離線 `mock` 保留固定規則和可複現的基準。選擇 `chat` 之後，[Coordinator.turn](../agent/src/yining_agent/coordinator.py) 把所有文字與 ASR 轉錄交給 [Dialogue](../agent/src/yining_agent/dialogue.py)，包括原先命中規則的輸入。注視和指向、場景回執與切換日期在本機處理。遊戲顯示最近回應的來源。
+[Coordinator.turn](../agent/src/yining_agent/coordinator.py) 把對話和物品關注交給 [Dialogue](../agent/src/yining_agent/dialogue.py)。正式入口只接受 `chat`。測試和離線基準明確注入 `MockProvider`，無法透過遊戲設定啟用。無聲的注視、指向不傳虛構台詞，也不判定感情事件。場景回執與日期在本機處理。
 
 1. [ChatProvider.interpret](../agent/src/yining_agent/providers.py) 將當前一句、最近至多四輪暫存、可見物件和播完的故事送往配置的 Chat Completions 端點。[Interpretation](../protocols/Interpretation.schema.json) 包括說話者、關係事件、原文引句、偏好操作、檢索詞、時間意圖、目標與動作。模型可辨識不同措辭，事件種類有明確範圍。
 2. [decide](../agent/src/yining_agent/semantic.py) 核對原文、可信度、歸屬和物件版本。低把握、引述、假設或不符合觀察的說法不應直接改變信任。一般關心與貶低可以影響即時情緒。背叛、心動與澄清有較嚴的歸屬門檻。這些都是遊戲啟發式，模型自報的把握程度未經校準。語意相反、諷刺或否定仍可能誤判。
 3. 將檢索詞附加到原文，按時效、實體、相關性、重要性和新近程度取最多六筆。玩家提到「那個毛孩子」時可由模型選 pet 主題，找回沒有相同字詞的自述。只在使用者啟用生活細節記憶時寫入或召回這些最長 64 字的引句。暫時偏好、更正和舊值遵循原資料庫規則。引句能證明誰說了什麼，無法證明現實中的事實。
-4. 在 SQLite 保存點試算一次事件。回滾後才呼叫 [ChatProvider.respond](../agent/src/yining_agent/providers.py)，提供個性、關係、即時情緒的前後快照、表情策略、角色定稿和匿名記憶代號。[Reaction](../protocols/Reaction.schema.json) 只回傳接受與否、台詞和引用。第二步可以否決第一步，兩次使用同一個模型，仍可能犯同樣的錯。模型無權直接修改信任值、設定結局或傳入任意動作。開關燈另外要求明確指令與現場狀態一致。
-5. [reply](../agent/src/yining_agent/semantic.py) 檢查台詞、記憶引用與能力。取消、失敗、資料過期和刪除優先，模型失敗顯示 `fallback`，不以規則偷偷重做該輪。兩次請求合計最多等 24 秒，Unity HTTP 預設等 28 秒，預約 45 秒後可讓出。真實費用由供應商決定，不自動重試。`/v1/trace/{turn_id}` 回報階段、耗時、操作與事件種類，沒有完整原話、密鑰或模型推理過程。
+4. 在 SQLite 保存點試算一次事件。回滾後才呼叫 [ChatProvider.respond](../agent/src/yining_agent/providers.py)，提供個性、關係、即時情緒的前後快照、表情策略、角色定稿和匿名記憶代號。[Reaction](../protocols/Reaction.schema.json) 只回傳接受與否、台詞和引用。第二步可以否決第一步，不同階段仍使用同一個模型，仍可能犯同樣的錯。模型無權直接修改信任值、設定結局或傳入任意動作。開關燈另外要求明確指令與現場狀態一致。
+5. [reply](../agent/src/yining_agent/semantic.py) 檢查台詞、引用、完成聲稱與動作能力。另一次模型呼叫按 [Verdict](../protocols/Verdict.schema.json) 審核原句、台詞、提議和實際引用的證據。不同階段使用相同模型，可能重複誤判。已取消、已刪除、證據過期或審核失敗的提案不寫入，失敗顯示 `fallback` 診斷。文字或轉錄一般三次呼叫，注視或指向一般兩次，均可能計費，不自動重試。
+6. 遠端推理合計最多 42 秒，回環模型 135 秒。Unity HTTP 最多等 150 秒，未完成輪次在 200 秒後可以讓出。`/v1/trace/{turn_id}` 提供階段耗時、操作與事件種類。密鑰和完整原話不寫入追蹤。
 
 短期對話暫存在服務程序中，按存檔、會話、約會與定稿版本區分，閒置 15 分鐘後不再使用。換日、編輯、清空和重設會捨棄對應上下文。語意供應商可能已收到資料，刪除無法撤回已送出的請求。Windows 入口將可選的連線資料用 [DPAPI](https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata) 綁定目前帳戶，SQLite 仍為未加密本地資料庫。
 
@@ -54,19 +55,19 @@ flowchart LR
 所有 Python 模組位於 agent/src/yining_agent。C# 位於 unity/Yining-Ever-With-You/Assets/Scripts。
 
 1. Client/YiningClient.Submit 拒絕空輸入和重入。DemoWorld.Capture 從註冊物體建立快照，指向超過 8 秒失效。contracts.TurnRequest 只接受版本 1.0、有限數值、唯一物件及受限 ID。api.create_app 限原生客戶端，預設只綁定 127.0.0.1，拒絕瀏覽器 Origin，錯誤回應不回顯正文。
-2. coordinator.Coordinator.prepare 在 BEGIN IMMEDIATE 內以存檔、輪次和請求 ID 建立唯一預約。同一內容重試會取原計畫，動作 ID 不變。只允許一個待生成或執行輪次。當機殘留的預約 45 秒後可讓出。記憶與心理先在 SAVEPOINT preview 內演算再回滾，避免在網路等待期間持有寫鎖。收到有效輸出後才在短交易重算並提交。取消、刪除或並行修改讓舊預約失效。Unity 本輪不自動重投計畫，接入者不可把 HTTP 重試等同重新執行。
-3. 離線的 memory.statements 只承認完整且可解析的自述。memory.store 保存證據、時效與版本，memory.retrieval 先過濾再對精確鍵及字元片段評分。詳見 [記憶設計](MEMORY.md)。例如「今天想喝水」暫時優先，過期後回到長期偏好。歷史查詢只允許已替換的真實偏好，錯誤陳述不作舊事召回。
+2. coordinator.Coordinator.prepare 在 BEGIN IMMEDIATE 內以存檔、輪次和請求 ID 建立唯一預約。同一內容重試會取原計畫，動作 ID 不變。只允許一個待生成或執行輪次。當機殘留的預約 200 秒後可讓出。記憶與心理先在 SAVEPOINT preview 內演算再回滾，避免在網路等待期間持有寫鎖。收到有效輸出後才在短交易重算並提交。取消、刪除或並行修改讓舊預約失效。Unity 本輪不自動重投計畫，接入者不可把 HTTP 重試等同重新執行。
+3. 測試基準中的 memory.statements 只承認完整且可解析的自述。memory.store 保存證據、時效與版本，memory.retrieval 先過濾再對精確鍵及字元片段評分。詳見 [記憶設計](MEMORY.md)。例如「今天想喝水」暫時優先，過期後回到長期偏好。歷史查詢只允許已替換的真實偏好，錯誤陳述不作舊事召回。
 4. psychology.service 將承諾和帶玩家參與的看書觀察配對。每次讀取按事件重算，刪掉錯誤事件可移除信任變化。這避免了修復多份狀態快照，長期存檔成本隨記錄數增加。參數、推導與衰減機制見 [心理設計](PSYCHOLOGY.md)。
-5. 離線的 planning.grounded 使用正規化輸入與檢索記錄，推薦飲料時先精確查偏好，再找具有 point_at 的當前實體。未知旅遊、錯誤書號、含糊指向不建立共同經歷。在模型模式，providers.ChatProvider 將固定設定放 system，輸入和記憶放資料訊息。模型輸出經本地檢查組成 Proposal，不能寫 DB、給座標或調用任意程式。validate 對照記憶 ID、場景能力、靜態動詞、遮擋、位置、可達性和距離。模型提出動作時採用執行前短句，改變開關要求明確意圖。輸出失敗時不重試，避免二次計費，回傳 fallback 與空動作。文字防護屬啟發式，未保證自由對話能攔截全部捏造或提示注入。
+5. 僅測試路徑的 planning.grounded 使用正規化輸入與檢索記錄，推薦飲料時先精確查偏好，再找具有 point_at 的當前實體。未知旅遊、錯誤書號、含糊指向不建立共同經歷。在模型模式，providers.ChatProvider 將固定設定放 system，輸入和記憶放資料訊息。模型輸出經本地檢查組成 Proposal，不能寫 DB、給座標或調用任意程式。validate 對照記憶 ID、場景能力、靜態動詞、遮擋、位置、可達性和距離。模型提出動作時採用執行前短句，改變開關要求明確意圖。輸出失敗時不重試，避免二次計費，回傳 fallback 與空動作。文字防護屬啟發式，未保證自由對話能攔截全部捏造或提示注入。
 6. Client/DemoWorld 每幀檢查 revision 和目標。動畫到位後才改燈光狀態。Coordinator.result 要求正確的輪次、會話、計畫、動作、次序、事件及 revision。toggle 後 revision 加一，純觀看不變。accepted/running 不寫結果，終態回執按摘要去重。複合步驟部分失敗保留先前成功。遲到的真實觀察按原動作對帳，speech_after 為空。這個版本假設本機 Unity 回執可信，不能把埠直接暴露到外網。
 7. 只有 yining、player 都在場的成功觀察才進情景記憶。視錐和遮擋只能近似可見，無法證明玩家注視。燈的物理狀態由當次場景負責，重啟後保留共同經歷，燈依場景初始值載入。沒有背景監聽、主動雲端推理或離線懲罰。
 
 ## 保留與刪除
 
-預設 runtime/local.sqlite3，CLI 用 runtime/cli.sqlite3。SQLite 未加密，使用獨立電腦帳戶保護。為了重試，turns 含生成台詞、檢索 ID、策略和計時，無完整玩家對話，steps 含結果。清除和修改時在同一交易刪步驟、清回覆與 trace，保留最小化的去重記號。重設再移除本存檔資料。應用層刪除無法抹除備份或第三方服務已接收的內容。雲端模式會把本輪文字、局部記憶、狀態和物體識別碼送到配置端點，啟用前先取得同意並審查服務條款。
+預設 runtime/chat.sqlite3，勾選沿用舊存檔時使用 runtime/local.sqlite3，CLI 用 runtime/cli.sqlite3。SQLite 未加密，使用獨立電腦帳戶保護。為了重試，turns 含生成台詞、檢索 ID、策略和計時，無完整玩家對話，steps 含結果。清除和修改時在同一交易刪步驟、清回覆與 trace，保留最小化的去重記號。重設再移除本存檔資料。應用層刪除無法抹除備份或第三方服務已接收的內容。雲端模式會把本輪文字、局部記憶、狀態和物體識別碼送到配置端點，啟用前先取得同意並審查服務條款。
 
 ## 模組邊界
 
-[規劃器](../agent/src/yining_agent/planning.py) 區分命令、拒絕和狀態查詢。若燈已亮，再次要求開燈只會回報狀態。查詢過去的喜好只引用被新選擇替換的紀錄，已更正的錯誤值不會當成真實往事。意圖判斷依賴規則，遇到複雜雙重否定時可能不執行動作。
+正式遊戲由語言模型識別命令、拒絕與狀態查詢。[動作檢查](../agent/src/yining_agent/semantic.py) 只允許可達且符合能力的目標。切燈另外要求原句證據與狀態變更。模型不能宣告動作成功，必須等待 Unity 的實際回執。定稿故事、日程、心理狀態更新、結局門檻和物理限制仍由程式掌握。
 
 [客戶端](CLIENT.md) 處理輸入和字幕，[角色控制器](CHARACTER.md) 負責姿勢、視線與口型。場景執行器驗證實際結果。串接新的場景或語音服務時，請沿用[互動介面](TEAM_INTERFACES.md)與[共用協議](../protocols)。

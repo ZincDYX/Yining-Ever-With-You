@@ -10,7 +10,7 @@
 
 ## 語音與記憶介面
 
-替換 ISpeechPlaybackProvider 並沿用 YiningClient 作唯一協調器。按住說話時先停止舊播放，顯示辨識結果，確認後把 text 和 source=asr 送同一端點。空轉錄不提交。按 speech_id 與 turn_id 過濾舊事件，對人物唯一 Voice 音源送音訊及以播放秒數為基準的 viseme。無音素時用 RMS。取消時清除音訊並 POST /v1/turns/{turn_id}/cancel，內容為 profile_id、session_id。正式 TTS 需先取得 zh-TW 能力，記錄缺少音色或時間戳的降級。協議 ASRResult、SpeechRequest、SpeechPlaybackEvent 以 protocols 內 JSON Schema 為準。
+使用 YiningClient 協調錄音與朗讀。播放時可先打斷再開始錄音。Unity 將 WAV 交給 8766 的本機 Whisper，確認後透過 8765 提交 text 和 source=asr，改寫後送出則為 text。預設 Windows 朗讀使用 Agent 的 /v1/speech，選用 Azure 才經 8767。8768 的創作台有獨立的錄音與草稿，不共享遊戲存檔。空轉錄不提交。按 speech_id 與 turn_id 過濾舊事件，對人物唯一 Voice 音源送音訊及以播放秒數為基準的 viseme。無音素時用 RMS。取消時清除音訊並 POST /v1/turns/{turn_id}/cancel，內容為 profile_id、session_id。正式 TTS 需先取得 zh-TW 能力，記錄缺少音色或時間戳的降級。協議 ASRResult、SpeechRequest、SpeechPlaybackEvent 以 protocols 內 JSON Schema 為準。
 
 GET /v1/memories?profile_id=fixture。PATCH /v1/memories/{id}?profile_id=fixture 的 JSON 為 {"value":"紅茶"}，DELETE 同路徑移除單條。確認後才 POST /v1/memories/clear，內容 {"profile_id":"fixture","confirm":true}。只在開發介面查 /v1/trace/{turn_id}?profile_id=fixture 及 /v1/state?profile_id=fixture。
 

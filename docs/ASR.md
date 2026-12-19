@@ -4,6 +4,10 @@
 
 ## 啟動
 
+建議先用 Python 3.13 執行 `.\scripts\setup-voice.ps1`，再開 `scripts/play.cmd`。啟動器會檢查 `GET /health` 的服務標識及版本，按需啟動本機辨識。ASR 只接受回環連線，轉錄使用 `POST /transcribe`、`X-Yining-ASR: 1` 和不超過 5 MB 的 WAV。原音只在記憶體處理，玩家確認後才把文字送給 Agent。創作台另用 8768 與自己的聽寫介面。
+
+### 手動啟動服務
+
 在倉庫根目錄執行下列命令。語音辨識環境使用 Python 3.13，與 Agent 的 Python 環境分開。
 
 ### Windows PowerShell
@@ -28,6 +32,6 @@ python3.13 -m venv .venv-asr
 
 ## 操作與驗證
 
-1. 開啟 `YiningDemo`。進入 Play 前，在 Hierarchy 選取 `Yining`，於 `Yining Client` 元件勾選 `Use Local Recognition`。
+1. 開啟 `YiningDemo`。進入 Play 前，在 Hierarchy 選取 `Yining`，於 `Yining Client` 元件確認 `Use Local Recognition` 已勾選。
 2. 按 Play，點「說話」後說「我想喝烏龍茶」，再點「結束」。若系統詢問麥克風權限，允許後重新錄音。
 3. 確認文字框中的轉錄，必要時可直接修改。點「送出」後，檢查字幕是否回應烏龍茶的選擇。

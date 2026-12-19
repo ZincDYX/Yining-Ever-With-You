@@ -4,7 +4,7 @@
 
 ## 啟動
 
-1. 在倉庫根目錄執行 `.\scripts\start-agent.ps1`。服務預設監聽 `127.0.0.1:8765`，`GET /health` 顯示模型來源與語音開關。
+1. Windows 遊玩請直接開啟 `scripts/play.cmd`。若要單獨啟動 Editor，先依 `.env.example` 設定模型環境變數，在倉庫根目錄執行 `.\scripts\start-agent.ps1 -LocalVoice`，另依 [ASR](ASR.md) 啟動辨識。服務預設監聽 `127.0.0.1:8765`，`GET /health` 顯示模型來源與語音開關。
 2. 在另一個 PowerShell 視窗執行 `.\scripts\unity.ps1 open`，於 Unity 6000.7.0f1 打開 `YiningDemo` 後按 Play。首次匯入會檢查 VRM 及材質。若出現空 Shader，先關閉 Editor，執行 `.\scripts\unity.ps1 import`，檢查 `runtime/import.log` 中的 `YINING_IMPORT ready`。
 3. 場景和人物已配置。需要重建時先備份手動修改，再選 **Tools → Yining → Rebuild Demo...**。單獨建立角色請參考[人物控制器](CHARACTER.md)。
 
@@ -30,7 +30,7 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 ## 場景與互動
 
 - `Editor/YiningClientSetup.cs` 以 1 單位 1 公尺建立 6 × 5 公尺房間。使用 Unity 幾何體與自行定義的 URP 色材，角色根節點維持等比。六個 `RoomItem` 都有固定語意 ID、獨立碰撞體和 `LookPoint`。`config/objects.json` 提供名稱與動作清單。未在程式實作的動作會在重建時拒絕。`YiningClientPlayer.cs` 透過獨立的 partial 方法裝配桌面與 XR 共用的 Player、相機和 UI。
-- `Scripts/Client/InteractionContracts.cs` 對應 [協議目錄](../protocols)。[Unity 6.7 JsonUtility](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/jsonutility) 依欄位序列化，集合採物件包裝，因此記憶 API 回傳 `{"items":[...]}`。`AgentBridge.cs` 僅接受 `127.0.0.1` 的 HTTP 服務，關閉重新導向、代理，請求預設 15 秒逾時。程式不更改 Unity 全案的明文連線設定，不在玩家端存取模型密鑰。
+- `Scripts/Client/InteractionContracts.cs` 對應 [協議目錄](../protocols)。[Unity 6.7 JsonUtility](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/jsonutility) 依欄位序列化，集合採物件包裝，因此記憶 API 回傳 `{"items":[...]}`。`AgentBridge.cs` 僅接受 `127.0.0.1` 的 HTTP 服務，關閉重新導向、代理，請求預設 150 秒逾時。程式不更改 Unity 全案的明文連線設定，不在玩家端存取模型密鑰。
 - `YiningClient.cs` 是唯一的輪次協調器。`Submit` 在忙碌時回傳 false。協調器核對協議、turn、revision 及不重複的 action ID，再依序播放前句、執行、回報、播放後句。已發生的物理效果在打斷時仍回報原有 action ID。連線異常只對相同回執重試一次，不重新執行場景效果。應用程式若在回執確認前崩潰，尚無本地耐久化 outbox 保證補送。
 - `DemoWorld.cs` 在快照和執行期間比對位置、旋轉、可用性與燈狀態。物品被移動時舊 revision 失效。桌面動作驗證前方、1.4 公尺範圍和遮擋，等待 `IsLookingAt`，指向另需 `IsPointing`，連續穩定 0.48 秒才成功。燈須有可用 Light 且讀回狀態確實改變。燈是直接場景切換，未實作手指按壓與開關物理。失敗動作不發送成功觀察。`MockWorld` 永遠不會製造場景成功證據。
 - 共同參與的演示判據為實際執行成功，且結束時玩家相機在 4 公尺內可看見目標、連線沒有被其他碰撞體遮住。這是同屏可見代理，無法證明玩家確實看向該物體。整合場景時可改接明確確認操作、手柄交互或取得授權的其他證據。正式場景如需移動、拿取和坐下，應先接入導航、手持與結果檢查，再擴充白名單。
@@ -44,10 +44,10 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 powershell.exe -NoProfile -File scripts\speech-local.ps1 -ListVoices
 ```
 
-本機合成只在顯式啟用時接受文字。Agent 透過標準輸入傳給固定腳本，產生的 WAV 留在記憶體。Unity 的 LocalSpeech 解碼 PCM16 後交給角色的 AudioSource。缺少聲線或合成失敗時保留字幕。按 V 使用固定的模擬轉錄，不會開啟麥克風。
+本機合成只在顯式啟用時接受文字。Agent 透過標準輸入傳給固定腳本，產生的 WAV 留在記憶體。Unity 的 LocalSpeech 解碼 PCM16 後交給角色的 AudioSource。缺少聲線或合成失敗時保留字幕。按 V 使用本機麥克風。僅字幕的故事不會標記為已聽完。
 
 ## 自訂語音服務
 
 實作 `IRecognitionProvider` 和 `ISpeechPlaybackProvider`，在場景啟動後且空閒時呼叫 `client.BindSpeech(recognizer, playback)`。不得再建第二個對話協調器或重複播放。`Listen` 僅於授權及按鍵觸發後採集，`RecognizeAsync` 回傳逐輪的文字、locale、UTC 時間範圍及可選置信度。20 秒未放開、10 秒辨識期限、空結果和中斷都應停止採集。辨識結果在確認之前不送 Agent。
 
-`Supports(locale, voiceProfile)` 只回報服務已知支援的能力。`PlayAsync` 使用傳入的角色 `Voice` 音源，對應 `SpeechRequest` 的文字、輪次、識別碼、語速、音高、音量與語氣。啟動後同一幀可呼叫 `YiningLipSyncController.BeginVisemes(speechId, cues)`，cue 時間單位為播放秒數。沒有可用時間戳時讓口型讀取實際振幅。停止、失敗與取消必須清理音訊、嘴型和延遲回呼。provider 要遵守 CancellationToken，並將 Unity API 操作切回主執行緒。`MockSpeech` 從不宣告支援任何真實聲線，預設轉錄固定為「我喜歡烏龍茶」。短音只用於測試口型、播放權限與取消。
+`Supports(locale, voiceProfile)` 只回報服務已知支援的能力。`PlayAsync` 使用傳入的角色 `Voice` 音源，對應 `SpeechRequest` 的文字、輪次、識別碼、語速、音高、音量與語氣。啟動後同一幀可呼叫 `YiningLipSyncController.BeginVisemes(speechId, cues)`，cue 時間單位為播放秒數。沒有可用時間戳時讓口型讀取實際振幅。停止、失敗與取消必須清理音訊、嘴型和延遲回呼。provider 要遵守 CancellationToken，並將 Unity API 操作切回主執行緒。`MockSpeech` 從不宣告支援任何真實聲線，僅限自動測試 `--yining-probe` 的轉錄固定為「我喜歡烏龍茶」。短音只用於測試口型、播放權限與取消。

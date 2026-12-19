@@ -6,6 +6,12 @@
 
 ## 啟動
 
+預設遊戲由 Windows 本機朗讀。選用 Azure 時，先執行 `.\scripts\setup-voice.ps1 -Azure`，可在啟動服務前將 `YINING_AZURE_REGION` 設為資源的區域。預設為 `eastus`。在獨立終端執行 `.venv-tts\Scripts\python.exe scripts/yining_tts.py` 並輸入金鑰，再執行 `.\scripts\play.ps1 -AzureVoice`。只對同意送往 Azure 的台詞啟用。
+
+Unity 串流客戶端傳 `X-Yining-Frames: 1`，按小端序 32 位元長度讀取 PCM 區塊。長度零表示正常結束，中途斷線不會當成已播完。未帶此標頭的測試工具仍取得原始 PCM。
+
+### Editor 手動配置
+
 先依[客戶端說明](CLIENT.md#啟動)啟動 Agent。於另一個終端機，
 從倉庫根目錄執行下列命令。前兩行只需執行一次。
 
