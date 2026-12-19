@@ -76,7 +76,11 @@ def test_probe_wire_format(fake_model, mode):
         assert schema["properties"]["refs"]["items"]["enum"] == ["m0"]
 
 
-def test_local_agent_to_loopback_model(tmp_path, fake_model):
+def test_local_agent_to_loopback_model(tmp_path, fake_model, monkeypatch):
+    # Exercise the no-handles grammar independently of the checked-in story edition.
+    from yining_agent import api, story
+    empty = story.StoryBook(format="yining.canon.v1", revision=0, finals={})
+    monkeypatch.setattr(api, "parse_content", lambda _: (empty, *story.compile_book(empty)))
     url, calls = fake_model
     service = local.Session(local.ChatProvider(url, "test", "synthetic-only", output="json_schema"),
                             tmp_path/"chat.db", port=0)

@@ -50,7 +50,8 @@ def allowed(req: TurnRequest, intent: Intent) -> bool:
     obj = next((o for o in req.world.objects if o.id == intent.target_id), None)
     item = CATALOG.get(intent.target_id)
     action = intent.type
-    return bool(item and obj and obj.visible and obj.reachable and obj.state == "available"
+    return bool(item and obj and obj.visible and obj.state == "available"
+                and (obj.reachable or "approach_" + obj.id in req.world.capabilities)
                 and action in ACTIONS.allowed and action in item.actions
                 and action in req.world.capabilities and action in obj.actions
                 and math.dist(req.world.character_position, obj.position) <= RULES.max_target_distance_m)

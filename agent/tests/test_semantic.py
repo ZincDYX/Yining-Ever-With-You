@@ -273,7 +273,7 @@ def test_voice_memory_recommendation_and_citation(machine):
     pref, = c.get(MEM).json()["items"]
     q = "按我的口味選一杯，能指給我看嗎"
     p = play(q, frame(q, action="recommend", speaker="question"),
-             answer("照你的口味，要不要喝烏龍茶？", refs=["m0"]), session_id="later")
+             answer("照你的口味，要不要喝烏龍茶？", refs=["m0"], choice="m0"), session_id="later")
     action, = p["actions"]
     assert action["type"] == "point_at" and action["target_id"] == "tea_oolong"
     assert p["memory_refs"] == [pref["id"]]
@@ -325,7 +325,7 @@ def test_gameplay_does_not_call_the_rule_baseline(machine, monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("real dialogue reached the deterministic benchmark")
 
-    for module, name in ((coordinator, "grounded"), (coordinator, "classify"),
+    for module, name in ((store.MemoryStore, "explain"), (coordinator, "grounded"), (coordinator, "classify"),
                          (store, "parse_statement"), (service, "classify")):
         monkeypatch.setattr(module, name, forbidden)
     c, play, _ = machine
@@ -420,3 +420,86 @@ def test_overnight_recovery_is_not_dialogue_evidence(machine):
     assert calls[-1]["scene"]["day"] == 2
     assert [m["kind"] for m in calls[-1]["evidence"]] == ["preference"]
     assert any(m["value"] == "overnight" for m in c.get(MEM).json()["items"])
+
+
+def test_model_selects_nonfirst_cited_object(machine, monkeypatch):
+    c, play, calls = machine
+    ranking = []
+
+    async def rerank(self, query, documents):
+        ranking.append((query, documents))
+        # Always put black tea first. The responder must still get to decide.
+        return [.95 if "紅茶" in doc else .8 for doc in documents]
+
+    monkeypatch.setattr(ChatProvider, "rerank", rerank, raising=False)
+    for drink in ("烏龍茶", "紅茶"):
+        text = "我也喜歡" + drink
+        play(text, frame(text, preference=drink, operation="merge"))
+    text = "按我平常口味指一杯，今天別選紅茶"
+    result = play(text, frame(text, action="recommend", search="平常的選擇"),
+                  answer("那就烏龍茶吧。", choice="m1", refs=["m1"]))
+    assert "平常的選擇" in ranking[-1][0] and len(ranking[-1][1]) == 2
+    assert "fixture" not in str(ranking)
+    assert calls[-1]["options"] == [dict(ref="m0", name="紅茶"), dict(ref="m1", name="烏龍茶")]
+    assert [a["target_id"] for a in result["actions"]] == ["tea_oolong"]
+    assert result["memory_refs"] == [next(m["id"] for m in c.get(MEM).json()["items"] if m["value"] == "烏龍茶")]
+
+
+@pytest.mark.parametrize("choice,refs,expected", [
+    ("m0", [], "fallback:unknown_memory"),
+    ("m2", ["m0"], "fallback:unknown_memory"),
+    ("", [], "chat:demo"),
+])
+def test_no_implicit_first_choice(machine, choice, refs, expected):
+    _, play, _ = machine
+    text = "我喜歡烏龍茶"
+    play(text, frame(text, operation="add", preference="烏龍茶"))
+    result = play("按我喜好指一杯", frame(action="recommend"), answer(choice=choice, refs=refs))
+    assert result["provider"] == expected and not result["actions"]
+
+
+@pytest.mark.parametrize("scores", [[], [1, 0], [-.1], [1.1], [True], [float("nan")]])
+def test_malformed_rankings_never_authorize_writes(machine, monkeypatch, scores):
+    c, play, _ = machine
+    text = "我喜歡烏龍茶"
+    play(text, frame(text, operation="add", preference="烏龍茶"))
+
+    async def rerank(self, query, documents):
+        return scores
+
+    monkeypatch.setattr(ChatProvider, "rerank", rerank, raising=False)
+    text = "我現在喜歡紅茶"
+    result = play(text, frame(text, operation="update", preference="紅茶"))
+    assert result["provider"] == "fallback:invalid_ranking"
+    assert [m["value"] for m in c.get(MEM).json()["items"]] == ["烏龍茶"]
+
+
+def test_approach_requires_target_permission_and_visibility():
+    from yining_agent.contracts import TurnRequest, Intent
+    from yining_agent.planning import allowed
+    req = TurnRequest.model_validate(body("這個"))
+    obj = req.world.objects[0]
+    intent = Intent(type="inspect", target_id=obj.id)
+    obj.reachable = False
+    req.world.capabilities.append("approach_book_01")
+    assert not allowed(req, intent)
+    req.world.capabilities.append("approach_" + obj.id)
+    assert allowed(req, intent)
+    obj.visible = False
+    assert not allowed(req, intent)
+    obj.visible = True
+    obj.actions.remove("inspect")
+    assert not allowed(req, intent)
+
+
+def test_authored_history_is_not_a_player_memory(machine, monkeypatch):
+    from yining_agent import api, story
+    book = story.StoryBook(format="yining.canon.v1", revision=7, finals={"canon": "兩人在書攤相遇。"})
+    monkeypatch.setattr(api, "parse_content", lambda _: (book, *story.compile_book(book)))
+    c, play, calls = machine
+    p = play("我們怎麼認識的？", frame(speaker="question"), answer("我記得我們在書攤相遇。", refs=["c0"]))
+    assert calls[-1]["backstory"] == {"c0": "兩人在書攤相遇。"}
+    assert p["provider"] == "chat:demo" and not p["memory_refs"]
+    assert not c.get(MEM).json()["items"]
+    p = play("還有呢？", frame(speaker="question"), answer("在海邊。", refs=["c1"]))
+    assert p["provider"] == "fallback:unknown_memory"

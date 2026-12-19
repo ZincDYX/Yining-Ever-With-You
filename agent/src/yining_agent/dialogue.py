@@ -7,9 +7,8 @@ from time import perf_counter
 import httpx
 from fastapi import HTTPException
 
-from . import semantic
-from .contracts import CATALOG, Intent
-from .planning import allowed, present, say, validate
+from . import recall, semantic
+from .planning import present, say, validate
 from .providers import layers
 from .story import ACTIVE
 
@@ -33,7 +32,7 @@ def error_code(exc):
     if isinstance(exc, ValueError) and str(exc) in (
         "incomplete_response", "unknown_memory", "untrusted_speech", "unsupported_recollection",
         "unavailable_action", "invalid_interpretation", "invalid_content", "oversized_response",
-        "echoed_input", "unused_preference", "wrong_speaker"
+        "echoed_input", "unused_preference", "wrong_speaker", "invalid_ranking", "expired_evidence"
     ):
         return str(exc)
     if isinstance(exc, ValueError) and str(exc) in {
@@ -85,7 +84,8 @@ class Dialogue:
         with core.store.transaction() as db:
             check_pending(db, req)
             records = core.store.list(db, profile) if core.mode != "NoMemory" else []
-            scene = semantic.scene(req, records, core.store.now())
+            observed_at = core.store.now()
+            scene = semantic.scene(req, records, observed_at)
         trace["phase"] = "interpret"
         started = perf_counter()
         if passive:
@@ -97,39 +97,32 @@ class Dialogue:
         else:
             frame = await core.provider.interpret(player, recent, scene)
         trace["interpret_ms"] = elapsed(started)
-        trace["phase"] = "appraise"
+        trace["phase"] = "retrieve"
         started = perf_counter()
         with core.store.transaction() as db:
             check_pending(db, req)
+            records = core.store.list(db, profile, history=frame.historical) if core.mode != "NoMemory" else []
+            decision = semantic.decide(frame, req, records, observed_at, core.provider.notes)
+            pool = recall.eligible(records, frame, decision, core.store.now(), core.provider.notes)
+            if passive:
+                pool = [m for m in pool if frame.target and frame.target in m.object_ids]
+        candidates = await recall.retrieve(core.provider, player, frame, decision, pool, trace)
+        trace["phase"] = "appraise"
+        with core.store.transaction() as db:
+            check_pending(db, req)
             now = core.store.now()
-            decision = semantic.decide(frame, req, records, now, core.provider.notes)
+            if candidates:
+                current = core.store.list(db, profile, history=frame.historical)
+                valid = recall.eligible(current, frame, decision, now, core.provider.notes)
+                if any(m not in valid for m in candidates):
+                    raise ValueError("expired_evidence")
             before = core.psy.state(db, profile) if core.mode == "FullSystem" else core.psy.updater.initial(now)
-            query = player + " " + frame.search
-            if frame.action == "recommend":
-                query += " 飲品 偏好"
-            if frame.historical:
-                query += " 以前喜歡"
-            if decision.prior:
-                query += " " + decision.prior.value
-            # Look up durable IDs before the preview. Preview IDs cannot be cited.
-            rows = core.store.explain(db, profile, query, core.mode)
-            candidates = semantic.valid_records([c.memory for c in rows if c.selected
-                                                  and (core.provider.notes or c.memory.kind != "note")])
-            if core.provider.notes and frame.note != "none":
-                # A semantically requested pet or goal can have no character
-                # overlap with the stored quote and otherwise miss the top six.
-                note = next((c.memory for c in rows if c.memory.kind == "note" and c.memory.key == frame.note
-                             and c.memory.status == "active" and c.memory.valid_from <= now), None)
-                if note:
-                    candidates = [note] + [m for m in candidates if m.id != note.id]
-            if decision.prior:
-                candidates = [decision.prior] + [m for m in candidates if m.id != decision.prior.id]
             db.execute("SAVEPOINT proposed")
             try:
                 op, after, expression = core.evidence(db, req, decision=decision)
                 live = {m.id for m in core.store.list(db, profile)} if core.mode != "NoMemory" else set()
                 candidates = [m for m in candidates if m.id in live or
-                              (frame.historical and m.status == "superseded" and not decision.replaces)][:6]
+                              (frame.historical and m.status == "superseded" and not decision.replaces)]
                 if decision.event and core.mode == "FullSystem":
                     accepted = any(m.turn_id == req.turn_id and m.value == decision.event
                                    for m in core.store.list(db, profile))
@@ -139,33 +132,38 @@ class Dialogue:
             finally:
                 db.execute("ROLLBACK TO proposed")
                 db.execute("RELEASE proposed")
-        if decision.reason == "recommend":
-            preferred = next((m for m in candidates if m.kind == "preference" and m.key == "drink"
-                              and m.status == "active"), None)
-            if preferred:
-                item = next((obj for obj in CATALOG.values() if obj.name == preferred.value), None)
-                if item:
-                    action = Intent(type="point_at", target_id=item.id)
-                    if allowed(req, action):
-                        decision.action = action
         evidence = [dict(ref=f"m{i}", kind=m.kind, source=m.source_kind, status=m.status,
                          time=m.created_at.isoformat(timespec="minutes"), temporary=bool(m.expires_at),
                          content=m.content) for i, m in enumerate(candidates)]
         for item, record in zip(evidence, candidates):
+            if record.key == "heard" and record.value in scene["told"]:
+                item["heard"] = scene["told"][record.value]
             if record.kind == "preference":
                 item["player_preference"] = record.value
         proposed = dict(event=decision.event, operation=op, reason=decision.reason,
                         preference=decision.statement.value, note=decision.note,
                         action=decision.action.model_dump() if decision.action else None)
-        data = dict(recent=[] if decision.replaces else recent,
+        backstory = {f"c{i}": fact for i, fact in enumerate(ACTIVE.get()[2].canonical_backstory)}
+        data = dict(backstory=backstory, recent=[] if decision.replaces or passive else recent,
                     scene=scene, evidence=evidence, before=layers(before), after=layers(after),
                     proposed=proposed, detail=decision.detail, strategy=expression.strategy, player=player)
+        if decision.reason == "recommend":
+            choices = recall.options(req, candidates)
+            data["options"] = [dict(ref=o["ref"], name=o["name"]) for o in choices]
         trace.update(retrieval_ms=elapsed(started), phase="respond")
         started = perf_counter()
         reaction = await core.provider.respond(data)
+        if "options" in data:
+            decision.action = recall.bind(reaction, choices)
+            proposed["action"] = decision.action.model_dump() if decision.action else None
+        # Authored history can support a line, never a player's memory or a physical action.
+        canon = [ref for ref in backstory if ref in reaction.refs]
+        if canon:
+            trace["canon_refs"] = canon
+            reaction = reaction.model_copy(update={"refs": [r for r in reaction.refs if r not in canon]})
         trace.update(response_ms=elapsed(started), phase="validate")
         try:
-            decision, proposal = semantic.reply(reaction, decision, candidates, player)
+            decision, proposal = semantic.reply(reaction, decision, candidates, player, cited_canon=bool(canon))
         except ValueError as exc:
             # Only the explicitly managed on-device runtime can incur this extra call.
             # A rewrite cannot create new evidence or authorize actions or relationship events.
@@ -183,13 +181,13 @@ class Dialogue:
             edit = await core.provider.reattribute(facts, decision.statement.value, expression.strategy)
             # The editor only controls the line. Authorization and refs remain immutable.
             reaction = reaction.model_copy(update={"speech": edit.speech})
-            decision, proposal = semantic.reply(reaction, decision, candidates, player)
+            decision, proposal = semantic.reply(reaction, decision, candidates, player, cited_canon=bool(canon))
         validate(req, proposal, candidates)
-        if decision.reason == "recommend" and decision.action and preferred.id not in proposal.memory_refs:
-            raise ValueError("unknown_memory")
         trace["phase"] = "verify"
         started = perf_counter()
-        audit = dict(player=player, source=req.input.source, speech=proposal.speech_before,
+        hero = ACTIVE.get()[1]
+        audit = dict(canon=[backstory[ref] for ref in canon], character=hero.identity.model_dump(),
+                     interests=hero.interests, player=player, source=req.input.source, speech=proposal.speech_before,
                      cited=[row for row in evidence if row["ref"] in reaction.refs],
                      visible=[obj["name"] for obj in scene["objects"]],
                      told=scene["told"], detail=decision.detail,

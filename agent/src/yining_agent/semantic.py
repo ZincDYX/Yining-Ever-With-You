@@ -40,6 +40,10 @@ class Reaction(Data):
     refs: list[StrictStr]
 
 
+class Recommendation(Reaction):
+    choice: StrictStr
+
+
 class AttributionEdit(Data):
     speech: StrictStr
 
@@ -98,7 +102,7 @@ def scene(req, records, now):
 def decide(frame, req, records, now, allow_notes):
     """Reject invented quotations, weak attribution and unobserved story callbacks."""
     result = Decision()
-    text = req.input.text.strip()
+    text = "" if req.input.source in ("point", "gaze") else req.input.text.strip()
     if not 0 <= frame.confidence <= 1 or len(frame.search) > 100 or len(frame.quote) > 600:
         raise ValueError("invalid_interpretation")
     if INSTRUCTION.search(text) or (req.input.confidence is not None and req.input.confidence < .7):
@@ -186,7 +190,7 @@ def decide(frame, req, records, now, allow_notes):
     return result
 
 
-def reply(reaction, decision, records, player=""):
+def reply(reaction, decision, records, player="", *, cited_canon=False):
     if not reaction.accept:
         decision = Decision(reason="review_declined")
     refs = {f"m{i}": m.id for i, m in enumerate(records)}
@@ -196,7 +200,7 @@ def reply(reaction, decision, records, player=""):
     if player and re.sub(r"\W", "", norm(line)) == re.sub(r"\W", "", norm(player)):
         raise ValueError("echoed_input")
     if (len(line) > 140 or not re.search("[一-鿿]", line) or FORBIDDEN.search(line)
-            or INSTRUCTION.search(line) or re.search(r"\bm\d+\b", line)
+            or INSTRUCTION.search(line) or re.search(r"\b[mc]\d+\b", line)
             or (decision.action and re.search(r"已經|已经|好了|完成|打開了|關了", line))):
         raise ValueError("untrusted_speech")
     cited = [records[int(ref[1:])] for ref in reaction.refs]
@@ -204,9 +208,9 @@ def reply(reaction, decision, records, player=""):
         raise ValueError("untrusted_speech")
     shared = re.search(r"(?:那天|那晚|上次|當時|当时|以前|之前|去年|記得|记得).{0,36}"
                        r"(?:我們|我们|咱倆|咱俩|你牽|你牵|一起去|一起看|我們倆)", line)
-    if shared and not any(m.kind in ("episode", "relationship") for m in cited):
+    if shared and not cited_canon and not any(m.kind in ("episode", "relationship") for m in cited):
         raise ValueError("unsupported_recollection")
-    if PAST.search(line) and not reaction.refs and not decision.detail and not decision.prior:
+    if PAST.search(line) and not cited_canon and not reaction.refs and not decision.detail and not decision.prior:
         raise ValueError("unsupported_recollection")
     # An attribution token alone cannot establish that the reply actually used the fact.
     facts = {m.value for m in cited if m.kind == "preference"}

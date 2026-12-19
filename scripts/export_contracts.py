@@ -9,12 +9,12 @@ sys.path.insert(0, str(root / "agent/src"))
 
 from yining_agent import contracts as c
 from yining_agent.story import DateSettings, StoryBook, DateCommand, DateView, Heard
-from yining_agent.semantic import AttributionEdit, Interpretation, Reaction, Verdict
+from yining_agent.semantic import AttributionEdit, Interpretation, Reaction, Recommendation, Verdict
 
 schemas = [c.TurnRequest, c.TurnPlan, c.ActionResult, c.Receipt, c.Proposal, c.ASRResult,
            c.SpeechRequest, c.SpeechPlaybackEvent, c.Character, c.Scenario, c.Behavior,
            c.Catalog, c.ActionSettings, DateSettings, StoryBook, DateCommand, DateView, Heard,
-           Interpretation, Reaction, Verdict, AttributionEdit]
+           Interpretation, Reaction, Recommendation, Verdict, AttributionEdit]
 if (root / "agent/src/yining_agent/memory/__init__.py").exists():
     from yining_agent.memory import MemoryPolicy, MemoryRecord
     schemas.extend([MemoryPolicy, MemoryRecord])
@@ -31,5 +31,5 @@ for schema in schemas:
         if target.read_text(encoding="utf-8") != output:
             raise SystemExit("Schema drift: " + target.name)
     else:
-        target.write_text(output, encoding="utf-8")
+        target.write_text(output, encoding="utf-8", newline="\n")
 print(f"Validated {len(schemas)} contracts")
