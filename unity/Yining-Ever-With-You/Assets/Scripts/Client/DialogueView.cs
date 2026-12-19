@@ -154,7 +154,7 @@ namespace Yining
             subtitle.resizeTextMinSize = 15;
             subtitle.resizeTextMaxSize = 20;
             status = Label(bar, "", 460, 28, 118, 50, 16, Gold);
-            input = Field(bar, "按 T 或點選輸入，Enter 送出。試試「一起看第一本書吧」", -156, -29, 714);
+            input = Field(bar, "按住 V 說話，放開校對，Enter 送出。按 T 打字。", -156, -29, 714);
             input.onSubmit.AddListener(_ => Submit());
             send = Btn(bar, "送出", 253, -29, 88, Plum, Submit);
             listen = Btn(bar, "說話", 362, -29, 114, Sea, () =>
@@ -233,7 +233,7 @@ namespace Yining
             dateTitle.text = ended ? date.ending : date.day > 0 ? "繼續今天的約會" : "第一次到她家";
             dateCopy.text = date.day == 0 ? date.opening : date.line;
             dateNote.text = ended ? $"聽過 {date.stories} 件物品的故事。進度已保存在本機。" :
-                "準星停留或指向桌上的物品，聽她說故事。\n按 T 聊天，按住 V 試用模擬語音。";
+                "準星停留或指向桌上的物品，聽她說故事。\n按住 V 說話，放開後確認文字再送出。";
             dateActionText.text = date.phase switch { "new" => "開始約會", "playing" => "繼續約會",
                 "ended" => "下一次約會", _ => "重新開始" };
             secondaryText.text = "離開";
@@ -298,7 +298,7 @@ namespace Yining
         {
             pause = Panel(root, "Pause", 0, 20, 690, 426, Ink);
             Label(pause, "操作說明", 0, 158, 630, 58, 29, Gold);
-            Label(pause, "WASD 移動，右鍵轉向，Home 回到桌前。準星停留聽故事。\n左鍵指物，八秒內說「那個」。F6 切換模擬，空白鍵選取。\n按住 V 再放開，確認模擬轉錄後送出。按 T 可打字。\n試試「後來呢？」「再講一次」「我們約好下次一起看書」。\nPCVR 右扳機指物、握把說話，左搖桿轉向、左主鍵選單。",
+            Label(pause, "WASD 移動，右鍵轉向，Home 回到桌前。準星停留聽故事。\n左鍵指物，八秒內說「那個」。F6 切換模擬，空白鍵選取。\n按住 V 再放開，確認辨識文字後送出。按 T 可打字。\n試試「後來呢？」「再講一次」「我們約好下次一起看書」。\nPCVR 右扳機指物、握把說話，左搖桿轉向、左主鍵選單。",
                 0, 43, 606, 180, 19, Paper, TextAnchor.MiddleLeft);
             Btn(pause, "繼續", -240, -109, 142, Sea, ToggleMenu);
             Btn(pause, "管理記憶", -80, -109, 142, Sea, () => { ToggleMenu(); ToggleMemory(); });
@@ -481,6 +481,7 @@ namespace Yining
                 (controls.Notice != "" ? controls.Notice : client.Provider);
             status.text = client.SubtitleOnly ? state + "\n僅字幕" : state;
             subtitle.text = client.Error != "" ? client.Error : client.Subtitle;
+            if (client.State == DialogueState.Listening && seen != "" && input.text == seen) input.text = "";
             if (client.State == DialogueState.Review && seen != client.Transcript) input.text = client.Transcript;
             seen = client.Transcript;
             send.interactable = input.interactable = !client.Busy && !Modal;

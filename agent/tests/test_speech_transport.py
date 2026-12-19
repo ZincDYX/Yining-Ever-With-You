@@ -1,0 +1,94 @@
+"""Synthetic audio and isolated loopback handlers. No microphone or cloud credentials."""
+import importlib.util
+import struct
+import sys
+from contextlib import contextmanager
+from http.server import HTTPServer
+from threading import Thread
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from yining_agent.contracts import ROOT
+
+
+def module(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    instance = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(instance)
+    return instance
+
+
+@contextmanager
+def serve(handler):
+    with HTTPServer(("127.0.0.1", 0), handler) as server:
+        task = Thread(target=server.serve_forever, kwargs=dict(poll_interval=.025), daemon=True)
+        task.start()
+        try:
+            with httpx.Client(base_url=f"http://127.0.0.1:{server.server_port}", trust_env=False) as client:
+                yield server, client
+        finally:
+            server.shutdown()
+            task.join(timeout=3)
+
+
+def test_microphone_transport():
+    def decode(audio, **options):
+        assert options["language"] == "zh" and options["vad_filter"]
+        return [SimpleNamespace(text=audio.read().decode())], None
+
+    with serve(module("yining_asr").SpeechHandler) as (server, client):
+        server.model = SimpleNamespace(transcribe=decode)
+        assert client.get("/health").json()["service"] == "yining-asr"
+        path = "/transcribe"
+        headers = {"X-Yining-ASR": "1", "Content-Type": "audio/wav"}
+        assert client.post(path, content=b"0").status_code == 403
+        assert client.post(path, headers=dict(headers, Origin="null"), content=b"0").status_code == 403
+        assert client.post(path, headers=headers, content=b"").status_code == 400
+        assert client.post(path, headers={"X-Yining-ASR": "1"}, content=b"bad").status_code == 400
+        assert client.post(path, headers=headers, content=b" ").json() == {"text": ""}
+        assert client.post(path, headers=headers, content="你好").json() == {"text": "你好"}
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_pcm_requires_a_complete_stream(monkeypatch, interrupted):
+    class Response:
+        status_code = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+        def iter_content(self, chunk_size):
+            yield b"abcd"
+            if interrupted:
+                raise OSError("upstream closed")
+
+    def post(url, **kwargs):
+        assert kwargs["allow_redirects"] is False
+        assert b"&lt;" in kwargs["data"]
+        return Response()
+
+    monkeypatch.setitem(sys.modules, "requests", SimpleNamespace(RequestException=OSError))
+    with serve(module("yining_tts").TtsHandler) as (server, client):
+        server.session = SimpleNamespace(post=post)
+        server.url = server.key = "fixture"
+        result = client.post("/synthesize-stream", headers={"X-Yining-Frames": "1"}, json={"text": "<test>"})
+        assert result.headers["content-type"] == "application/x-yining-pcm"
+        assert result.content == struct.pack("<I", 4) + b"abcd" + (b"" if interrupted else bytes(4))
+
+
+def test_services_reject_an_unrelated_listener():
+    services = module("local_services")
+    manager = services.Services()
+    with serve(module("yining_asr").SpeechHandler) as (server, client):
+        with pytest.raises(services.ServiceError):
+            manager.ensure(server.server_port, "health", lambda data: False, [], {}, "unreachable")
+        manager.stop()
+        assert not manager.children and client.get("/health").status_code == 200

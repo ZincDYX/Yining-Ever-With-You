@@ -12023,6 +12023,8 @@ MonoBehaviour:
   world: {fileID: 1316870725}
   player: {fileID: 2033906649}
   voiceProfile: default
+  useLocalRecognition: 1
+  ttsEndpoint:
 --- !u!114 &1316870725
 MonoBehaviour:
   m_ObjectHideFlags: 0

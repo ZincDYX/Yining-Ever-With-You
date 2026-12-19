@@ -12,7 +12,7 @@ namespace Yining
     {
         readonly HttpClient http;
 
-        public AgentBridge(string address, int timeoutSeconds = 28)
+        public AgentBridge(string address, int timeoutSeconds = 150)
         {
             var endpoint = new Uri(address);
             if (endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1" ||

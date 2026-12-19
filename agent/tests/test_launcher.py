@@ -36,6 +36,7 @@ def test_auto_launch_checks_real_health_before_player(tmp_path, monkeypatch, she
     with TestClient(create_app(tmp_path / "test.db", provider=MockProvider())) as client:
         health = client.get("/health").json()
 
+    health["provider"] = "chat:fixture"
     hits = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -78,12 +79,12 @@ def test_auto_launch_checks_real_health_before_player(tmp_path, monkeypatch, she
     $info.PSObject.Properties.Remove('local_voice_enabled')
     Expect-Rejection { Assert-YiningAgentHealth $info $false }
     $info=Get-YiningAgentHealth
-    $info.provider='chat:fixture'
-    Expect-Rejection { Assert-YiningAgentHealth $info $false }
     $info.provider='mock:rules-v1'
+    Expect-Rejection { Assert-YiningAgentHealth $info $false }
+    $info.provider='chat:fixture'
     $info.mode='NoMemory'
     Expect-Rejection { Assert-YiningAgentHealth $info $false }
-    $env:YINING_PROVIDER='chat'
+    $env:YINING_PROVIDER='mock'
     Expect-Rejection { Assert-YiningAutoMode }
     Write-Output 'verified'
     """
@@ -95,7 +96,7 @@ def test_auto_launch_checks_real_health_before_player(tmp_path, monkeypatch, she
             original = (ROOT / "scripts/play.ps1").read_text(encoding="utf-8")
             script.write_text(original.replace("8765", str(server.server_port)), encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if not k.upper().startswith("YINING_")}
-            env.update(TEST_PLAY_SCRIPT=str(script), YINING_PROVIDER="mock")
+            env.update(TEST_PLAY_SCRIPT=str(script), YINING_PROVIDER="chat")
             result = subprocess.run([exe, "-NoProfile", "-NonInteractive", "-Command", program],
                                     capture_output=True, timeout=40, env=env)
             assert result.returncode == 0 and b"verified" in result.stdout, result.stderr

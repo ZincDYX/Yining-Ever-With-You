@@ -1,9 +1,9 @@
-param([switch]$XR, [switch]$Sim, [switch]$LocalVoice, [switch]$NoAgent)
+param([switch]$XR, [switch]$Sim, [switch]$LocalVoice, [switch]$AzureVoice, [switch]$NoAgent)
 $ErrorActionPreference="Stop"
 
 function Assert-YiningAutoMode {
-    if ($env:YINING_PROVIDER -and $env:YINING_PROVIDER -cne 'mock') {
-        throw 'Auto-start supports local mock only. For chat, verify your provider settings and start scripts/start-agent.ps1 in the foreground. Use scripts/play.ps1 -NoAgent in a second window. Add -LocalVoice to both for speech.'
+    if ($env:YINING_PROVIDER -and $env:YINING_PROVIDER -cne 'chat') {
+        throw 'Gameplay requires YINING_PROVIDER=chat. Run scripts/model.cmd to configure a model.'
     }
 }
 
@@ -12,8 +12,8 @@ function Assert-YiningAgentHealth {
     $hint='Stop the previous Yining server with Ctrl+C. For a hidden process, verify the Yining listener on port 8765 in Resource Monitor before ending it, then retry.'
     if ($null -eq $Info.story_revision -or $Info.protocol_version -cne '1.0' -or $Info.status -cne 'ok' -or
         $Info.source -cne 'unity' -or $Info.mode -cne 'FullSystem' -or
-        $Info.provider -isnot [string] -or $Info.provider -cne 'mock:rules-v1') {
-        throw "Port 8765 is not serving the expected local mock Agent. $hint"
+        $Info.provider -isnot [string] -or $Info.provider -cnotmatch '^chat:.+$') {
+        throw "Port 8765 is not serving the expected model Agent. $hint"
     }
     if ($Info.local_voice_enabled -isnot [bool] -or $Info.local_voice_enabled -ne $VoiceRequested) {
         throw "Agent speech setting does not match -LocalVoice or could not be verified. $hint"
@@ -45,23 +45,22 @@ function Get-YiningAgentHealth {
 }
 
 Set-Location (Split-Path $PSScriptRoot)
-$exe=(Resolve-Path 'runtime/Windows/Yining.exe').Path
-$flags=@("-force-d3d11", "-screen-fullscreen", "0", "-screen-width", "1280", "-screen-height", "720")
+Assert-YiningAutoMode
 if ($XR -and $Sim) {throw "Choose XR or Sim"}
+if ($LocalVoice -and $AzureVoice) {throw "Choose one voice"}
+$flags=@()
 if ($XR) {$flags+="--xr"}
 if ($Sim) {$flags+="--xr-sim"}
-if ($LocalVoice) {$flags+="--local-voice"}
+if ($AzureVoice) {$flags+="--azure-voice"}
 if (!$NoAgent) {
-    Assert-YiningAutoMode
-    $listeners=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
-    if ($listeners.Port -notcontains 8765) {
-        if (!(Test-Path .venv/Scripts/python.exe)) {throw 'Run scripts/setup.ps1'}
-        $env:PYTHONUTF8='1'
-        $env:PYTHONPATH='agent/src'
-        $env:YINING_LOCAL_VOICE=if ($LocalVoice) {'1'} else {'0'}
-        $server=Start-Process -FilePath '.venv/Scripts/python.exe' -ArgumentList '-m uvicorn yining_agent.api:server --factory --host 127.0.0.1 --port 8765 --no-access-log --no-proxy-headers' -WindowStyle Hidden -PassThru
-        Write-Output "Local Agent started (PID $($server.Id)). It stays running for the next visit."
-    }
-    Assert-YiningAgentHealth -Info (Get-YiningAgentHealth) -VoiceRequested $LocalVoice.IsPresent
+    if (!(Test-Path .venv/Scripts/python.exe)) {throw 'Run scripts/setup.ps1 first'}
+    & .venv/Scripts/python.exe scripts/model_window.py @flags
+    if ($LASTEXITCODE) {throw 'Launcher failed'}
+    return
 }
-Start-Process -FilePath $exe -ArgumentList $flags
+Assert-YiningAgentHealth -Info (Get-YiningAgentHealth) -VoiceRequested $LocalVoice.IsPresent
+if ($LocalVoice) {$flags+="--local-voice"}
+$flags+="--whisper"
+$env:PYTHONUTF8='1'
+& .venv/Scripts/python.exe -c "import sys;sys.path.insert(0,'scripts');import model_session;model_session.play(sys.argv[1:])" @flags
+if ($LASTEXITCODE) {throw 'Failed to start Player'}

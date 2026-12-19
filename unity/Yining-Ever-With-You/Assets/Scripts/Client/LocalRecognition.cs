@@ -8,6 +8,15 @@ using UnityEngine;
 
 namespace Yining
 {
+    internal sealed class DisabledRecognition : IRecognitionProvider
+    {
+        public string Label => "文字輸入";
+        public void Listen() => throw new AgentException("未啟用麥克風，請用文字輸入。");
+        public void CancelListening() { }
+        public Task<ASRResult> RecognizeAsync(CancellationToken token) =>
+            Task.FromException<ASRResult>(new AgentException("未啟用麥克風"));
+    }
+
     public sealed class LocalRecognition : IRecognitionProvider
     {
         private const string Endpoint = "http://127.0.0.1:8766/transcribe";
@@ -27,6 +36,12 @@ namespace Yining
             if (Microphone.devices.Length == 0)
                 throw new AgentException("找不到麥克風");
 
+            var permission = Application.HasUserAuthorization(UserAuthorization.Microphone);
+            if (!permission)
+            {
+                Application.RequestUserAuthorization(UserAuthorization.Microphone);
+                throw new AgentException("請允許麥克風存取後重試。");
+            }
             recording = Microphone.Start(null, false, 25, 16000);
             if (recording == null)
                 throw new AgentException("無法開始錄音");
@@ -59,6 +74,7 @@ namespace Yining
             }
 
             using var audio = new ByteArrayContent(wav);
+            audio.Headers.Add("X-Yining-ASR", "1");
             audio.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
             HttpResponseMessage result;
             try
@@ -73,7 +89,7 @@ namespace Yining
             using var response = result;
 
             if (!response.IsSuccessStatusCode)
-                throw new AgentException("語音辨識服務處理失敗");
+                throw new AgentException("語音辨識失敗，請重試或檢查 8766。");
 
             string json = await response.Content.ReadAsStringAsync();
             var transcript = JsonUtility.FromJson<TranscriptResponse>(json);
@@ -82,7 +98,7 @@ namespace Yining
                 Text = transcript?.text ?? "",
                 Locale = "zh-TW",
                 StartUtc = start,
-                EndUtc = start.AddSeconds((double)frames / clipSampleRate(wav))
+                EndUtc = start.AddSeconds((double)frames / ClipSampleRate(wav))
             };
         }
 
@@ -102,7 +118,7 @@ namespace Yining
             public string text;
         }
 
-        private static int clipSampleRate(byte[] wav) => BitConverter.ToInt32(wav, 24);
+        private static int ClipSampleRate(byte[] wav) => BitConverter.ToInt32(wav, 24);
 
         private static byte[] EncodeWav(AudioClip clip, int frames)
         {

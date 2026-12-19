@@ -8,7 +8,7 @@ using UnityEngine;
 
 namespace Yining
 {
-    /// <summary>显式启用 Windows 本地 zh-CN 語音。台词仍使用 zh-TW 文字，发声为大陆普通话。</summary>
+    /// <summary>本机 Windows WAV 或 Azure 代理。流式合成必须收到完整的结束帧。</summary>
     public sealed class LocalSpeech : ISpeechPlaybackProvider
     {
         [Serializable] sealed class Payload
@@ -27,23 +27,17 @@ namespace Yining
                     ? "http://127.0.0.1:18765/v1/speech"
                     : "http://127.0.0.1:8765/v1/speech")
                 : endpoint;
+            if (!Uri.TryCreate(this.endpoint, UriKind.Absolute, out var address) ||
+                address.Scheme != "http" || address.Host != "127.0.0.1" || address.UserInfo.Length != 0)
+                throw new ArgumentException("Speech services must run on local loopback.");
             this.localeOverride = localeOverride;
         }
 
         CancellationTokenSource active;
         AudioSource playing;
         public event Action<SpeechPlaybackEvent> Playback;
-        public string Label => "zh-CN fallback";
+        public string Label => localeOverride == null ? "語音合成 zh-TW" : "Windows zh-CN";
 
-        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
-        static void Install()
-        {
-            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--local-voice") < 0) return;
-            var client = UnityEngine.Object.FindAnyObjectByType<YiningClient>();
-            if (client && !client.Busy) client.BindSpeech(new MockSpeech(), new LocalSpeech());
-        }
-
-        //接受繁体中文输入，始终向后端明确请求 zh-CN，不请求假冒的台湾声线。
         public bool Supports(string locale, string profile) => profile == "default" &&
             (locale == "zh-TW" || locale == "zh-CN");
 
@@ -86,6 +80,7 @@ namespace Yining
                 {
                     Content = body
                 };
+                if (streaming) message.Headers.Add("X-Yining-Frames", "1");
                 using var response = await http.SendAsync(
                     message, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 response.EnsureSuccessStatusCode();
@@ -93,6 +88,8 @@ namespace Yining
                 SpeechBuffer buffer = null;
                 if (streaming)
                 {
+                    if (response.Content.Headers.ContentType?.MediaType != "application/x-yining-pcm")
+                        throw new AgentException("請更新本機語音服務。");
                     buffer = new SpeechBuffer();
                     download = ReceivePcmAsync(response, buffer, cts.Token);
 
@@ -152,6 +149,12 @@ namespace Yining
                 }
 
                 cts.Token.ThrowIfCancellationRequested();
+                if (download != null)
+                {
+                    if (!download.IsCompleted || buffer.BufferedSamples != 0)
+                        throw new InvalidDataException("Playback stopped early");
+                    await download;
+                }
                 status = "ended";
             }
             finally
@@ -190,15 +193,32 @@ namespace Yining
         {
             using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
             var bytes = new byte[4096];
-
+            int total = 0;
             while (true)
             {
-                int count = await stream.ReadAsync(bytes, 0, bytes.Length, token)
-                    .ConfigureAwait(false);
+                await ReadExact(stream, bytes, 4, token).ConfigureAwait(false);
+                int count = BitConverter.ToInt32(bytes, 0);
                 if (count == 0)
+                {
+                    if (total == 0 || total % 2 != 0) throw new InvalidDataException("Incomplete PCM");
                     return;
-
+                }
+                total += count;
+                if (count < 0 || count > bytes.Length || total > SpeechBuffer.SampleRate * 60 * 2)
+                    throw new InvalidDataException("Invalid PCM frame");
+                await ReadExact(stream, bytes, count, token).ConfigureAwait(false);
                 buffer.AddBytes(bytes, count);
+            }
+        }
+
+        static async Task ReadExact(Stream stream, byte[] bytes, int size, CancellationToken token)
+        {
+            int offset = 0;
+            while (offset < size)
+            {
+                int read = await stream.ReadAsync(bytes, offset, size - offset, token).ConfigureAwait(false);
+                if (read == 0) throw new EndOfStreamException("Missing end-of-speech frame");
+                offset += read;
             }
         }
 

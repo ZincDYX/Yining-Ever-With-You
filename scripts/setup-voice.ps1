@@ -1,0 +1,20 @@
+param([string]$Python, [switch]$Azure)
+$ErrorActionPreference='Stop'
+Set-Location (Split-Path $PSScriptRoot)
+$services=@('asr')
+if ($Azure) { $services+='tts' }
+foreach ($name in $services) {
+    $dir=".venv-$name"
+    $exe="$dir/Scripts/python.exe"
+    if (!(Test-Path $exe)) {
+        if ($Python) { & $Python -m venv $dir }
+        else { py -3.13 -m venv $dir }
+        if ($LASTEXITCODE) {throw "Install Python 3.13 or provide -Python"}
+    }
+    & $exe -m pip install -r "scripts/requirements-$name.txt"
+    if ($LASTEXITCODE) {throw "Failed to install $name"}
+}
+if (!(Test-Path runtime/whisper-base/model.bin)) {
+    & .venv-asr/Scripts/python.exe -c "from faster_whisper import WhisperModel; WhisperModel('base',device='cpu',compute_type='int8')"
+    if ($LASTEXITCODE) {throw 'Whisper model download failed'}
+}

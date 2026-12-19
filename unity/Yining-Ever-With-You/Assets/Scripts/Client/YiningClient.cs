@@ -15,10 +15,11 @@ namespace Yining
         [SerializeField] DemoWorld world;
         [SerializeField] Camera player;
         [SerializeField] string voiceProfile = "default";
-        [SerializeField] private bool useLocalRecognition;
-        [SerializeField] private string ttsEndpoint = "";
+        [SerializeField] bool useLocalRecognition = true;
+        [SerializeField] string ttsEndpoint = "";
 
         readonly MockSpeech mock = new();
+        bool subtitles;
         AgentBridge bridge;
         CancellationTokenSource lifetime, turn;
         IRecognitionProvider asr;
@@ -37,7 +38,8 @@ namespace Yining
         public string LastTargetId { get; private set; } = "";
         public string LastTurnId { get; private set; } = "";
         public string Provider { get; private set; } = "";
-        public string SpeechLabel => ReferenceEquals(asr, speech) ? speech.Label : asr.Label + " / " + speech.Label;
+        public string SpeechLabel => ReferenceEquals(asr, speech) ? speech.Label :
+            asr.Label + " / " + (subtitles ? "僅字幕" : speech.Label);
         public bool LampOn => world.LampOn;
         public int WorldRevision => world.Revision;
         public DemoWorld World => world;
@@ -55,14 +57,19 @@ namespace Yining
         void Awake()
         {
             lifetime = new CancellationTokenSource();
-            IRecognitionProvider recognizer = useLocalRecognition
-                ? new LocalRecognition()
-                : mock;
-
-            ISpeechPlaybackProvider playback = string.IsNullOrWhiteSpace(ttsEndpoint)
-                ? mock
-                : new LocalSpeech(ttsEndpoint, localeOverride: null);
-
+            var args = Environment.GetCommandLineArgs();
+            bool probe = Array.IndexOf(args, "--yining-probe") >= 0;
+            bool windows = Array.IndexOf(args, "--local-voice") >= 0;
+            subtitles = Array.IndexOf(args, "--subtitles") >= 0;
+            bool azure = Array.IndexOf(args, "--azure-voice") >= 0;
+            bool mic = !probe && Array.IndexOf(args, "--no-mic") < 0 &&
+                (useLocalRecognition || Array.IndexOf(args, "--whisper") >= 0);
+            IRecognitionProvider recognizer = mic ? new LocalRecognition() :
+                probe ? mock : new DisabledRecognition();
+            string url = azure ? "http://127.0.0.1:8767/synthesize-stream" : ttsEndpoint;
+            ISpeechPlaybackProvider playback = probe && !windows ? mock :
+                windows || string.IsNullOrWhiteSpace(url) ? new LocalSpeech() :
+                new LocalSpeech(url, localeOverride: null);
             BindSpeech(recognizer, playback);
             Configure(endpoint, profile);
         }
@@ -139,7 +146,8 @@ namespace Yining
                 var result = await asr.RecognizeAsync(timeout.Token);
                 timeout.Token.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(result?.Text)) throw new AgentException("辨識失敗，請重試");
-                Transcript = result.Text.Trim();
+                Transcript = result.Text?.Trim() ?? "";
+                if (Transcript.Length == 0) throw new AgentException("沒有聽清楚，請再試一次。");
                 State = DialogueState.Review;
             });
         }
@@ -250,6 +258,8 @@ namespace Yining
                     throw new AgentException("無效的動作編號");
 
             Provider = plan.provider;
+            if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
+                throw new AgentException(plan.speech_before + " (" + Provider.Substring(9) + ")");
             if (plan.expression != null)
                 character.SetExpression(plan.expression.preset, plan.expression.weight, plan.expression.transition_seconds);
             RoomItem target = world.Find(plan.gaze?.target_id);
@@ -287,11 +297,10 @@ namespace Yining
                 }
                 token.ThrowIfCancellationRequested();
                 await Speak(ack.speech_after, plan.speech_style, token);
-                if (Date != null && plan.actions.Length == 1 && action.type == "inspect" &&
+                if (!SubtitleOnly && Date != null && plan.actions.Length == 1 && action.type == "inspect" &&
                     result.status == "succeeded" && !ack.reconciled && !string.IsNullOrWhiteSpace(ack.speech_after))
                 {
                     // Playback completion means the line was presented, not that anyone understood it.
-                    if (SubtitleOnly) await Task.Delay(1800, token);
                     await bridge.Heard(new Heard { profile_id = profile, session_id = sessionId,
                         turn_id = request.turn_id, action_id = action.action_id }, token);
                 }
@@ -322,6 +331,12 @@ namespace Yining
 
             State = DialogueState.Speaking;
             Subtitle = text;
+            if (subtitles)
+            {
+                SubtitleOnly = true;
+                PlayReplyGesture();
+                return;
+            }
 
             var request = new SpeechRequest
             {

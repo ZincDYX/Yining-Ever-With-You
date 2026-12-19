@@ -7,6 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from urllib.parse import urlsplit
 
+import local_services
 import model_session as local
 
 PAPER = "#fcf9f4"
@@ -23,6 +24,10 @@ class Window:
         self.root = root
         self.queue = queue.Queue()
         self.session = None
+        self.services = local_services.Services()
+        self.mic = tk.BooleanVar(value=True)
+        self.audio = tk.BooleanVar(value=True)
+        self.azure = "--azure-voice" in sys.argv
         self.busy = False
         root.title("以寧  ·  模型连接")
         root.configure(bg=PAPER)
@@ -31,7 +36,7 @@ class Window:
         root.option_add("*Font", (FONT, 10))
         root.option_add("*TCombobox*Listbox.font", (FONT, 10))
         self.form = tk.Frame(root, bg=PAPER)
-        self.form.pack(padx=30, pady=22, fill="both", expand=True)
+        self.form.pack(padx=30, pady=12, fill="both", expand=True)
         self.base = tk.StringVar(value="https://api.openai.com/v1")
         self.model = tk.StringVar()
         self.key = tk.StringVar()
@@ -41,7 +46,7 @@ class Window:
         self.old = tk.BooleanVar()
         self.legacy = tk.BooleanVar()
         self.fields = []
-        self.status = tk.StringVar(value="尚未连接。测试使用虚构玩家与示例记忆，会调用两次模型。")
+        self.status = tk.StringVar(value="尚未连接。测试使用虚构玩家与示例记忆，会调用三次模型。")
         self.label("EVER  WITH  YOU     /     沈以寧", 9, WINE, True)
         self.label("连接对话模型", 20, INK, True).pack_configure(pady=(3, 2))
         self.label("OpenAI 兼容接口   ·   Chat Completions", 10, MUTED)
@@ -61,10 +66,13 @@ class Window:
         self.clear_btn = self.button(self.form, "清除本机连接资料", self.clear, quiet=True)
         self.clear_btn.pack(anchor="w", pady=(3, 0))
         self.line()
-        self.label("记忆与存档", 12, INK, True)
+        voices = self.row()
+        self.checkbox(voices, "按住 V 说话 · 本地 Whisper", self.mic).pack(side="left")
+        self.checkbox(voices, "Azure 云端朗读" if self.azure else "Windows 本地朗读", self.audio).pack(side="right")
+        self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
         self.checkbox(self.form, "允许长期记住生活细节，例如宠物、爱好和愿望", self.notes).pack(anchor="w")
-        self.label("游玩时，所选服务会收到玩家本轮输入、最近至多四轮对话、相关记忆、\n角色定稿、场景与心理状态。每轮通常调用两次，可能产生费用。", 9, MUTED).pack_configure(pady=(8, 10))
+        self.label("游玩时，所选服务会收到玩家本轮输入、最近至多四轮对话、相关记忆、\n角色定稿、场景与心理状态。对话通常调用三次，可能产生费用。", 9, MUTED).pack_configure(pady=(8, 10))
         area = tk.Label(self.form, bg="#f1e8e5", fg=INK, textvariable=self.status,
                         anchor="w", justify="left", padx=13, pady=9, height=3, width=58,
                         wraplength=500, font=(FONT, 10))
@@ -76,16 +84,20 @@ class Window:
         self.stop_btn.pack(side="left", padx=9)
         self.start_btn = self.button(buttons, "启动模型与游戏", self.start, primary=True)
         self.start_btn.pack(side="right")
-        if restore and local.PROFILE.exists():
+        if restore:
             try:
-                cfg = local.load()
+                saved = local.PROFILE.exists()
+                cfg = local.load() if saved else local_services.defaults()
+                if not cfg:
+                    cfg = dict(url=self.base.get(), model="", key="", output="json_object", legacy_limit=False)
                 self.base.set(cfg["url"])
                 self.model.set(cfg["model"])
                 self.output.set(next(k for k, v in OUTPUT.items() if v == cfg["output"]))
                 self.legacy.set(cfg["legacy_limit"])
                 self.key.set(cfg["key"])
-                self.save.set(True)
-                self.status.set("已读取当前 Windows 账户的连接资料。更改地址会清空密钥。")
+                self.save.set(saved)
+                if self.model.get():
+                    self.status.set("已读取当前账户的连接资料。" if saved else "已加载本机配置。点击测试会使用虚构玩家，进行三次模型调用。")
             except (OSError, KeyError, StopIteration, ValueError, TypeError):
                 self.status.set("无法读取旧连接资料，请重新输入。")
         self.lock(False)
@@ -100,11 +112,11 @@ class Window:
         return label
 
     def line(self):
-        tk.Frame(self.form, height=1, bg="#e3d6d1").pack(fill="x", pady=13)
+        tk.Frame(self.form, height=1, bg="#e3d6d1").pack(fill="x", pady=6)
 
     def row(self):
         row = tk.Frame(self.form, bg=PAPER)
-        row.pack(fill="x", pady=4)
+        row.pack(fill="x", pady=2)
         return row
 
     def caption(self, row, text):
@@ -143,7 +155,7 @@ class Window:
         locked = busy or self.session is not None
         for control in self.fields + [self.test_btn, self.clear_btn, self.start_btn]:
             control.configure(state="disabled" if locked else "readonly" if isinstance(control, ttk.Combobox) else "normal")
-        self.stop_btn.configure(state="normal" if self.session and not busy else "disabled")
+        self.stop_btn.configure(state="normal" if (self.session or self.services.children) and not busy else "disabled")
 
     def clear(self):
         try:
@@ -182,6 +194,8 @@ class Window:
         def run():
             try:
                 result = job()
+            except local_services.ServiceError as exc:
+                result = (None, str(exc))
             except Exception:
                 result = (None, "操作失败。请核对接口和配置，未记录任何密钥。")
             self.queue.put(result)
@@ -191,8 +205,11 @@ class Window:
     def test(self):
         provider = self.configure()
         if provider:
-            self.background(lambda: (None, asyncio.run(local.probe(provider))[1]),
-                            "正在测试虚构对话，最多等待 24 秒…")
+            def check():
+                self.services.model(provider)
+                ok, detail = asyncio.run(local.probe(provider))
+                return None, ("通过 · " if ok else "未通过 · ") + detail
+            self.background(check, f"正在测试示例记忆，模型最多等待 {provider.budget} 秒…")
 
     def start(self):
         if not local.PLAYER.is_file():
@@ -207,18 +224,30 @@ class Window:
                                       "\n确认允许发送游戏对话、相关记忆及角色资料？", parent=self.root):
             return
 
+        mic, audio = self.mic.get(), self.audio.get()
+        flags = [arg for arg in sys.argv if arg in ("--xr", "--xr-sim")]
+        flags.append("--whisper" if mic else "--no-mic")
+        if audio:
+            flags.append("--azure-voice" if self.azure else "--local-voice")
+        else:
+            flags.append("--subtitles")
+
         def launch():
-            service = local.Session(provider, path)
+            self.services.model(provider)
+            if mic:
+                self.services.speech()
+            service = local.Session(provider, path, local_voice=audio and not self.azure)
             try:
                 service.start()
             except OSError:
                 return None, "无法启动服务。请检查 8765 端口是否已有 Agent 占用。"
             try:
-                local.play()
+                local.play(flags)
             except OSError:
                 service.stop()
                 return None, "无法打开游戏。请检查 Windows 构建。"
-            return service, f"服务已启动 · {host} · {path.name}\n请保留本窗口。按 T 输入，在游戏界面确认显示 chat: 模型。"
+            tip = "按住 V 说话，松开校对后发送，也可按 T 打字。" if mic else "按 T 打字。"
+            return service, f"服务已启动 · {host} · {path.name}\n请保留本窗口。{tip}"
 
         self.background(launch, "正在启动本机 Agent 和 Windows 游戏…")
 
@@ -238,12 +267,16 @@ class Window:
         if self.session:
             self.session.stop()
             self.session = None
-        self.status.set("已停止本机模型服务。")
+        self.services.stop()
+        self.status.set("已停止本窗口启动的服务。")
         self.lock(False)
 
     def close(self):
-        if self.session:
-            self.stop()
+        if self.busy:
+            self.status.set("正在启动或测试，结束后会自动关闭。")
+            self.root.after(400, self.close)
+            return
+        self.stop()
         self.root.destroy()
 
 
