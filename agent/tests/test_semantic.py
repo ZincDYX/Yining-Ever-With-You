@@ -336,3 +336,13 @@ def test_gameplay_does_not_call_the_rule_baseline(machine, monkeypatch):
     denied = play("看看這個", frame(), answer("我剛剛看到窗外有一棵櫻花樹。"), verdict="unsupported")
     assert denied["provider"] == "fallback:review_unsupported"
     assert not denied["actions"]
+
+
+def test_contrasting_preferences_do_not_veto_an_unrelated_correction(machine):
+    c, play, _ = machine
+    text = "平常一進店就點烏龍茶"
+    play(text, frame(text, operation="add", preference="烏龍茶"))
+    assert [m["value"] for m in c.get(MEM).json()["items"]] == ["烏龍茶"]
+    text = "我不再喝烏龍茶，現在喜歡紅茶"
+    play(text, frame(text, operation="update", preference="紅茶"))
+    assert [m["value"] for m in c.get(MEM).json()["items"] if m["status"] == "active"] == ["紅茶"]

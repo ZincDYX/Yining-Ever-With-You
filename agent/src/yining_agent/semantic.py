@@ -153,12 +153,7 @@ def decide(frame, req, records, now, allow_notes):
         return Decision(reason="clarify_relationship")
     if kind != "none":
         result.event = kind
-    if frame.operation != "none" and "我" in quote and frame.confidence >= .88:
-        # A deliberately conservative write veto. This never infers a preference.
-        if (frame.preference and frame.preference != "不喝茶" and
-                re.search(r"(?:不再|並不|根本不|從不|不|沒有|未曾|討厭|拒絕|不要|不愛|不想)(?:太|怎么|怎麼)?"
-                          r"(?:喜歡|愛|偏好|想|喝|要|點|選|吃|看|聽|紅茶|烏龍|咖啡)", normalized)):
-            return Decision(reason="negative_preference")
+    if frame.operation != "none" and frame.confidence >= .88:
         if frame.preference:
             try:
                 key, value = canonical_value(frame.preference)
@@ -166,12 +161,19 @@ def decide(frame, req, records, now, allow_notes):
                 result.reason = "unsupported_preference"
                 return result
             aliases = [value] + [k for k, v in POLICY.aliases.items() if v == value]
+            # A veto must be scoped to the proposed value. A different, rejected
+            # drink can appear in the same sentence as the new preference.
+            choices = "|".join(re.escape(norm(a)) for a in aliases)
+            negative = (r"(?:不再|並不|根本不|從不|不|沒有|未曾|討厭|拒絕|不要|不愛|不想)"
+                        r"(?:太|怎么|怎麼)?(?:喜歡|愛|偏好|想|會)?(?:喝|要|點|選|吃|看|聽)?")
+            if value != "不喝茶" and re.search(negative + "(?:" + choices + ")", normalized):
+                return Decision(reason="negative_preference")
             if any(normalize(a) in normalize(quote) for a in aliases):
                 result.statement = Statement(operation="ADD" if frame.operation == "temporary" else frame.operation.upper(),
                                              key=key, value=value, temporary=frame.operation == "temporary")
             else:
                 result.reason = "unsupported_preference"
-        elif (allow_notes and frame.note != "none" and frame.operation != "temporary"
+        elif (allow_notes and "我" in quote and frame.note != "none" and frame.operation != "temporary"
               and len(quote) <= 64 and not PRIVATE.search(text)):
             result.note, result.quote = frame.note, quote
             result.statement = Statement(operation=frame.operation.upper())
