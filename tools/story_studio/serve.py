@@ -125,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--port", type=int, default=8768)
     parser.add_argument("--no-browser", action="store_true")
     options = parser.parse_args()
     try:

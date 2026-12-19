@@ -31,7 +31,7 @@ If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the f
 
 Choose **開始約會** to start your first home visit on your first anniversary. Aim at a prop for 2.4 seconds or point to it directly. Camera direction approximates attention. End the day with **結束今天** and choose **下一次約會** to advance. Relaunching resumes the current visit. Five daily outcomes allow another visit. The farewell ending requires a confirmed profile reset to start over.
 
-After setup, open [scripts/studio.cmd](scripts/studio.cmd) to write and preview eight example interactions on loopback port 8766. The editor is in Chinese. Only selected final entries go into [config/story.json](config/story.json). The Agent reads revisions on the next request. Drafts stay in that browser. Back them up before moving from a standalone file to the local editor. Review the public diff in [scripts/sync-story.cmd](scripts/sync-story.cmd) before typing `PUSH` on your existing feature branch. See the [Chinese authoring guide](README.zh-CN.md).
+After setup, open [scripts/studio.cmd](scripts/studio.cmd) to write and preview eight example interactions on loopback port 8768 (8766 is reserved for speech recognition). The editor is in Chinese. Only selected final entries go into [config/story.json](config/story.json). The Agent reads revisions on the next request. Drafts stay in that browser. Back them up before moving from a standalone file to the local editor. Review the public diff in [scripts/sync-story.cmd](scripts/sync-story.cmd) before typing `PUSH` on your existing feature branch. See the [Chinese authoring guide](README.zh-CN.md).
 
 ## What persists
 

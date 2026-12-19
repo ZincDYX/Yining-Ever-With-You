@@ -2,6 +2,7 @@
 runtime/
 .venv/
 /.venv-tts/
+/.venv-asr/
 *.env
 .env.*
 !.env.example
