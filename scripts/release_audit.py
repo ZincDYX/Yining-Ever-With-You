@@ -12,6 +12,9 @@ from audit_model import inspect_model
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = "unity/Yining-Ever-With-You/Assets/Models/Characters/ShenYining/ShenYining.vrm"
 EXPECTED = "eaa6ac880a09de64efe9e2d39bcea3ec5e631325a52ede4bb8273199d774db47"
+# Reviewed Unity bake. Keep old digests for history scans when a new bake is approved.
+NAVMESH = "unity/Yining-Ever-With-You/Assets/Scenes/YiningDemo/NavMesh-Navigation.asset"
+REVIEWED_BAKES = {"1df7c3c5bc73864b4277514b1bc05cd572b9ef540d2fb1239f48d901034da1e9"}
 ORIGIN = "https://github.com/ZincDYX/Yining-Ever-With-You.git"
 FORBIDDEN = re.compile(
     r"(?i)(^|/)(library|temp|obj|logs|usersettings|runtime|builds?|\.venv|\.vscode|\.idea|"
@@ -103,6 +106,9 @@ def scan(*, branch="main"):
                 issues.append("model changed")
             size = int.from_bytes(data[12:16], "little")
             data = data[20:20 + size]
+        elif name == NAVMESH:
+            if hashlib.sha256(data).hexdigest() not in REVIEWED_BAKES:
+                issues.append("review changed navigation bake " + name)
         elif name.endswith(".jsonl.gz"):
             data = gzip.decompress(data)
         elif name.endswith(".png"):
