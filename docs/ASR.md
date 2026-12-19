@@ -1,0 +1,33 @@
+# 本機語音辨識
+
+`YiningDemo` 可使用 Faster Whisper 辨識玩家的華語語音。Unity 錄音後將音訊送至 `127.0.0.1:8766`，並將轉錄填入文字框。玩家可確認或修改後再送出。對話回覆仍由 `127.0.0.1:8765` 的 Agent 處理。
+
+## 啟動
+
+在倉庫根目錄執行下列命令。語音辨識環境使用 Python 3.13，與 Agent 的 Python 環境分開。
+
+### Windows PowerShell
+
+```powershell
+py -3.13 -m venv .venv-asr
+.\.venv-asr\Scripts\python.exe -m pip install -r scripts/requirements-asr.txt
+.\.venv-asr\Scripts\python.exe scripts/yining_asr.py
+```
+
+### macOS Terminal
+
+```bash
+python3.13 -m venv .venv-asr
+./.venv-asr/bin/python -m pip install -r scripts/requirements-asr.txt
+./.venv-asr/bin/python scripts/yining_asr.py
+```
+
+首次啟動會下載 Whisper `base` 模型，需要網路。看到 `Speech recognizer ready on http://127.0.0.1:8766` 後保留終端機。之後只需執行最後一行。按 Control-C 可停止服務。
+
+另開終端機啟動 Agent，參考[客戶端啟動方式](CLIENT.md#啟動)。
+
+## 操作與驗證
+
+1. 開啟 `YiningDemo`。進入 Play 前，在 Hierarchy 選取 `Yining`，於 `Yining Client` 元件勾選 `Use Local Recognition`。
+2. 按 Play，點「說話」後說「我想喝烏龍茶」，再點「結束」。若系統詢問麥克風權限，允許後重新錄音。
+3. 確認文字框中的轉錄，必要時可直接修改。點「送出」後，檢查字幕是否回應烏龍茶的選擇。
