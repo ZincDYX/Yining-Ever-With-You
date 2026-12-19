@@ -38,7 +38,9 @@ def fake_model():
                 assert "烏龍茶" in prompt["evidence"][0]["content"]
                 item = dict(accept=True, speech="那杯烏龍茶，合你的口味吧。", refs=["m0"])
             else:
-                item = dict(accept=True, speech="你平常愛喝什麼？", refs=[])
+                item = dict(accept=True, speech="你平常愛喝什麼？")
+                if payload.get("response_format", {}).get("type") != "json_schema":
+                    item["refs"] = []
             value = json.dumps(item, ensure_ascii=False)
             if "response_format" not in payload:
                 value = "```json\n" + value + "\n```"
@@ -69,11 +71,15 @@ def test_probe_wire_format(fake_model, mode):
     assert ("max_tokens" if mode=="text" else "max_completion_tokens") in calls[0][0]
     assert calls[0][0].get("response_format", {}).get("type", "text") == mode
     assert "synthetic-only" not in str(calls) + status
+    if mode == "json_schema":
+        schema = calls[1][0]["response_format"]["json_schema"]["schema"]
+        assert schema["properties"]["refs"]["items"]["enum"] == ["m0"]
 
 
 def test_local_agent_to_loopback_model(tmp_path, fake_model):
     url, calls = fake_model
-    service = local.Session(local.ChatProvider(url, "test", "synthetic-only"), tmp_path/"chat.db", port=0)
+    service = local.Session(local.ChatProvider(url, "test", "synthetic-only", output="json_schema"),
+                            tmp_path/"chat.db", port=0)
     service.start()
     try:
         port = service.server.servers[0].sockets[0].getsockname()[1]
@@ -85,6 +91,8 @@ def test_local_agent_to_loopback_model(tmp_path, fake_model):
             assert plan["provider"] == "chat:test" and "平常" in plan["speech_before"]
             trace = c.get("/v1/trace/turn_01?profile_id=fixture").json()
             assert trace["phase"] == "done" and len(calls) == 3
+            schema = calls[1][0]["response_format"]["json_schema"]["schema"]
+            assert "refs" not in schema["properties"] and "refs" not in schema["required"]
             assert "synthetic-only" not in str(trace)
     finally:
         service.stop()

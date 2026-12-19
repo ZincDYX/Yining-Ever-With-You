@@ -33,7 +33,7 @@ def error_code(exc):
     if isinstance(exc, ValueError) and str(exc) in (
         "incomplete_response", "unknown_memory", "untrusted_speech", "unsupported_recollection",
         "unavailable_action", "invalid_interpretation", "invalid_content", "oversized_response",
-        "echoed_input", "unused_preference"
+        "echoed_input", "unused_preference", "wrong_speaker"
     ):
         return str(exc)
     if isinstance(exc, ValueError) and str(exc) in {
@@ -151,6 +151,9 @@ class Dialogue:
         evidence = [dict(ref=f"m{i}", kind=m.kind, source=m.source_kind, status=m.status,
                          time=m.created_at.isoformat(timespec="minutes"), temporary=bool(m.expires_at),
                          content=m.content) for i, m in enumerate(candidates)]
+        for item, record in zip(evidence, candidates):
+            if record.kind == "preference":
+                item["player_preference"] = record.value
         proposed = dict(event=decision.event, operation=op, reason=decision.reason,
                         preference=decision.statement.value, note=decision.note,
                         action=decision.action.model_dump() if decision.action else None)
@@ -161,7 +164,26 @@ class Dialogue:
         started = perf_counter()
         reaction = await core.provider.respond(data)
         trace.update(response_ms=elapsed(started), phase="validate")
-        decision, proposal = semantic.reply(reaction, decision, candidates, player)
+        try:
+            decision, proposal = semantic.reply(reaction, decision, candidates, player)
+        except ValueError as exc:
+            # Only the explicitly managed on-device runtime can incur this extra call.
+            # A rewrite cannot create new evidence or authorize actions or relationship events.
+            if (str(exc) != "wrong_speaker" or not getattr(core.provider, "local_revision", False)
+                    or not reaction.accept or decision.event or decision.action or decision.note):
+                raise
+            facts = [row for row in evidence if row["ref"] in reaction.refs and "player_preference" in row]
+            if len(facts) + bool(decision.statement.value) != 1:
+                raise
+            with core.store.transaction() as db:
+                check_pending(db, req)
+            trace.update(phase="reattribute", local_revision=True)
+            if set(reaction.refs) != {row["ref"] for row in facts}:
+                raise ValueError("wrong_speaker")
+            edit = await core.provider.reattribute(facts, decision.statement.value, expression.strategy)
+            # The editor only controls the line. Authorization and refs remain immutable.
+            reaction = reaction.model_copy(update={"speech": edit.speech})
+            decision, proposal = semantic.reply(reaction, decision, candidates, player)
         validate(req, proposal, candidates)
         if decision.reason == "recommend" and decision.action and preferred.id not in proposal.memory_refs:
             raise ValueError("unknown_memory")

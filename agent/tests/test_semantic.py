@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from yining_agent.api import create_app
 from yining_agent.contracts import ROOT
 from yining_agent.providers import ChatProvider, endpoint
-from yining_agent.semantic import Interpretation, Reaction
+from yining_agent.semantic import AttributionEdit, Interpretation, Reaction
 
 
 def frame(text="", **changes):
@@ -351,6 +351,7 @@ def test_contrasting_preferences_do_not_veto_an_unrelated_correction(machine):
 @pytest.mark.parametrize(("line", "error"), [
     ("你還記得我最喜歡的書嗎？", "echoed_input"),
     ("我記得，你最喜歡的是漫畫。", "unused_preference"),
+    ("我喜歡看小說和漫畫，今天希望你也喜歡。", "wrong_speaker"),
 ])
 def test_ref_id_is_not_an_answer(machine, line, error):
     c, play, _ = machine
@@ -361,3 +362,61 @@ def test_ref_id_is_not_an_answer(machine, line, error):
     assert plan["provider"] == "fallback:" + error
     assert not plan["actions"] and not plan["memory_refs"]
     assert [m["value"] for m in c.get(MEM).json()["items"]] == ["小說"]
+
+
+def test_local_grammar_has_actor_state_and_separate_partner(monkeypatch):
+    provider = ChatProvider("http://127.0.0.1:11439/v1", "fixture", output="json_schema")
+    captured = []
+
+    async def generate(schema, prompt, data):
+        captured.append(data)
+        return Reaction(**answer("你偏愛爵士樂呀。", refs=["m0"]))
+
+    monkeypatch.setattr(provider, "_call", generate)
+    state = {"traits": {"warmth": .8}, "relationship": {"trust": .7}, "affect": {"joy": .4}}
+    data = dict(scene=dict(source="asr", day=2, objects=[], pointing=None, told={}),
+                proposed=dict(action=None), strategy="warm", recent=[], detail="", player="我愛聽什麼",
+                before=state, after=state,
+                evidence=[dict(ref="m0", player_preference="爵士樂")])
+    result = asyncio.run(provider.respond(data))
+    actual, = captured
+    assert result.refs == ["m0"]
+    assert actual["戀人剛說"] == data["player"] and actual["對方喜歡的東西"] == {"m0": "爵士樂"}
+    assert actual["狀態"] == state and actual["來源"] == "asr"
+
+
+def test_local_attribution_revision_is_bounded_and_reviewed(machine):
+    c, play, calls = machine
+    provider = c.app.state.core.provider
+    provider.local_revision = True
+    text = "我平常會聽古典樂"
+    play(text, frame(text, operation="add", preference="古典樂"))
+    seen = []
+
+    async def revise(facts, preference, strategy):
+        seen.append(facts)
+        return AttributionEdit(speech="你平常聽古典樂呀。")
+
+    provider.reattribute = revise
+    question = "我愛聽什麼"
+    wrong = answer("我喜歡古典樂。", refs=["m0"])
+    p = play(question, frame(question, speaker="question"), wrong)
+    assert p["speech_before"] == "你平常聽古典樂呀。" and len(p["memory_refs"]) == 1
+    assert len(seen) == 1 and seen[0][0]["player_preference"] == "古典樂"
+    p = play(question, frame(question, speaker="question"), wrong, verdict="unsupported")
+    assert p["provider"] == "fallback:review_unsupported"
+    assert len(seen) == 2 and len(c.get(MEM).json()["items"]) == 1
+
+
+def test_overnight_recovery_is_not_dialogue_evidence(machine):
+    c, play, calls = machine
+    session = dict(profile_id="fixture", session_id="session_01")
+    c.post("/v1/dates", json=dict(session, command="start", day=0)).raise_for_status()
+    t = "我偏愛紅茶"
+    play(t, frame(t, operation="add", preference="紅茶"), date_number=1)
+    for command in ("end", "next"):
+        c.post("/v1/dates", json=dict(session, command=command, day=1)).raise_for_status()
+    play("我的口味呢", frame(speaker="question", search="紅茶"), date_number=2)
+    assert calls[-1]["scene"]["day"] == 2
+    assert [m["kind"] for m in calls[-1]["evidence"]] == ["preference"]
+    assert any(m["value"] == "overnight" for m in c.get(MEM).json()["items"])

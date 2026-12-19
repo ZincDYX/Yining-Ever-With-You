@@ -73,13 +73,15 @@ def message(code):
         "http_422": "服务拒绝参数，请检查模型和 JSON 模式。",
         "ConnectError": "连接失败，请检查服务地址、网络和证书。",
         "timeout": "模型处理超过等待期限，请使用响应更快的模型。",
+        "echoed_input": "模型只复述了问题，请更换模型后再测。",
+        "unused_preference": "回答引用了偏好记录，但没有说出对应的内容。",
         "ValidationError": "模型输出不符合协议。可尝试严格 JSON Schema 或更换模型。",
         "incomplete_response": "模型拒答或输出被截断，请检查模型的推理和输出限制。",
     }.get(code, "未通过检查，请核对模型与输出模式。")
 
 
 async def probe(provider):
-    """Three real requests with a synthetic player, default character and in-memory DB."""
+    """Live requests with a synthetic player, default character and in-memory DB."""
     empty = StoryBook(format="yining.canon.v1", revision=0, finals={})
     token = ACTIVE.set((empty, *compile_book(empty)))
     store = MemoryStore(":memory:")
@@ -97,7 +99,8 @@ async def probe(provider):
             return False, f"{trace['phase']} · {trace['error']}　" + message(trace["error"])
         recalled = plan.memory_refs and ("烏龍" in plan.speech_before or "乌龙" in plan.speech_before)
         status = "正确引用了上次的乌龙茶偏好" if recalled else "未核实乌龙茶记忆引用"
-        return bool(recalled and not plan.actions), f"三次调用成功 · {trace['elapsed_ms']/1000:.1f} 秒 · {status}\n以寧　{plan.speech_before}"
+        calls = 4 if trace.get("local_revision") else 3
+        return bool(recalled and not plan.actions), f"{calls} 次调用成功 · {trace['elapsed_ms']/1000:.1f} 秒 · {status}\n以寧　{plan.speech_before}"
     finally:
         store.close()
         ACTIVE.reset(token)

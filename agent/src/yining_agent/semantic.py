@@ -40,6 +40,10 @@ class Reaction(Data):
     refs: list[StrictStr]
 
 
+class AttributionEdit(Data):
+    speech: StrictStr
+
+
 class Verdict(Data):
     verdict: Literal["ok", "unsupported", "premature", "misattributed", "unwanted"]
 
@@ -72,7 +76,9 @@ PAST = re.compile(r"我(?:們|们)?(?:還?記得|还?记得|上次|以前|曾經
 def valid_records(records):
     """A different edition cannot testify that the player heard this story."""
     heard = dates.heard_records(records)
-    return [m for m in records if m.key != "heard" or m in heard]
+    # The date transition updates affect and is already visible in scene.day.
+    # It cannot substantiate a player utterance or shared experience.
+    return [m for m in records if m.source_kind != "date" and (m.key != "heard" or m in heard)]
 
 
 def scene(req, records, now):
@@ -203,10 +209,13 @@ def reply(reaction, decision, records, player=""):
     if PAST.search(line) and not reaction.refs and not decision.detail and not decision.prior:
         raise ValueError("unsupported_recollection")
     # An attribution token alone cannot establish that the reply actually used the fact.
-    for memory in cited:
-        if memory.kind == "preference":
-            values = [memory.value] + [k for k, v in POLICY.aliases.items() if v == memory.value]
-            if not any(norm(v) in norm(line) for v in values):
-                raise ValueError("unused_preference")
+    facts = {m.value for m in cited if m.kind == "preference"}
+    for value in facts | ({decision.statement.value} if decision.statement.value else set()):
+        values = [value] + [k for k, v in POLICY.aliases.items() if v == value]
+        if re.search(r"我(?:最|很|也|比較|平常|平時|一直)?(?:喜歡|偏愛|愛喝|愛吃|愛看|愛聽)"
+                     r"[^，。？！你]{0,10}(?:" + "|".join(re.escape(norm(v)) for v in values) + ")", norm(line)):
+            raise ValueError("wrong_speaker")
+        if value in facts and not any(norm(v) in norm(line) for v in values):
+            raise ValueError("unused_preference")
     return decision, Proposal(speech_before=line, memory_refs=[refs[k] for k in dict.fromkeys(reaction.refs)],
                               actions=[decision.action] if decision.action else [])

@@ -46,7 +46,7 @@ class Window:
         self.old = tk.BooleanVar()
         self.legacy = tk.BooleanVar()
         self.fields = []
-        self.status = tk.StringVar(value="尚未连接。测试使用虚构玩家与示例记忆，会调用三次模型。")
+        self.status = tk.StringVar(value="尚未连接。测试使用虚构玩家与示例记忆，通常调用三次模型。")
         self.label("EVER  WITH  YOU     /     沈以寧", 9, WINE, True)
         self.label("连接对话模型", 20, INK, True).pack_configure(pady=(3, 2))
         self.label("OpenAI 兼容接口   ·   Chat Completions", 10, MUTED)
@@ -72,7 +72,7 @@ class Window:
         self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
         self.checkbox(self.form, "允许长期记住生活细节，例如宠物、爱好和愿望", self.notes).pack(anchor="w")
-        self.label("游玩时，所选服务会收到玩家本轮输入、最近至多四轮对话、相关记忆、\n角色定稿、场景与心理状态。对话通常调用三次，可能产生费用。", 9, MUTED).pack_configure(pady=(8, 10))
+        self.label("游玩时，所选服务会收到玩家本轮输入、最近至多四轮对话、相关记忆、\n角色定稿、场景与心理状态。通常三次调用，本机纠错可多一次。远端可能计费。", 9, MUTED).pack_configure(pady=(8, 10))
         area = tk.Label(self.form, bg="#f1e8e5", fg=INK, textvariable=self.status,
                         anchor="w", justify="left", padx=13, pady=9, height=3, width=58,
                         wraplength=500, font=(FONT, 10))
@@ -97,7 +97,7 @@ class Window:
                 self.key.set(cfg["key"])
                 self.save.set(saved)
                 if self.model.get():
-                    self.status.set("已读取当前账户的连接资料。" if saved else "已加载本机配置。点击测试会使用虚构玩家，进行三次模型调用。")
+                    self.status.set("已读取当前账户的连接资料。" if saved else "已加载本机配置。点击测试会使用虚构玩家，通常调用三次模型。")
             except (OSError, KeyError, StopIteration, ValueError, TypeError):
                 self.status.set("无法读取旧连接资料，请重新输入。")
         self.lock(False)

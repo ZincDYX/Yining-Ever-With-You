@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:AttributionEdit",
+  "additionalProperties": false,
+  "properties": {
+    "speech": {
+      "title": "Speech",
+      "type": "string"
+    }
+  },
+  "required": [
+    "speech"
+  ],
+  "title": "AttributionEdit",
+  "type": "object"
+}

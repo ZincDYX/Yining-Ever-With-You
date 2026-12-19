@@ -74,8 +74,11 @@ class Services:
         self.ensure(11439, "api/tags", lambda data: any(m["name"] == provider.model for m in data["models"]),
                     [shutil.which("ollama.exe", path=os.environ.get("PATH", "")), "serve"],
                     dict(OLLAMA_MODELS=str(models), OLLAMA_HOST="127.0.0.1:11439",
-                         OLLAMA_NO_CLOUD="1", OLLAMA_CONTEXT_LENGTH="6144"),
+                         OLLAMA_NO_CLOUD="1", OLLAMA_CONTEXT_LENGTH="4096",
+                         OLLAMA_NUM_PARALLEL="1", OLLAMA_MAX_LOADED_MODELS="1",
+                         OLLAMA_KEEP_ALIVE="2m"),
                     "本机 Ollama 或指定模型不可用。请核对模型 ID 和安装目录。")
+        provider.local_revision = not provider.key and provider.output == "json_schema"
 
     def speech(self):
         self.ensure(8766, "health", lambda data: data["service"] == "yining-asr" and data["version"] == 1,

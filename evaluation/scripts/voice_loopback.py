@@ -77,7 +77,9 @@ def run(provider, services, path):
                 client.post("/v1/dates", json=dict(session, command="end", day=1)).raise_for_status()
             else:
                 require(stored in plan["memory_refs"], "Reply did not cite the original memory")
-                require(any(x in plan["speech_before"] for x in ("烏龍", "乌龙")), "Incorrect answer")
+                line = plan["speech_before"]
+                require(any(x in line for x in ("烏龍", "乌龙")), "Incorrect answer")
+                require("你" in line and not any(x in line for x in ("紅茶", "红茶")), "Check attribution")
     print("PASS Windows TTS / Whisper / model / SQLite restart / cited recall / Windows TTS")
 
 
