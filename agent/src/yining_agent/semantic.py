@@ -86,7 +86,7 @@ def valid_records(records):
 
 
 def scene(req, records, now):
-    _, _, _, settings = ACTIVE.get()
+    book, _, _, settings = ACTIVE.get()
     heard = dates.heard_records(records) if req.date_number else []
     stories = {}
     for m in heard:
@@ -96,6 +96,7 @@ def scene(req, records, now):
                             if allowed(req, Intent(type=a, target_id=obj.id))]}
                for obj in req.world.objects if obj.id in CATALOG and obj.visible]
     return dict(day=req.date_number, source=req.input.source, pointing=reference(req, now), objects=objects,
+                layout=book.finals.get("layout", "")[:500],
                 told=stories, last_story=heard[0].value if heard else None)
 
 

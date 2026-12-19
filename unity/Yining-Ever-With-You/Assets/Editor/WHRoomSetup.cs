@@ -20,6 +20,53 @@ namespace Yining
             EditorUtility.SetDirty(o);
         }
 
+        internal static void BedroomVolumes(Transform nav, Transform room)
+        {
+            var floor = room.Find("Floor");
+            int layer = floor.gameObject.layer;
+            int area = NavMesh.GetAreaFromName("Not Walkable");
+            // Use the actual blocking colliders, not the bounds of the decorative mesh.
+            var entries = new (string part, string label)[]
+            {
+                ("Tea table/Walnut", "WH_Table"),
+                ("Bedroom/Bedding/Frame", "WH_Bed"),
+                ("Bedroom/Study/Bookcase", "WH_Shelves"),
+                ("Bedroom/Study/Desk", "WH_Desk"),
+                ("Bedroom/Study/Chair", "WH_Chair"),
+                ("Bedroom/Wardrobe/Closet", "WH_Closet"),
+                ("Bedroom/Keepsakes/Console", "WH_Console"),
+                ("Bedroom/Keepsakes/Plant", "WH_Plant")
+            };
+            Physics.SyncTransforms();
+            float floorY = floor.GetComponent<Renderer>() ? floor.GetComponent<Renderer>().bounds.max.y : 0f;
+            foreach (var entry in entries)
+            {
+                var node = nav.Find(entry.label);
+                if (node && !node.TryGetComponent<NavMeshModifierVolume>(out _))
+                    throw new System.InvalidOperationException("Unexpected object at Navigation/" + entry.label);
+                if (!node)
+                {
+                    node = new GameObject(entry.label).transform;
+                    Undo.RegisterCreatedObjectUndo(node.gameObject, entry.label);
+                    Undo.SetTransformParent(node, nav, entry.label);
+                }
+                var volume = GetOrAdd<NavMeshModifierVolume>(node.gameObject);
+                Undo.RecordObjects(new Object[] { node.gameObject, node, volume }, entry.label);
+                node.gameObject.layer = layer;
+                var b = room.Find(entry.part).GetComponent<Collider>().bounds;
+                node.SetPositionAndRotation(new Vector3(b.center.x, floorY + .45f, b.center.z), Quaternion.identity);
+                node.localScale = Vector3.one;
+                volume.center = Vector3.zero;
+                // The bake already erodes the walking surface by the 22 cm agent radius.
+                // Keep 8 cm extra at furniture edges and more room around the tabletop.
+                float padding = entry.label == "WH_Table" ? .60f : .16f;
+                volume.size = new Vector3(b.size.x + padding, 1.2f, b.size.z + padding);
+                volume.area = area;
+                volume.enabled = true;
+                Record(volume);
+            }
+        }
+
         [MenuItem(Menu)]
         static void Prepare()
         {
@@ -42,24 +89,8 @@ namespace Yining
             if (!floor || layer <= 0 || area < 0 || surface.layerMask.value != (1 << layer))
             { Debug.LogError("[WH] Assign Room/Floor to NavFloor, include ONLY that layer in Navigation."); return; }
 
-            string[] parts = { "Tea table/Walnut", "Bench/Seat", "Shelves" };
-            string[] labels = { "WH_Table", "WH_Bench", "WH_Shelves" };
-            var footprints = new Bounds[parts.Length];
-            for (int i = 0; i < parts.Length; i++)
-            {
-                var part = room.transform.Find(parts[i]);
-                if (!part) { Debug.LogError("[WH] Missing Room/" + parts[i]); return; }
-                var pieces = part.GetComponentsInChildren<MeshRenderer>();
-                if (pieces.Length == 0) { Debug.LogError("[WH] No geometry: " + parts[i]); return; }
-                var bounds = pieces[0].bounds;
-                foreach (var piece in pieces) bounds.Encapsulate(piece.bounds);
-                footprints[i] = bounds;
-                Transform existing = nav.transform.Find(labels[i]);
-                if (existing && !existing.GetComponent<NavMeshModifierVolume>())
-                { Debug.LogError("[WH] Name conflict: " + labels[i]); return; }
-            }
             if (!EditorUtility.DisplayDialog("WH | YiningDemo",
-                "按当前家具边界配置三个禁行区、角色寻路、玩家移动组件（摇杆默认关闭）和 4 cm 体素。若角色仍在原点，会将其后移 16 cm。请随后手动 Bake。可用 Ctrl+Z 撤销本次配置。",
+                "按当前家具边界配置家具禁行区、角色寻路、玩家移动组件（摇杆默认关闭）和 4 cm 体素。若角色仍在原点，会将其后移 16 cm。请随后手动 Bake。可用 Ctrl+Z 撤销本次配置。",
                 "配置", "取消")) return;
             Undo.IncrementCurrentGroup();
             int group = Undo.GetCurrentGroup();
@@ -70,29 +101,7 @@ namespace Yining
                 surface.overrideVoxelSize = true;
                 surface.voxelSize = .04f;
                 Record(surface);
-                float floorY = floor.GetComponent<Renderer>() ? floor.GetComponent<Renderer>().bounds.max.y : 0f;
-                for (int i = 0; i < parts.Length; i++)
-                {
-                    var node = nav.transform.Find(labels[i]);
-                    if (!node)
-                    {
-                        node = new GameObject(labels[i]).transform;
-                        Undo.RegisterCreatedObjectUndo(node.gameObject, labels[i]);
-                        Undo.SetTransformParent(node, nav.transform, labels[i]);
-                    }
-                    var volume = GetOrAdd<NavMeshModifierVolume>(node.gameObject);
-                    Undo.RecordObjects(new Object[] { node.gameObject, node, volume }, labels[i]);
-                    node.gameObject.layer = layer;
-                    var b = footprints[i];
-                    node.SetPositionAndRotation(new Vector3(b.center.x, floorY + .45f, b.center.z), Quaternion.identity);
-                    node.localScale = Vector3.one;
-                    volume.center = Vector3.zero;
-                    // 22 cm character radius + 8 cm safety margin on all four sides.
-                    volume.size = new Vector3(b.size.x + .60f, 1.2f, b.size.z + .60f);
-                    volume.area = area;
-                    volume.enabled = true;
-                    Record(volume);
-                }
+                BedroomVolumes(nav.transform, room.transform);
                 var agent = GetOrAdd<NavMeshAgent>(actor);
                 Undo.RecordObject(agent, "WH agent");
                 agent.agentTypeID = surface.agentTypeID;

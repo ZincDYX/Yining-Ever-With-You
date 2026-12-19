@@ -35,7 +35,9 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 
 ## 場景與互動
 
-- `Editor/YiningClientSetup.cs` 以 1 單位 1 公尺建立 6 × 5 公尺房間。使用 Unity 幾何體與自行定義的 URP 色材，角色根節點維持等比。六個 `RoomItem` 都有固定語意 ID、獨立碰撞體和 `LookPoint`。`config/objects.json` 提供名稱與動作清單。未在程式實作的動作會在重建時拒絕。`YiningClientPlayer.cs` 透過獨立的 partial 方法裝配桌面與 XR 共用的 Player、相機和 UI。
+- `YiningDemo.unity` 的 `Room/Bedroom` 是 6 × 5.72 公尺的臥室。`Assets/Environment/Bedroom.yiningroom` 列出 13 個網格。`Scripts/Bedroom` 的編輯器匯入器讀取這份清單，依名稱產生家具、床品、窗景與桌面細節，共用 `Materials/Environment/Bedroom.shader`。開啟場景就能預覽，播放器直接載入網格。請保留清單中子資產的名稱及順序和原本的 .meta，避免場景參照失效。
+- 移動家具時一併檢查子物件的碰撞體，再用 `Tools/Yining/WH - Prepare Room` 更新八個禁行區，在 `Navigation` 重新 Bake 並存檔。烘焙與角色使用相同的 0.22 公尺半徑和 1.65 公尺高度。重烘焙需要重新檢查輸出檔內容及摘要。編輯 `config/story.json` 的 `finals.layout` 同步固定陳設。模型可根據這些資料回答背景問題，只有當前可見且通過驗證的互動目標能執行動作。
+- 角色根節點維持等比。六個 `RoomItem` 都有固定語意 ID、獨立碰撞體和 `LookPoint`。`config/objects.json` 提供名稱與動作清單。未在程式實作的動作會在重建時拒絕。`YiningClientPlayer.cs` 透過獨立的 partial 方法裝配桌面與 XR 共用的 Player、相機和 UI。
 - `Scripts/Client/InteractionContracts.cs` 對應 [協議目錄](../protocols)。[Unity 6.7 JsonUtility](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/jsonutility) 依欄位序列化，集合採物件包裝，因此記憶 API 回傳 `{"items":[...]}`。`AgentBridge.cs` 僅接受 `127.0.0.1` 的 HTTP 服務，關閉重新導向、代理，請求預設 150 秒逾時。程式不更改 Unity 全案的明文連線設定，不在玩家端存取模型密鑰。
 - `YiningClient.cs` 是唯一的輪次協調器。`Submit` 在忙碌時回傳 false。協調器核對協議、turn、revision 及不重複的 action ID，再依序播放前句、執行、回報、播放後句。已發生的物理效果在打斷時仍回報原有 action ID。連線異常只對相同回執重試一次，不重新執行場景效果。應用程式若在回執確認前崩潰，尚無本地耐久化 outbox 保證補送。
 - `DemoWorld.cs` 在快照和執行期間比對位置、旋轉、可用性與燈狀態。物品被移動時舊 revision 失效。桌面動作驗證前方、1.4 公尺範圍和遮擋，等待 `IsLookingAt`，指向另需 `IsPointing`，連續穩定 0.48 秒才成功。燈須有可用 Light 且讀回狀態確實改變。燈是直接場景切換，未實作手指按壓與開關物理。失敗動作不發送成功觀察。`MockWorld` 永遠不會製造場景成功證據。

@@ -14,7 +14,10 @@ MODEL = "unity/Yining-Ever-With-You/Assets/Models/Characters/ShenYining/ShenYini
 EXPECTED = "eaa6ac880a09de64efe9e2d39bcea3ec5e631325a52ede4bb8273199d774db47"
 # Reviewed Unity bake. Keep old digests for history scans when a new bake is approved.
 NAVMESH = "unity/Yining-Ever-With-You/Assets/Scenes/YiningDemo/NavMesh-Navigation.asset"
-REVIEWED_BAKES = {"1df7c3c5bc73864b4277514b1bc05cd572b9ef540d2fb1239f48d901034da1e9"}
+REVIEWED_BAKES = {
+    "1df7c3c5bc73864b4277514b1bc05cd572b9ef540d2fb1239f48d901034da1e9",  # original table
+    "cf2292c3fb92ce73003da736698d20b3b86d8864c06b74546b85d09ed7c82818",  # bedroom
+}
 ORIGIN = "https://github.com/ZincDYX/Yining-Ever-With-You.git"
 FORBIDDEN = re.compile(
     r"(?i)(^|/)(library|temp|obj|logs|usersettings|runtime|builds?|\.venv|\.vscode|\.idea|"

@@ -87,8 +87,9 @@ namespace Yining
             }
             finally { YiningMaterialVariants.Release(); }
             Debug.Log($"YINING_BUILD {report.summary.result} errors={report.summary.totalErrors} bytes={report.summary.totalSize}");
-            if (report.summary.result != BuildResult.Succeeded)
-                throw new InvalidOperationException("Windows build failed");
+            // Shader compilation can report errors even when Unity emits a player.
+            if (report.summary.result != BuildResult.Succeeded || report.summary.totalErrors != 0)
+                throw new InvalidOperationException($"Windows build failed ({report.summary.totalErrors} errors)");
         }
 
         //构建机显式调用。只用于复验生成场景，常规构建保留所有手工修改。

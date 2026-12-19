@@ -32,7 +32,7 @@ If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the f
 
 Choose **開始約會** to start your first home visit on your first anniversary. Aim at a prop for 2.4 seconds or point to it directly. Camera direction approximates attention. End the day with **結束今天** and choose **下一次約會** to advance. Relaunching resumes the current visit. Five daily outcomes allow another visit. The farewell ending requires a confirmed profile reset to start over.
 
-The [anniversary story](config/story.json) supplies the character and the couple's shared backstory. The game keeps session memories separate. Build the checked-in `YiningDemo` scene directly. Rebuilding the original demo layout would replace the baked navigation setup. Approach paths avoid the table, bench and shelves. Yining checks the destination again before reporting success.
+The [anniversary story](config/story.json) supplies the character and the couple's shared backstory. The game keeps session memories separate. Build the checked-in `YiningDemo` scene directly. Rebuilding the original demo layout would replace the baked navigation setup. The bedroom has a quilted bed by the window, a drawing desk, a record player and bookshelves. Paths take account of the furniture. The six tabletop objects keep their original identifiers. Yining checks the destination again before reporting success.
 
 During recording, select an object before releasing V or the right grip. Check its name before sending the transcript. Looking elsewhere during recognition leaves the reviewed selection unchanged. A lock expires after 30 seconds. For optional stick travel run `.\scripts\play.ps1 -XR -StickTravel`. In simulation use I and K.
 

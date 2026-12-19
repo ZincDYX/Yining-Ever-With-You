@@ -72,6 +72,17 @@ MEM = "/v1/memories?profile_id=fixture"
 STATE = "/v1/state?profile_id=fixture"
 
 
+def test_bedroom_is_background_not_an_action_or_a_shared_event(machine):
+    client, play, calls = machine
+    result = play("床上是猫吗？", frame(), answer("那是我的貓抱枕，黑白那隻。"))
+    assert result["provider"] == "chat:demo" and not result["actions"]
+    for request in calls:
+        scene = request["scene"]
+        assert "貓抱枕" in scene["layout"]
+        assert all("抱枕" not in obj["name"] for obj in scene["objects"])
+    assert not client.get(MEM).json()["items"]
+
+
 def test_even_rule_hits_use_model_and_recall_across_sessions(machine):
     c, play, calls = machine
     text = "我出轨了"

@@ -1,0 +1,6 @@
+{
+    "name": "Yining.Bedroom.Editor",
+    "includePlatforms": [
+        "Editor"
+    ]
+}

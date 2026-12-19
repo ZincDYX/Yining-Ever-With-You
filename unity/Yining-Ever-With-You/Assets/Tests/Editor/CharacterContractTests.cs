@@ -126,6 +126,32 @@ namespace Yining.Tests
             Assert.That(JsonUtility.ToJson(copy), Is.EqualTo(JsonUtility.ToJson(JsonUtility.FromJson<Result>(fixture))));
         }
 
+        [Test]
+        public void BedroomHasVisibleGeometryAndBlockingFurniture()
+        {
+            var scene = EditorSceneManager.OpenPreviewScene("Assets/Scenes/YiningDemo.unity");
+            try
+            {
+                var room = scene.GetRootGameObjects().Single(o => o.name == "Room").transform;
+                var bedroom = room.Find("Bedroom");
+                Assert.That(bedroom, Is.Not.Null, "The legacy demo generator replaces the bedroom");
+                foreach (string name in new[] { "Shell", "Window", "Bedding", "Study", "Wardrobe", "Keepsakes" })
+                {
+                    var part = bedroom.Find(name);
+                    Assert.That(part, Is.Not.Null, name);
+                    var mesh = part.GetComponent<MeshFilter>().sharedMesh;
+                    Assert.That(mesh && mesh.vertexCount > 0, Is.True, name);
+                    var renderer = part.GetComponent<MeshRenderer>();
+                    Assert.That(renderer.enabled && renderer.sharedMaterial, Is.True, name);
+                    Assert.That(renderer.sharedMaterial.shader.name, Is.EqualTo("Yining/Bedroom"), name);
+                }
+                foreach (string path in new[] { "Bedding/Frame", "Study/Desk", "Study/Chair", "Study/Bookcase",
+                             "Wardrobe/Closet", "Keepsakes/Console", "Keepsakes/Plant" })
+                    Assert.That(bedroom.Find(path).GetComponent<BoxCollider>().enabled, Is.True, path);
+            }
+            finally { EditorSceneManager.ClosePreviewScene(scene); }
+        }
+
         [TestCase("CharacterTest")]
         [TestCase("YiningDemo")]
         public void ScenesHaveOneCharacterCameraAndListener(string name)

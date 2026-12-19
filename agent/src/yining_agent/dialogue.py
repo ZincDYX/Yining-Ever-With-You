@@ -189,7 +189,7 @@ class Dialogue:
         audit = dict(canon=[backstory[ref] for ref in canon], character=hero.identity.model_dump(),
                      interests=hero.interests, player=player, source=req.input.source, speech=proposal.speech_before,
                      cited=[row for row in evidence if row["ref"] in reaction.refs],
-                     visible=[obj["name"] for obj in scene["objects"]],
+                     layout=scene["layout"], visible=[obj["name"] for obj in scene["objects"]],
                      told=scene["told"], detail=decision.detail,
                      proposed=proposed if reaction.accept else None)
         with core.store.transaction() as db:
