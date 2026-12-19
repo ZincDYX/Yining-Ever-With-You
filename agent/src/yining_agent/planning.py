@@ -21,7 +21,7 @@ POINTED = re.compile(r"那個|這個|那本|這本|那杯|這杯|那盞|這盞|t
 REFUSAL = re.compile(r"不|別|勿|沒|拒絕|禁止|取消|停止|don't|do not|never")
 LOOK = re.compile(r"看|讀|翻|找|指|展示|在哪|look|inspect|show|point|read")
 LOOK_BACK = re.compile(r"喜歡|看過|看了|讀過|讀了|看完|讀完")
-LAMP_NAME = r"(?:[這那](?:盞|個)(?:[檯台]?燈)?|[檯台]?燈)"
+LAMP_NAME = r"(?:[這那](?:盞|個)(?:[檯台]?燈光?)?|[檯台]?燈光?)"
 LAMP_VERB = r"打開|開啟|開|關掉|關閉|關上|關|切換|換一下"
 LAMP_REQUEST = re.compile(
     r"(?:請|你|可以|能|麻煩|幫我|替我|我想|可否|能否|再|把|將)*"
@@ -46,11 +46,19 @@ def say(text, records=(), actions=()) -> Proposal:
                     actions=[Intent(type=a, target_id=t) for a, t in actions])
 
 
+def _wh_approach(req: TurnRequest, intent: Intent) -> bool:
+    """Optional per-item path evidence from the current Unity snapshot."""
+    obj = next((o for o in req.world.objects if o.id == intent.target_id), None)
+    return bool(obj and not obj.reachable and
+                "approach_" + obj.id in req.world.capabilities)
+
+
 def allowed(req: TurnRequest, intent: Intent) -> bool:
     obj = next((o for o in req.world.objects if o.id == intent.target_id), None)
     item = CATALOG.get(intent.target_id)
     action = intent.type
-    return bool(item and obj and obj.visible and obj.reachable and obj.state == "available"
+    return bool(item and obj and obj.visible and (obj.reachable or _wh_approach(req, intent))
+                and obj.state == "available"
                 and action in ACTIONS.allowed and action in item.actions
                 and action in req.world.capabilities and action in obj.actions
                 and math.dist(req.world.character_position, obj.position) <= RULES.max_target_distance_m)
@@ -67,7 +75,7 @@ def reference(req: TurnRequest, now: datetime) -> str | None:
 def lamp_plan(req: TurnRequest, text: str) -> Proposal:
     """A toggle is safe only for a request that would change the observed state."""
     lamp = next((o for o in req.world.objects if o.id == "lamp_01"), None)
-    command = LAMP_REQUEST.fullmatch(text)
+    command = LAMP_REQUEST.fullmatch(text.replace(" ", ""))
     question = re.search(r"嗎|\?|呢|是不是|是否|有沒有|了沒", text)
     polite = re.search("可以|能|請|幫我|麻煩|好嗎|行嗎", text)
     if command and (not question or polite):
@@ -114,6 +122,25 @@ def grounded(req: TurnRequest, records: list[MemoryRecord], op: str, expression,
         return say(LINES[expression.strategy])
     if re.search(r"巴黎|旅行|旅遊|出國|海邊|電影|遊樂園|約會|初吻|婚禮|去了哪", s):
         return say(UNKNOWN)
+    # WH pointed identity v1. Naming a visible object does not perform an action.
+    identify = re.fullmatch(
+        r"(?:請問|你知道|你能告訴我|告訴我|你看|看看)?[,]?"
+        r"(?:[這那](?:個|杯|本|盞)?|我(?:現在)?(?:指著|指向|指|選中)的)"
+        r"(?:是什(?:麼|麽)(?:東西|物品|飲料|茶|書)?|叫什(?:麼|麽)(?:名字)?|是啥)"
+        r"(?:呀|啊|呢|嗎|嘛)?[?]*", s.replace(" ", ""))
+    if identify:
+        target = reference(req, now)
+        item = CATALOG.get(target)
+        obj = next((o for o in req.world.objects if o.id == target), None)
+        if not item or not obj:
+            return say(CLARIFY)
+        if not obj.visible or obj.state != "available":
+            return say(MISSING)
+        if (("杯" in s and item.category != "drink")
+                or ("本" in s and item.category != "book")
+                or ("盞" in s and item.category != "lamp")):
+            return say(CLARIFY)
+        return say(f"你指的是{item.name}。")
     pointed = POINTED.search(s)
     if REFUSAL.search(s) and (pointed or re.search("燈|書|杯|茶|水|飲|喝|book|drink", s)):
         if "燈" in s and not pointed and re.search(r"嗎|\?|有沒有|了沒", s):
@@ -211,5 +238,7 @@ def present(req, p, e, provider):
         gaze=Gaze(kind=e.gaze), speech_style=SpeechStyle(tone=e.tone, rate=e.rate),
         memory_refs=p.memory_refs, speech_before=p.speech_before,
         actions=[PlannedAction(**a.model_dump(), action_id=uuid4().hex,
-                               timeout_seconds=ACTIONS.timeout_seconds) for a in p.actions],
+                               timeout_seconds=(max(ACTIONS.timeout_seconds, 12.0)
+                                                if _wh_approach(req, a) else ACTIONS.timeout_seconds))
+                 for a in p.actions],
         follow_up_policy="on_result" if p.actions else "none")

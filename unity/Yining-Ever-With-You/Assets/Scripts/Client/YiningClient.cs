@@ -25,6 +25,7 @@ namespace Yining
         ISpeechPlaybackProvider speech;
         string sessionId;
         bool inFlight, editing, awaitingResult;
+        bool reviewFromAsr;
         double listenStart;
 
         public DialogueState State { get; private set; }
@@ -82,11 +83,20 @@ namespace Yining
 
         void ClearView()
         {
+            world?.ClearVoiceContext();
+            reviewFromAsr = false;
+
             sessionId = Guid.NewGuid().ToString("N");
-            if (LastTurnId != "" || State == DialogueState.Review) Subtitle = "";
-            LastTurnId = LastActionStatus = LastTargetId = DebugInfo = Transcript = Error = "";
+
+            if (LastTurnId != "" || State == DialogueState.Review)
+                Subtitle = "";
+
+            LastTurnId = LastActionStatus = LastTargetId =
+                DebugInfo = Transcript = Error = "";
+
             SubtitleOnly = false;
             State = DialogueState.Idle;
+
             Cleared?.Invoke();
         }
 
@@ -102,7 +112,13 @@ namespace Yining
         public bool BeginListening()
         {
             if (Busy) return false;
+
+            // 新一轮语音开始，清除上一轮锁定
+            world.ClearVoiceContext();
+            reviewFromAsr = false;
+
             Error = Transcript = "";
+
             try
             {
                 asr.Listen();
@@ -112,6 +128,7 @@ namespace Yining
             }
             catch (Exception ex)
             {
+                world.ClearVoiceContext();
                 Recover(ex);
                 return false;
             }
@@ -129,43 +146,118 @@ namespace Yining
         public void EndListening()
         {
             if (State != DialogueState.Listening) return;
+
+            // 松开语音按键时，锁定当前指向的物品
+            world.LockSelectedTargetForVoice();
+
             State = DialogueState.Recognizing;
+
             _ = Run(async token =>
             {
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                var result = await asr.RecognizeAsync(timeout.Token);
-                timeout.Token.ThrowIfCancellationRequested();
-                if (string.IsNullOrWhiteSpace(result?.Text)) throw new AgentException("辨識失敗，請重試");
-                Transcript = result.Text.Trim();
-                State = DialogueState.Review;
+                try
+                {
+                    using var timeout =
+                        CancellationTokenSource.CreateLinkedTokenSource(token);
+
+                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
+
+                    var result = await asr.RecognizeAsync(timeout.Token);
+
+                    timeout.Token.ThrowIfCancellationRequested();
+
+                    if (string.IsNullOrWhiteSpace(result?.Text))
+                        throw new AgentException("辨識失敗，請重試");
+
+                    Transcript = result.Text.Trim();
+
+                    // 保留语音输入来源标记
+                    reviewFromAsr = true;
+
+                    State = DialogueState.Review;
+                }
+                catch
+                {
+                    world.ClearVoiceContext();
+                    reviewFromAsr = false;
+                    throw;
+                }
             });
         }
 
-        public bool Submit(string text)
+        public bool Submit(string text) => SubmitReviewed(text, null);
+
+        // WH review request v1. The UI supplies the exact item last displayed to the user.
+        public bool SubmitReviewed(string text, string whShownId)
         {
             if (Busy || !isActiveAndEnabled) return false;
+
             if (string.IsNullOrWhiteSpace(text))
             {
                 Error = "請先輸入文字";
                 return false;
             }
+
+            // 只要当前文本来自语音识别，无论是否经过修改，
+            // 都保留 asr 来源标记
+            bool fromAsr =
+                State == DialogueState.Review && reviewFromAsr;
+
+            // 必须先捕获世界状态，再清除语音锁定
+            WorldSnapshot snapshot = world.CaptureForTurn();
+            if (fromAsr && world.HasPendingVoiceContext)
+            {
+                // Never reselect whatever happens to be under the controller at submission.
+                string lockedId = world.VoiceLockedTarget;
+                if (whShownId == null || whShownId != lockedId || snapshot.pointed_object_id != lockedId)
+                {
+                    Error = "指向已變更，請重新確認";
+                    return false;
+                }
+                if (!string.IsNullOrEmpty(lockedId))
+                {
+                    // Explicit confirmation is a new selection of the displayed item.
+                    // Preserve the actual original pointing time for the local audit log.
+                    string whOriginal = snapshot.pointed_at;
+                    snapshot.pointed_at = System.DateTime.UtcNow.ToString("O");
+                    if (Debug.isDebugBuild)
+                        Debug.Log($"[WH/Review] id={lockedId} original={whOriginal} confirmed={snapshot.pointed_at}");
+                }
+                else if (Debug.isDebugBuild) Debug.Log("[WH/Review] no_target");
+            }
+
             var request = new TurnRequest
             {
-                profile_id = profile, session_id = sessionId,
-                request_id = Guid.NewGuid().ToString("N"), turn_id = Guid.NewGuid().ToString("N"),
-                input = new TurnInput { text = text.Trim(), source = State == DialogueState.Review &&
-                    text.Trim() == Transcript ? "asr" : "text" },
-                world = world.Capture()
+                profile_id = profile,
+                session_id = sessionId,
+
+                request_id = Guid.NewGuid().ToString("N"),
+                turn_id = Guid.NewGuid().ToString("N"),
+
+                input = new TurnInput
+                {
+                    text = text.Trim(),
+                    source = fromAsr ? "asr" : "text"
+                },
+
+                world = snapshot
             };
+
+            // 世界快照已经保存，可以清除本轮语音上下文
+            world.ClearVoiceContext();
+            reviewFromAsr = false;
+
             LastTurnId = request.turn_id;
-            Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = "";
+
+            Transcript = LastActionStatus = LastTargetId =
+                Error = DebugInfo = "";
+
             SubtitleOnly = false;
             State = DialogueState.Thinking;
+
             _ = Run(token => Converse(request, token));
+
             return true;
         }
-
         async Task Run(Func<CancellationToken, Task> operation)
         {
             inFlight = true;
@@ -317,7 +409,12 @@ namespace Yining
 
         public void CancelTurn()
         {
-            bool cancelAgent = inFlight && !awaitingResult && State != DialogueState.Recognizing && LastTurnId != "";
+            world?.ClearVoiceContext();
+            reviewFromAsr = false;
+
+            bool cancelAgent = inFlight && !awaitingResult &&
+                State != DialogueState.Recognizing && LastTurnId != "";
+
             turn?.Cancel();
             speech?.Stop();
             asr?.CancelListening();
