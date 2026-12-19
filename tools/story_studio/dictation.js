@@ -66,7 +66,8 @@ function voiceDesk(id,dictate){
   const original=answer(id).text;
   const browserSpeech=window.SpeechRecognition||window.webkitSpeechRecognition;
   const local=connected && toolsInfo.windows && navigator.mediaDevices?.getUserMedia && window.MediaRecorder;
-  const opts=(local?'<option value="windows">Windows 离线中文</option>':"")+
+  const opts=(local && toolsInfo.whisper?'<option value="whisper">Whisper · 本机中文</option>':"")+
+    (local?'<option value="windows">Windows 离线中文</option>':"")+
     (browserSpeech && !f.private?'<option value="zh-CN">浏览器 · 普通话</option><option value="zh-TW">浏览器 · 台湾华语</option>':"");
   const canModel=connected && toolsInfo.connection && eligible.has(id);
   modal(dictate?"口述一段设定":"整理与润色",`<div class="voiceBox">
@@ -156,12 +157,12 @@ function voiceDesk(id,dictate){
       try{
         const pcm=await audioPCM(new Blob(chunks,{type:r.mimeType}));
         if(!alive()) return;
-        const result=await studioTool("dictate",{pcm},v.controller.signal);
+        const result=await studioTool("dictate",{pcm,engine:mode.value},v.controller.signal);
         if(!alive()) return;
         append(result.text);
         done(result.text?"转写完成。可以修改，也可以继续说下一段。":"没听清楚，请靠近麦克风重试。");
       }catch(err){
-        done(err.message.includes("麦克风")?err.message:"本机听写失败。请检查 Windows 中文语音组件，或改用浏览器识别。");
+        done(err.message.includes("麦克风")?err.message:"本机听写失败。请检查语音组件，或切换到另一种本机识别方式。");
       }
     };
     r.onerror=()=>done("录音失败，请检查麦克风。");
@@ -193,7 +194,7 @@ function voiceDesk(id,dictate){
     listening(()=>r.stop(),60);
   }
   if(mic){
-    mode.onchange=()=>el("voicePrivacy").textContent=mode.value==="windows"?
+    mode.onchange=()=>el("voicePrivacy").textContent=["windows","whisper"].includes(mode.value)?
       "每段最多 45 秒。只在本机转写，不保存音频。停止后可继续追加。":
       "最长 60 秒。浏览器可能向其语音服务发送音频，请勿口述隐私。";
     mode.onchange();
@@ -202,7 +203,7 @@ function voiceDesk(id,dictate){
       busy(true);
       status.textContent="请允许本页使用麦克风。";
       try{
-        if(mode.value==="windows") await capture(); else webSpeech();
+        if(["windows","whisper"].includes(mode.value)) await capture(); else webSpeech();
       }catch(e){done(e.name==="NotAllowedError"?"没有麦克风权限。请在地址栏的网站设置中允许使用。":"无法开始听写，请检查输入设备和浏览器权限。");}
     };
   }

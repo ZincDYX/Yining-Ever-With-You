@@ -53,7 +53,7 @@ def studio(tmp_path, monkeypatch):
 def test_model_review_reads_only_matching_project_edition(studio):
     c, book, events = studio
     info = c.post("/tools", json={}).json()
-    assert set(info) == {"windows", "host", "model", "connection"} and not events
+    assert set(info) == {"windows", "whisper", "host", "model", "connection"} and not events
     req = dict(edition=book, connection=info["connection"])
     stale = dict(book, revision=3)
     assert c.post("/review", json=dict(req, edition=stale)).status_code == 409
@@ -87,6 +87,6 @@ def test_audio_and_editor_guards(studio, monkeypatch):
     for path in ["review", "dictate", "handoff", "polish", "tools"]:
         assert c.post("/"+path, json={}, headers={"Origin":"https://other.invalid"}).status_code == 403
     assert c.post("/dictate", json={"pcm":"NOT_AUDIO"}).status_code == 422
-    monkeypatch.setattr(tools, "transcribe", lambda _: {"text":"虛構對白"})
+    monkeypatch.setattr(tools, "transcribe", lambda _, engine: {"text":"虛構對白"})
     assert c.post("/dictate", json={"pcm":"test"}).json()["text"] == "虛構對白"
     assert not events and not tools.HANDOFF.exists()

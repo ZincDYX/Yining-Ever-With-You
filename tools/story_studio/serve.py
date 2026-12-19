@@ -14,7 +14,7 @@ from pathlib import Path
 from build import ROOT, render
 sys.path.insert(0, str(ROOT / "agent/src"))
 from yining_agent.story import StoryBook
-from assistant_tools import assist
+from assistant_tools import SERVICES, assist
 
 TARGET = ROOT / "config/story.json"
 WRITE = threading.Lock()
@@ -144,6 +144,8 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            SERVICES.stop()
 
 
 if __name__ == "__main__":
