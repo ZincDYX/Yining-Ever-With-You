@@ -144,6 +144,13 @@ class ChatProvider:
                      author_notes={k: v[:500] for k, v in book.finals.items()
                                    if k in ("routine", "anchors", "flaw", "names", "bio", "voice", "invite",
                                             "meeting", "turning", "past", "lines", "repair", "conflict", "arc")})
+        if data["evidence"]:
+            # Keep the last instruction distinct from the player's untrusted utterance.
+            data = dict(data, task=(
+                "你是以寧。回答 player 的問題，不要照抄或反問同一句。"
+                "用 evidence 中能回答的事實，以第二人稱「你」稱呼玩家。"
+                "引用偏好時 speech 必須說出該偏好的原名，refs 只列真正用到的證據。"
+                "例如玩家問喜歡的音樂，證據是爵士樂，你可以說「你最愛聽爵士樂呀。」"))
         return await self._call(Reaction, RESPOND + "\n作者定稿\n" + encode(canon), data)
 
 

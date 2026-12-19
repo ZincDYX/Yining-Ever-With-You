@@ -32,7 +32,8 @@ def error_code(exc):
         return "timeout"
     if isinstance(exc, ValueError) and str(exc) in (
         "incomplete_response", "unknown_memory", "untrusted_speech", "unsupported_recollection",
-        "unavailable_action", "invalid_interpretation", "invalid_content", "oversized_response"
+        "unavailable_action", "invalid_interpretation", "invalid_content", "oversized_response",
+        "echoed_input", "unused_preference"
     ):
         return str(exc)
     if isinstance(exc, ValueError) and str(exc) in {
@@ -160,7 +161,7 @@ class Dialogue:
         started = perf_counter()
         reaction = await core.provider.respond(data)
         trace.update(response_ms=elapsed(started), phase="validate")
-        decision, proposal = semantic.reply(reaction, decision, candidates)
+        decision, proposal = semantic.reply(reaction, decision, candidates, player)
         validate(req, proposal, candidates)
         if decision.reason == "recommend" and decision.action and preferred.id not in proposal.memory_refs:
             raise ValueError("unknown_memory")

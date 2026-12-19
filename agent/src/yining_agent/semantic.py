@@ -180,13 +180,15 @@ def decide(frame, req, records, now, allow_notes):
     return result
 
 
-def reply(reaction, decision, records):
+def reply(reaction, decision, records, player=""):
     if not reaction.accept:
         decision = Decision(reason="review_declined")
     refs = {f"m{i}": m.id for i, m in enumerate(records)}
     if len(reaction.refs) > 6 or not set(reaction.refs) <= refs.keys():
         raise ValueError("unknown_memory")
     line = reaction.speech.strip()
+    if player and re.sub(r"\W", "", norm(line)) == re.sub(r"\W", "", norm(player)):
+        raise ValueError("echoed_input")
     if (len(line) > 140 or not re.search("[一-鿿]", line) or FORBIDDEN.search(line)
             or INSTRUCTION.search(line) or re.search(r"\bm\d+\b", line)
             or (decision.action and re.search(r"已經|已经|好了|完成|打開了|關了", line))):
@@ -200,5 +202,11 @@ def reply(reaction, decision, records):
         raise ValueError("unsupported_recollection")
     if PAST.search(line) and not reaction.refs and not decision.detail and not decision.prior:
         raise ValueError("unsupported_recollection")
+    # An attribution token alone cannot establish that the reply actually used the fact.
+    for memory in cited:
+        if memory.kind == "preference":
+            values = [memory.value] + [k for k, v in POLICY.aliases.items() if v == memory.value]
+            if not any(norm(v) in norm(line) for v in values):
+                raise ValueError("unused_preference")
     return decision, Proposal(speech_before=line, memory_refs=[refs[k] for k in dict.fromkeys(reaction.refs)],
                               actions=[decision.action] if decision.action else [])

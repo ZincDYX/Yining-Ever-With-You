@@ -346,3 +346,18 @@ def test_contrasting_preferences_do_not_veto_an_unrelated_correction(machine):
     text = "我不再喝烏龍茶，現在喜歡紅茶"
     play(text, frame(text, operation="update", preference="紅茶"))
     assert [m["value"] for m in c.get(MEM).json()["items"] if m["status"] == "active"] == ["紅茶"]
+
+
+@pytest.mark.parametrize(("line", "error"), [
+    ("你還記得我最喜歡的書嗎？", "echoed_input"),
+    ("我記得，你最喜歡的是漫畫。", "unused_preference"),
+])
+def test_ref_id_is_not_an_answer(machine, line, error):
+    c, play, _ = machine
+    text = "我最喜歡小說"
+    play(text, frame(text, operation="add", preference="小說"))
+    q = "你還記得我最喜歡的書嗎?"
+    plan = play(q, frame(q, speaker="question", search="書"), answer(line, refs=["m0"]), session_id="later")
+    assert plan["provider"] == "fallback:" + error
+    assert not plan["actions"] and not plan["memory_refs"]
+    assert [m["value"] for m in c.get(MEM).json()["items"]] == ["小說"]
