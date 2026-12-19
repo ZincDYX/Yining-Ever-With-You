@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from yining_agent.providers import MockProvider
 from fastapi.testclient import TestClient
 
 from yining_agent.api import create_app
@@ -38,7 +39,7 @@ def feedback(plan, index=0, status="succeeded", participants=None):
 
 @pytest.fixture
 def client(tmp_path):
-    with TestClient(create_app(tmp_path / "isolated.db", source="mock_world")) as c:
+    with TestClient(create_app(tmp_path / "isolated.db", source="mock_world", provider=MockProvider())) as c:
         yield c
 
 
@@ -157,7 +158,8 @@ def test_real_adapter_wire_protocol(tmp_path, monkeypatch):
         assert "今天心情如何" not in data["messages"][0]["content"]
         assert kwargs["headers"] == {}
         context = json.loads(data["messages"][1]["content"])
-        body = (dict(accept=True, refs=[], speech="還不錯，你呢？") if "proposed" in context else
+        body = (dict(verdict="ok") if "cited" in context else
+                dict(accept=True, refs=[], speech="還不錯，你呢？") if "proposed" in context else
                 dict(speaker="question", event="none", confidence=1., quote="", operation="none",
                      preference="", note="none", search="心情", historical=False, target="", action="none"))
         return httpx.Response(200, request=httpx.Request("POST", url),

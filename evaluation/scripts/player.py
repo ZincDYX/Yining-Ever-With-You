@@ -102,9 +102,10 @@ def run():
 
 def serve():
     import uvicorn
-    from yining_agent.api import server
+    from yining_agent.api import create_app
+    from yining_agent.providers import MockProvider
 
-    worker = uvicorn.Server(uvicorn.Config(server(), access_log=False, proxy_headers=False))
+    worker = uvicorn.Server(uvicorn.Config(create_app(provider=MockProvider()), access_log=False, proxy_headers=False))
 
     def watch_parent():
         sys.stdin.buffer.read(1)

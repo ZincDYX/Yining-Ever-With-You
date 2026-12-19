@@ -17,7 +17,7 @@
     },
     "turn_timeout_seconds": {
       "exclusiveMinimum": 15,
-      "maximum": 120,
+      "maximum": 240,
       "title": "Turn Timeout Seconds",
       "type": "number"
     },

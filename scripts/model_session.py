@@ -72,14 +72,14 @@ def message(code):
         "http_400": "请求格式不兼容。可改输出格式或勾选旧版 max_tokens 后重测。",
         "http_422": "服务拒绝参数，请检查模型和 JSON 模式。",
         "ConnectError": "连接失败，请检查服务地址、网络和证书。",
-        "timeout": "两次调用合计超过 24 秒，请使用响应更快的模型。",
+        "timeout": "模型处理超过等待期限，请使用响应更快的模型。",
         "ValidationError": "模型输出不符合协议。可尝试严格 JSON Schema 或更换模型。",
         "incomplete_response": "模型拒答或输出被截断，请检查模型的推理和输出限制。",
     }.get(code, "未通过检查，请核对模型与输出模式。")
 
 
 async def probe(provider):
-    """Two real requests with a synthetic player, default character and in-memory DB."""
+    """Three real requests with a synthetic player, default character and in-memory DB."""
     empty = StoryBook(format="yining.canon.v1", revision=0, finals={})
     token = ACTIVE.set((empty, *compile_book(empty)))
     store = MemoryStore(":memory:")
@@ -97,15 +97,15 @@ async def probe(provider):
             return False, f"{trace['phase']} · {trace['error']}　" + message(trace["error"])
         recalled = plan.memory_refs and ("烏龍" in plan.speech_before or "乌龙" in plan.speech_before)
         status = "正确引用了上次的乌龙茶偏好" if recalled else "未核实乌龙茶记忆引用"
-        return True, f"两次调用成功 · {trace['elapsed_ms']/1000:.1f} 秒 · {status}\n以寧　{plan.speech_before}"
+        return bool(recalled and not plan.actions), f"三次调用成功 · {trace['elapsed_ms']/1000:.1f} 秒 · {status}\n以寧　{plan.speech_before}"
     finally:
         store.close()
         ACTIVE.reset(token)
 
 
 class Session:
-    def __init__(self, provider, path, port=8765):
-        app = create_app(path=path, provider=provider)
+    def __init__(self, provider, path, port=8765, local_voice=None):
+        app = create_app(path=path, provider=provider, local_voice=local_voice)
         self.server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
             access_log=False, proxy_headers=False, log_config=None, log_level="error", ws="none",
             timeout_graceful_shutdown=2))
@@ -126,10 +126,10 @@ class Session:
         self.thread.join(timeout=4)
 
 
-def play():
-    clean = {k: v for k, v in os.environ.items() if not k.startswith(("YINING_", "OPENAI_"))}
+def play(flags=()):
+    clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("YINING_", "OPENAI_", "AZURE_"))}
     subprocess.Popen([str(PLAYER), "-force-d3d11", "-screen-fullscreen", "0",
-                      "-screen-width", "1280", "-screen-height", "720"], cwd=ROOT, env=clean)
+                      "-screen-width", "1280", "-screen-height", "720", *flags], cwd=ROOT, env=clean)
 
 
 if __name__ == "__main__":

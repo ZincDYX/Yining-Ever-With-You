@@ -56,6 +56,23 @@
       "type": "string"
     },
     "preference": {
+      "enum": [
+        "",
+        "烏龍茶",
+        "紅茶",
+        "水",
+        "綠茶",
+        "奶茶",
+        "咖啡",
+        "不喝茶",
+        "爵士樂",
+        "古典樂",
+        "流行樂",
+        "小說",
+        "散文",
+        "詩集",
+        "漫畫"
+      ],
       "title": "Preference",
       "type": "string"
     },
@@ -79,10 +96,6 @@
       "title": "Historical",
       "type": "boolean"
     },
-    "target": {
-      "title": "Target",
-      "type": "string"
-    },
     "action": {
       "enum": [
         "none",
@@ -92,9 +105,14 @@
         "lamp_on",
         "lamp_off",
         "repeat",
-        "continue"
+        "continue",
+        "recommend"
       ],
       "title": "Action",
+      "type": "string"
+    },
+    "target": {
+      "title": "Target",
       "type": "string"
     }
   },
@@ -108,8 +126,8 @@
     "note",
     "search",
     "historical",
-    "target",
-    "action"
+    "action",
+    "target"
   ],
   "title": "Interpretation",
   "type": "object"

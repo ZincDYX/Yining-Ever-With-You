@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
+from yining_agent.providers import MockProvider
 from fastapi.testclient import TestClient
 
 from yining_agent.api import create_app
@@ -13,7 +14,7 @@ from yining_agent.contracts import ROOT
 
 @pytest.fixture
 def client():
-    with TestClient(create_app(":memory:", source="mock_world")) as c:
+    with TestClient(create_app(":memory:", source="mock_world", provider=MockProvider())) as c:
         yield c
 
 
@@ -80,7 +81,7 @@ def test_correction_does_not_reconstruct_history(client):
 
 @pytest.mark.parametrize("mode", ["FullSystem", "StructuredMemory"])
 def test_prior_preference_ranks_above_temporary_choice(mode):
-    with TestClient(create_app(":memory:", mode=mode, source="mock_world")) as client:
+    with TestClient(create_app(":memory:", mode=mode, source="mock_world", provider=MockProvider())) as client:
         turn(client, "我喜歡烏龍茶")
         turn(client, "我更喜歡紅茶")
         turn(client, "今天想喝水")

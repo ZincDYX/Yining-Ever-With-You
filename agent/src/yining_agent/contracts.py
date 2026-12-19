@@ -78,7 +78,7 @@ class ActionSettings(Data):
 class Behavior(Data):
     point_ttl_seconds: float = Field(gt=0, le=20)
     provider_timeout_seconds: float = Field(gt=0, le=15)
-    turn_timeout_seconds: float = Field(gt=15, le=120)
+    turn_timeout_seconds: float = Field(gt=15, le=240)
     max_target_distance_m: float = Field(gt=0, le=10)
     temperature: float = Field(ge=0, le=2)
 

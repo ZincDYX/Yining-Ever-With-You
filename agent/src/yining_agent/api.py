@@ -36,21 +36,23 @@ class Clear(Data):
     confirm: Literal[True]
 
 
-def create_app(path=None, mode="FullSystem", source="unity", provider=None, clock=None):
+def create_app(path=None, mode="FullSystem", source="unity", provider=None, clock=None, local_voice=None):
     """Use a separate SQLite file for each benchmark mode and never a player save."""
     if mode not in ("FullSystem", "StructuredMemory", "NaiveMemory", "NoMemory"):
         raise ValueError("unknown_mode")
     if source not in ("unity", "mock_world", "cli"):
         raise ValueError("unknown_source")
-    store = MemoryStore(path or os.getenv("YINING_DB") or ROOT / "runtime/local.sqlite3", clock)
-    core = Coordinator(store, provider or configured_provider(), mode, source)
+    selected = provider or configured_provider()
+    store = MemoryStore(path or os.getenv("YINING_DB") or ROOT / "runtime/chat.sqlite3", clock)
+    core = Coordinator(store, selected, mode, source)
     app = FastAPI(title="Yining", version="1.0")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
     app.state.core = core
     voice = BoundedSemaphore(1)
     # Report the opt-in setting shared by this process and its speech endpoint.
     # Installed voices are checked separately, at synthesis time.
-    local_voice_enabled = os.name == "nt" and os.getenv("YINING_LOCAL_VOICE") == "1"
+    local_voice_enabled = os.name == "nt" and (
+        os.getenv("YINING_LOCAL_VOICE") == "1" if local_voice is None else local_voice)
 
     @app.post("/v1/speech")
     def speak(body: LocalSpeech):

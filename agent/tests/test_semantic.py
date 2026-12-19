@@ -42,6 +42,10 @@ def machine(tmp_path, monkeypatch):
         assert "fictional" not in json.dumps(data)
         context = json.loads(data["messages"][1]["content"])
         assert "profile_id" not in context and "session_id" not in context
+        if data["response_format"]["json_schema"]["name"] == "Verdict":
+            verdict = outputs.pop(0) if outputs and isinstance(outputs[0], str) else "ok"
+            return httpx.Response(200, request=httpx.Request("POST", url),
+                                  json={"choices": [{"message": {"content": json.dumps({"verdict": verdict})}}]})
         calls.append(context)
         item = outputs.pop(0)
         if isinstance(item, Exception):
@@ -52,8 +56,10 @@ def machine(tmp_path, monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "post", send)
     provider = ChatProvider("https://model.invalid/v1", "demo", "fictional", output="json_schema", notes=True)
     with TestClient(create_app(tmp_path / "save.db", provider=provider)) as c:
-        def play(text, analysis, response=None, **changes):
+        def play(text, analysis, response=None, verdict=None, **changes):
             outputs.extend([analysis, answer() if response is None else response])
+            if verdict:
+                outputs.append(verdict)
             req = body(text, **changes)
             r = c.post("/v1/turns", json=req)
             assert r.status_code == 200, r.text
@@ -244,3 +250,89 @@ def test_endpoint_variants():
     assert endpoint("https://model.invalid/") == "https://model.invalid/v1/chat/completions"
     assert endpoint("http://localhost:11434/v1/chat/completions/") == "http://localhost:11434/v1/chat/completions"
     assert endpoint("https://model.invalid/api/v3") == "https://model.invalid/api/v3/chat/completions"
+
+
+def test_no_environment_switch_to_rules(monkeypatch):
+    from yining_agent.providers import configured_provider
+    for key in ("YINING_PROVIDER", "YINING_BASE_URL", "YINING_CHAT_URL", "YINING_MODEL"):
+        monkeypatch.delenv(key, raising=False)
+    with pytest.raises(ValueError):
+        configured_provider()
+    monkeypatch.setenv("YINING_PROVIDER", "mock")
+    monkeypatch.setenv("YINING_BASE_URL", "http://localhost")
+    monkeypatch.setenv("YINING_MODEL", "demo")
+    with pytest.raises(ValueError):
+        configured_provider()
+
+
+def test_voice_memory_recommendation_and_citation(machine):
+    c, play, calls = machine
+    text = "我最喜歡喝烏龍茶"
+    play(text, frame(text, operation="add", preference="烏龍茶"),
+         input=dict(text=text, source="asr", confidence=.96))
+    pref, = c.get(MEM).json()["items"]
+    q = "按我的口味選一杯，能指給我看嗎"
+    p = play(q, frame(q, action="recommend", speaker="question"),
+             answer("照你的口味，要不要喝烏龍茶？", refs=["m0"]), session_id="later")
+    action, = p["actions"]
+    assert action["type"] == "point_at" and action["target_id"] == "tea_oolong"
+    assert p["memory_refs"] == [pref["id"]]
+
+
+def test_negative_preference_and_false_recollections(machine):
+    c, play, calls = machine
+    t = "我不喜歡紅茶"
+    play(t, frame(t, operation="add", preference="紅茶"))
+    assert not c.get(MEM).json()["items"]
+    p = play("那天呢", frame(), answer("那天在巴黎，你牽著我的手看夜景。"))
+    assert p["provider"] == "fallback:unsupported_recollection"
+    t = "我很喜歡紅茶"
+    play(t, frame(t, operation="add", preference="紅茶"))
+    p = play("上次呢", frame(), answer("我記得我們在巴黎一起看了夜景。", refs=["m0"]))
+    assert p["provider"] == "fallback:unsupported_recollection"
+
+
+def test_verifier_veto_is_atomic(machine):
+    c, play, calls = machine
+    t = "我想一起喝紅茶"
+    p = play(t, frame(t, event="care", preference="紅茶", operation="add"), verdict="misattributed")
+    assert p["provider"] == "fallback:review_misattributed"
+    assert not c.get(MEM).json()["items"] and not p["actions"]
+    assert c.get(STATE).json()["relationship"]["trust"] == .75
+
+
+@pytest.mark.parametrize("source", ["point", "gaze"])
+def test_sensor_is_silent_and_never_creates_dialogue(machine, source):
+    from datetime import datetime, timezone
+    c, play, calls = machine
+    c.post("/v1/dates", json=dict(profile_id="fixture", session_id="session_01", command="start", day=0)).raise_for_status()
+    world = body("x")["world"]
+    world.update(pointed_object_id="book_01", pointed_at=datetime.now(timezone.utc).isoformat())
+    req = body("我出軌了", world=world)
+    req["input"]["source"] = source
+    # A sensor skips interpretation. Even an injected text field must be ignored.
+    p = play("我出軌了", answer("想看看這本嗎？"), world=world, input=req["input"], date_number=1)
+    assert p["provider"] == "chat:demo" and p["actions"][0]["type"] == "inspect"
+    assert len(calls) == 1 and calls[0]["player"] == ""
+    assert not c.get(MEM).json()["items"]
+
+
+def test_gameplay_does_not_call_the_rule_baseline(machine, monkeypatch):
+    from yining_agent import coordinator
+    from yining_agent.memory import store
+    from yining_agent.psychology import service
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("real dialogue reached the deterministic benchmark")
+
+    for module, name in ((coordinator, "grounded"), (coordinator, "classify"),
+                         (store, "parse_statement"), (service, "classify")):
+        monkeypatch.setattr(module, name, forbidden)
+    c, play, _ = machine
+    text = "我喜歡烏龍茶"
+    plan = play(text, frame(text, operation="add", preference="烏龍茶"))
+    assert plan["provider"] == "chat:demo"
+    assert c.get(MEM).json()["items"][0]["value"] == "烏龍茶"
+    denied = play("看看這個", frame(), answer("我剛剛看到窗外有一棵櫻花樹。"), verdict="unsupported")
+    assert denied["provider"] == "fallback:review_unsupported"
+    assert not denied["actions"]

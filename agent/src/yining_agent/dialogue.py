@@ -1,4 +1,4 @@
-"""Two model calls, with an uncommitted local appraisal in between."""
+"""Model-led dialogue with a reversible appraisal and an independent evidence review."""
 import asyncio
 from collections import OrderedDict
 from threading import Lock
@@ -8,7 +8,8 @@ import httpx
 from fastapi import HTTPException
 
 from . import semantic
-from .planning import present, say, validate
+from .contracts import CATALOG, Intent
+from .planning import allowed, present, say, validate
 from .providers import layers
 from .story import ACTIVE
 
@@ -33,6 +34,9 @@ def error_code(exc):
         "incomplete_response", "unknown_memory", "untrusted_speech", "unsupported_recollection",
         "unavailable_action", "invalid_interpretation", "invalid_content", "oversized_response"
     ):
+        return str(exc)
+    if isinstance(exc, ValueError) and str(exc) in {
+            "review_unsupported", "review_misattributed", "review_unwanted", "review_premature"}:
         return str(exc)
     return type(exc).__name__
 
@@ -74,7 +78,8 @@ class Dialogue:
 
     async def draft(self, req, trace):
         core = self.core
-        player, profile = req.input.text, req.profile_id
+        passive = req.input.source in ("point", "gaze")
+        player, profile = ("" if passive else req.input.text), req.profile_id
         recent = self.recent(req)
         with core.store.transaction() as db:
             check_pending(db, req)
@@ -82,7 +87,14 @@ class Dialogue:
             scene = semantic.scene(req, records, core.store.now())
         trace["phase"] = "interpret"
         started = perf_counter()
-        frame = await core.provider.interpret(player, recent, scene)
+        if passive:
+            # Pointing is a sensor observation, never a player's invented utterance.
+            frame = semantic.Interpretation(
+                speaker="self", event="none", confidence=1., quote="", operation="none", preference="",
+                note="none", search=scene["pointing"] or "", historical=False,
+                target=scene["pointing"] or "", action="inspect")
+        else:
+            frame = await core.provider.interpret(player, recent, scene)
         trace["interpret_ms"] = elapsed(started)
         trace["phase"] = "appraise"
         started = perf_counter()
@@ -92,6 +104,8 @@ class Dialogue:
             decision = semantic.decide(frame, req, records, now, core.provider.notes)
             before = core.psy.state(db, profile) if core.mode == "FullSystem" else core.psy.updater.initial(now)
             query = player + " " + frame.search
+            if frame.action == "recommend":
+                query += " 飲品 偏好"
             if frame.historical:
                 query += " 以前喜歡"
             if decision.prior:
@@ -124,21 +138,45 @@ class Dialogue:
             finally:
                 db.execute("ROLLBACK TO proposed")
                 db.execute("RELEASE proposed")
-        evidence = [dict(ref=f"m{i}", source=m.source_kind, status=m.status,
+        if decision.reason == "recommend":
+            preferred = next((m for m in candidates if m.kind == "preference" and m.key == "drink"
+                              and m.status == "active"), None)
+            if preferred:
+                item = next((obj for obj in CATALOG.values() if obj.name == preferred.value), None)
+                if item:
+                    action = Intent(type="point_at", target_id=item.id)
+                    if allowed(req, action):
+                        decision.action = action
+        evidence = [dict(ref=f"m{i}", kind=m.kind, source=m.source_kind, status=m.status,
                          time=m.created_at.isoformat(timespec="minutes"), temporary=bool(m.expires_at),
                          content=m.content) for i, m in enumerate(candidates)]
         proposed = dict(event=decision.event, operation=op, reason=decision.reason,
                         preference=decision.statement.value, note=decision.note,
                         action=decision.action.model_dump() if decision.action else None)
-        data = dict(player=player, recent=[] if decision.replaces else recent,
+        data = dict(recent=[] if decision.replaces else recent,
                     scene=scene, evidence=evidence, before=layers(before), after=layers(after),
-                    proposed=proposed, detail=decision.detail, strategy=expression.strategy)
+                    proposed=proposed, detail=decision.detail, strategy=expression.strategy, player=player)
         trace.update(retrieval_ms=elapsed(started), phase="respond")
         started = perf_counter()
         reaction = await core.provider.respond(data)
         trace.update(response_ms=elapsed(started), phase="validate")
         decision, proposal = semantic.reply(reaction, decision, candidates)
         validate(req, proposal, candidates)
+        if decision.reason == "recommend" and decision.action and preferred.id not in proposal.memory_refs:
+            raise ValueError("unknown_memory")
+        trace["phase"] = "verify"
+        started = perf_counter()
+        audit = dict(player=player, source=req.input.source, speech=proposal.speech_before,
+                     cited=[row for row in evidence if row["ref"] in reaction.refs],
+                     visible=[obj["name"] for obj in scene["objects"]],
+                     told=scene["told"], detail=decision.detail,
+                     proposed=proposed if reaction.accept else None)
+        with core.store.transaction() as db:
+            check_pending(db, req)
+        result = await core.provider.verify(audit)
+        trace["verify_ms"] = elapsed(started)
+        if result.verdict != "ok":
+            raise ValueError("review_" + result.verdict)
         return proposal, decision, candidates
 
     async def turn(self, req):
@@ -162,7 +200,7 @@ class Dialogue:
                 httpx.HTTPError, OSError, asyncio.TimeoutError) as exc:
             trace["error"] = error_code(exc)
             label = "fallback:" + trace["error"]
-            proposal = say("剛才沒能好好接上你的話，等一下再試試好嗎？")
+            proposal = say("模型未通過檢查，請重試。")
             decision, candidates = semantic.Decision(), []
         finally:
             core.pending.pop(key, None)
@@ -176,7 +214,7 @@ class Dialogue:
                 if any(m.status == "active" and m.id not in active for m in candidates):
                     trace["error"] = "expired_evidence"
                     label = "fallback:expired_evidence"
-                    proposal = say("等一下，這件事我想再跟你確認一下。")
+                    proposal = say("記憶已變動，請重試。")
                     decision, candidates = semantic.Decision(), []
                     op, state, expression = "NO_OP", before, core.psy.express(before)
                 else:
@@ -190,6 +228,7 @@ class Dialogue:
             trace["summary"] = (f"{label} / {decision.event or '-'} / {op} / {expression.strategy}"
                                 f" / {len(plan.memory_refs)} refs / {trace['elapsed_ms']} ms")
             core.finish(db, req, plan, trace)
-            if not trace["error"] and decision.reason not in ("review_declined", "unreliable_input"):
+            if (not trace["error"] and req.input.source in ("text", "asr")
+                    and decision.reason not in ("review_declined", "unreliable_input")):
                 self.remember(req, plan, decision)
             return plan

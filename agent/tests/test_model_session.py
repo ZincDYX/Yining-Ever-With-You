@@ -29,7 +29,9 @@ def fake_model():
             payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             prompt = json.loads(payload["messages"][1]["content"])
             requests.append((payload, prompt))
-            if "proposed" not in prompt:
+            if "cited" in prompt:
+                item = {"verdict":"ok"}
+            elif "proposed" not in prompt:
                 item = dict(speaker="question", event="none", confidence=.98, quote="", operation="none",
                             preference="", note="none", search="喜歡的飲品", historical=False, target="", action="none")
             elif prompt["evidence"]:
@@ -63,7 +65,7 @@ def test_probe_wire_format(fake_model, mode):
     provider = local.ChatProvider(url, "test-model", "synthetic-only", output=mode, legacy_limit=mode=="text")
     ok, status = asyncio.run(local.probe(provider))
     assert ok and "正确引用" in status
-    assert len(calls) == 2
+    assert len(calls) == 3
     assert ("max_tokens" if mode=="text" else "max_completion_tokens") in calls[0][0]
     assert calls[0][0].get("response_format", {}).get("type", "text") == mode
     assert "synthetic-only" not in str(calls) + status
@@ -82,7 +84,7 @@ def test_local_agent_to_loopback_model(tmp_path, fake_model):
             plan = c.post("/v1/turns",json=req).json()
             assert plan["provider"] == "chat:test" and "平常" in plan["speech_before"]
             trace = c.get("/v1/trace/turn_01?profile_id=fixture").json()
-            assert trace["phase"] == "done" and len(calls) == 2
+            assert trace["phase"] == "done" and len(calls) == 3
             assert "synthetic-only" not in str(trace)
     finally:
         service.stop()

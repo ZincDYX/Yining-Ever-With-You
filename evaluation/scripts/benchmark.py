@@ -254,7 +254,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--smoke", action="store_true", help="one trial per script, no output files")
     args = parser.parse_args()
-    os.environ["YINING_PROVIDER"] = "mock"
+    from yining_agent.providers import MockProvider
     from yining_agent.api import create_app
 
     dataset = json.loads(DATA.read_bytes())
@@ -270,7 +270,7 @@ def main():
         with gzip.open(archive, "wt", encoding="utf-8", newline="\n") as out:
             for mode in MODES:
                 rows = []
-                app = create_app(temp / f"{mode}.sqlite", mode=mode, source="mock_world")
+                app = create_app(temp / f"{mode}.sqlite", mode=mode, source="mock_world", provider=MockProvider())
                 with TestClient(app) as client:
                     for trial in range(1, runs + 1):
                         for case in dataset:

@@ -3,15 +3,18 @@ from dataclasses import dataclass, field
 import re
 from typing import Literal
 
-from pydantic import StrictBool, StrictFloat, StrictStr
+from pydantic import Field, StrictBool, StrictFloat, StrictStr
 
 from . import dates
 from .contracts import CATALOG, Data, Intent, Proposal
 from .memory import MemoryRecord, Statement, normalize
 from .memory.models import POLICY
 from .memory.statements import canonical_value
-from .planning import allowed, lamp_plan, reference
+from .planning import allowed, reference
 from .story import ACTIVE, norm
+
+
+PREFERENCES = [v for values in POLICY.values.values() for v in values]
 
 
 class Interpretation(Data):
@@ -22,18 +25,23 @@ class Interpretation(Data):
     confidence: StrictFloat
     quote: StrictStr
     operation: Literal["none", "add", "update", "merge", "correct", "temporary"]
-    preference: StrictStr
+    preference: StrictStr = Field(json_schema_extra={"enum": ["", *PREFERENCES]})
     note: Literal["none", "pet", "hobby", "food", "routine", "goal"]
     search: StrictStr
     historical: StrictBool
+    action: Literal["none", "inspect", "look_at", "point_at", "lamp_on", "lamp_off", "repeat", "continue",
+                    "recommend"]
     target: StrictStr
-    action: Literal["none", "inspect", "look_at", "point_at", "lamp_on", "lamp_off", "repeat", "continue"]
 
 
 class Reaction(Data):
     accept: StrictBool
     speech: StrictStr
     refs: list[StrictStr]
+
+
+class Verdict(Data):
+    verdict: Literal["ok", "unsupported", "premature", "misattributed", "unwanted"]
 
 
 @dataclass
@@ -77,7 +85,7 @@ def scene(req, records, now):
                 "actions": [a for a in CATALOG[obj.id].actions
                             if allowed(req, Intent(type=a, target_id=obj.id))]}
                for obj in req.world.objects if obj.id in CATALOG and obj.visible]
-    return dict(day=req.date_number, pointing=reference(req, now), objects=objects,
+    return dict(day=req.date_number, source=req.input.source, pointing=reference(req, now), objects=objects,
                 told=stories, last_story=heard[0].value if heard else None)
 
 
@@ -102,13 +110,15 @@ def decide(frame, req, records, now, allow_notes):
         else:
             result.reason = "no_confirmed_story"
         return result
-    if frame.action != "none":
+    if frame.action == "recommend":
+        result.reason = "recommend"
+    elif frame.action != "none":
         action = frame.action
         if action in ("lamp_on", "lamp_off"):
-            # Power changes additionally require a locally recognized, explicit command.
+            # A power change must cite the request and change the observed lamp state.
             lamp = next((o for o in req.world.objects if o.id == "lamp_01"), None)
             if (target != "lamp_01" or not lamp or lamp.active == (action == "lamp_on")
-                    or not any(a.type == "toggle" for a in lamp_plan(req, norm(text)).actions)):
+                    or frame.quote.strip() != text or not text or frame.confidence < .9):
                 return Decision(reason="no_power_change")
             action = "toggle"
         if target in CATALOG:
@@ -144,6 +154,11 @@ def decide(frame, req, records, now, allow_notes):
     if kind != "none":
         result.event = kind
     if frame.operation != "none" and "我" in quote and frame.confidence >= .88:
+        # A deliberately conservative write veto. This never infers a preference.
+        if (frame.preference and frame.preference != "不喝茶" and
+                re.search(r"(?:不再|並不|根本不|從不|不|沒有|未曾|討厭|拒絕|不要|不愛|不想)(?:太|怎么|怎麼)?"
+                          r"(?:喜歡|愛|偏好|想|喝|要|點|選|吃|看|聽|紅茶|烏龍|咖啡)", normalized)):
+            return Decision(reason="negative_preference")
         if frame.preference:
             try:
                 key, value = canonical_value(frame.preference)
@@ -174,6 +189,13 @@ def reply(reaction, decision, records):
             or INSTRUCTION.search(line) or re.search(r"\bm\d+\b", line)
             or (decision.action and re.search(r"已經|已经|好了|完成|打開了|關了", line))):
         raise ValueError("untrusted_speech")
+    cited = [records[int(ref[1:])] for ref in reaction.refs]
+    if decision.action and re.search(r"我(?:已|正)?(?:指的|指著|指着|指向了|看到了|看見了)|燈(?:亮|開|關)了|灯(?:亮|开|关)了", line):
+        raise ValueError("untrusted_speech")
+    shared = re.search(r"(?:那天|那晚|上次|當時|当时|以前|之前|去年|記得|记得).{0,36}"
+                       r"(?:我們|我们|咱倆|咱俩|你牽|你牵|一起去|一起看|我們倆)", line)
+    if shared and not any(m.kind in ("episode", "relationship") for m in cited):
+        raise ValueError("unsupported_recollection")
     if PAST.search(line) and not reaction.refs and not decision.detail and not decision.prior:
         raise ValueError("unsupported_recollection")
     return decision, Proposal(speech_before=line, memory_refs=[refs[k] for k in dict.fromkeys(reaction.refs)],

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import pytest
+from yining_agent.providers import MockProvider
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
@@ -53,7 +54,7 @@ def listen(c, target="book_01", day=1, confirm=True, player=True):
 
 @pytest.fixture
 def client(tmp_path):
-    with TestClient(create_app(tmp_path / "story.db", source="mock_world")) as c:
+    with TestClient(create_app(tmp_path / "story.db", source="mock_world", provider=MockProvider())) as c:
         assert date(c)["phase"] == "new"
         assert date(c, "start")["day"] == 1
         yield c
@@ -61,13 +62,13 @@ def client(tmp_path):
 
 def test_restart_repeat_and_deletion(tmp_path):
     path = tmp_path / "restart.db"
-    with TestClient(create_app(path)) as c:
+    with TestClient(create_app(path, provider=MockProvider())) as c:
         date(c, "start")
         assert BOOK.finals.get("duration","一年") in turn(c, "我们在一起多久了？")["speech_before"]
         assert listen(c) == DATES.objects["book_01"][0]
         assert date(c)["stories"] == 1
         date(c, "end", 1)
-    with TestClient(create_app(path)) as c:
+    with TestClient(create_app(path, provider=MockProvider())) as c:
         assert date(c)["phase"] == "ended"
         date(c, "next", 1)
         date(c, "next", 1, 409)

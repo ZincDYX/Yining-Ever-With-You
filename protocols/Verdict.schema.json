@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Verdict",
+  "additionalProperties": false,
+  "properties": {
+    "verdict": {
+      "enum": [
+        "ok",
+        "unsupported",
+        "premature",
+        "misattributed",
+        "unwanted"
+      ],
+      "title": "Verdict",
+      "type": "string"
+    }
+  },
+  "required": [
+    "verdict"
+  ],
+  "title": "Verdict",
+  "type": "object"
+}

@@ -107,7 +107,7 @@ class Coordinator:
         return op, state, self.psy.express(state)
 
     async def turn(self, req: TurnRequest) -> TurnPlan:
-        if getattr(self.provider, "semantic", False) and req.input.source in ("text", "asr"):
+        if getattr(self.provider, "semantic", False):
             return await self.dialogue.turn(req)
         started = time.perf_counter()
         profile, turn = req.profile_id, req.turn_id
@@ -130,8 +130,6 @@ class Coordinator:
         label = self.provider.name
         needs_provider = False
         error = ""
-        if p is None and getattr(self.provider, "semantic", False):
-            p = say("你指的是哪一個呀？")
         if p is None:
             p = grounded(req, records, op, expression, self.store.now())
         retrieval_ms = round((time.perf_counter() - started) * 1000, 3)

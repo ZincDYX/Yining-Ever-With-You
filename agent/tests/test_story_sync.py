@@ -6,6 +6,7 @@ from threading import Thread
 
 import httpx
 import pytest
+from yining_agent.providers import MockProvider
 from fastapi.testclient import TestClient
 
 from yining_agent import api
@@ -29,7 +30,7 @@ def test_story_editions_are_atomic_and_reload_without_restart(tmp_path, monkeypa
         url = f"http://127.0.0.1:{server.server_port}"
         try:
             assert serve.can_reopen(server.server_port)
-            with TestClient(api.create_app(tmp_path / "isolated.db")) as agent, httpx.Client(
+            with TestClient(api.create_app(tmp_path / "isolated.db", provider=MockProvider())) as agent, httpx.Client(
                     base_url=url, trust_env=False) as editor:
                 assert agent.get("/health").json()["story_revision"] == 0
                 second = dict(first, revision=1, finals={"firstLine":"我把我的畫室借你一天。"})
