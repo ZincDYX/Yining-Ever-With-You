@@ -82,7 +82,8 @@ namespace Yining
             Directory.CreateDirectory(dir);
             //隐藏窗口没有可读取的交换链。直接让 URP 渲染当前相机帧及实际 UI。
             var cam = Camera.main;
-            var canvas = FindAnyObjectByType<Canvas>();
+            var canvas = Array.Find(FindObjectsByType<Canvas>(),
+                item => item.renderMode == RenderMode.ScreenSpaceOverlay);
             bool portrait = name.StartsWith("portrait-", StringComparison.Ordinal);
             bool close = portrait || name is "angry" or "happy-wave" or "talk";
             var original = cam.transform.rotation;
@@ -146,7 +147,7 @@ namespace Yining
             double submitted = Time.realtimeSinceStartupAsDouble;
             bool playing = false;
             Require(client.Submit(text) && !client.Submit(text), "admission or re-entry");
-            double limit = phase is "conversation" or "relationship" ? 55 : 26;
+            double limit = phase is "conversation" or "relationship" or "manuscript" ? 55 : 26;
             var face = phase == "relationship" ? FindAnyObjectByType<YiningExpressionController>() : null;
             string tone = null;
             float smile = 0;
@@ -225,7 +226,43 @@ namespace Yining
             Debug.Log("YINING_MODE " + FindAnyObjectByType<YiningPlayer>().Mode);
             Capture("room-" + phase);
             yield return null;
-            if (phase == "conversation")
+            if (phase == "manuscript")
+            {
+                var ui = FindAnyObjectByType<DialogueView>();
+                var open = ui.OpenDates();
+                while (!open.IsCompleted) yield return null;
+                var enter = ui.Advance();
+                while (!enter.IsCompleted || client.Busy) yield return null;
+                Require(client.Date?.day == 1, "first date");
+                ui.ReadPage(1);
+                yield return new WaitForSecondsRealtime(.35f);
+                Require(client.Sense().page == 1 && ui.Reading, "first page");
+                Capture("zine-first");
+                ui.ReadPage(2);
+                yield return new WaitForSecondsRealtime(.45f);
+                Capture("zine-blank");
+                yield return Turn("我喜歡這一格的留白，請保留空白，不要畫上去。");
+                Require(client.Provider.StartsWith("chat:", StringComparison.Ordinal), "model");
+                Capture("zine-reply");
+                ui.CloseManuscript();
+                var end = client.Calendar("end");
+                while (!end.IsCompleted || client.Busy) yield return null;
+                var next = client.Calendar("next");
+                while (!next.IsCompleted || client.Busy) yield return null;
+                ui.ReadPage(2);
+                yield return new WaitForSecondsRealtime(.3f);
+                Capture("zine-next");
+                Require(client.Date.day == 2 && client.Date.edition == "keep", "next day edition");
+                ui.ReadPage(3);
+                yield return new WaitForSecondsRealtime(.3f);
+                Capture("zine-last");
+                Require(client.Sense().flips >= 2, "page tracking");
+                Require(client.Consider(), "initiative admission");
+                while (client.Busy) yield return null;
+                Require(client.Error == "", "initiative completion");
+                Capture("zine-initiative");
+            }
+            else if (phase == "conversation")
             {
                 yield return Turn("那隻貓抱枕也太可愛了吧，牠有名字嗎？");
                 Require(client.Provider.StartsWith("chat:", StringComparison.Ordinal) &&

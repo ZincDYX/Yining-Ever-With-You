@@ -9,7 +9,7 @@ using UnityEngine.UI;
 namespace Yining
 {
     /// <summary>普通面板只负责显示与收集输入。所有操作委托给同一个 YiningClient。</summary>
-    public sealed class DialogueView : MonoBehaviour
+    public sealed partial class DialogueView : MonoBehaviour
     {
         [SerializeField] YiningClient client;
         [SerializeField] YiningPlayer controls;
@@ -70,6 +70,7 @@ namespace Yining
             scaler.referenceResolution = new Vector2(1280, 720);
             scaler.matchWidthOrHeight = 0;
             BuildChat();
+            BuildManuscript();
             BuildJournal();
             BuildMenu();
             if (Debug.isDebugBuild) BuildDebug();
@@ -401,13 +402,18 @@ namespace Yining
             if (debug && !Modal) debug.gameObject.SetActive(!debug.gameObject.activeSelf);
         }
 
-        public void FocusInput() { if (!client.Busy && !Modal) input.ActivateInputField(); }
+        public void FocusInput()
+        {
+            if (client.Ambient) client.CancelTurn();
+            if ((!client.Busy || client.Ambient) && !Modal) input.ActivateInputField();
+        }
 
         public void ToggleMemory()
         {
             if (OnCover || client.Busy || pause.gameObject.activeSelf) return;
             if (debug) debug.gameObject.SetActive(false);
             memory.gameObject.SetActive(!memory.gameObject.activeSelf);
+            CloseManuscript();
             items = Array.Empty<MemoryItem>();
             Show(0);
             if (memory.gameObject.activeSelf) _ = Load(0);
@@ -415,6 +421,7 @@ namespace Yining
 
         void ResetView()
         {
+            CloseManuscript();
             items = Array.Empty<MemoryItem>();
             Show(0);
             input.text = "";
@@ -471,6 +478,7 @@ namespace Yining
         void LateUpdate()
         {
             if (!Ready) return;
+            UpdateAwareness();
             string state = client.State switch
             {
                 DialogueState.Listening => "聆聽中", DialogueState.Recognizing => "辨識中",
@@ -485,8 +493,9 @@ namespace Yining
             if (client.State == DialogueState.Listening && seen != "" && input.text == seen) input.text = "";
             if (client.State == DialogueState.Review && seen != client.Transcript) input.text = client.Transcript;
             seen = client.Transcript;
-            send.interactable = input.interactable = !client.Busy && !Modal;
-            listen.interactable = !Modal && (!client.Busy || client.State == DialogueState.Listening);
+            input.interactable = (!client.Busy || client.Ambient) && !Modal;
+            send.interactable = !client.Busy && !Modal;
+            listen.interactable = !Modal && (!client.Busy || client.Ambient || client.State == DialogueState.Speaking || client.State == DialogueState.Listening);
             listenText.text = client.State == DialogueState.Listening ? "結束" :
                 client.State == DialogueState.Review ? "重試" : "說話   V";
             var world = client.World;
@@ -494,9 +503,9 @@ namespace Yining
             RoomItem item = world.Find(reviewing ? world.VoiceLockedTarget : world.Selected);
             bool valid = item && item.Available;
             displayedTarget = reviewing && valid ? item.Id : "";
-            target.transform.parent.gameObject.SetActive(reviewing || valid);
+            target.transform.parent.gameObject.SetActive(valid);
             if (reviewing)
-                target.text = valid ? "送出確認：" + item.Label : "無有效指向";
+                target.text = valid ? "送出確認：" + item.Label : "";
             else if (valid) target.text = "已指向   " + item.Label;
             var date = client.Date;
             finish.interactable = date?.phase == "playing" && !client.Busy && !Modal;

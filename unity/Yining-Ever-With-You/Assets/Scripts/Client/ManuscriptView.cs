@@ -1,0 +1,165 @@
+using System;
+using UnityEngine;
+using UnityEngine.UI;
+using UnityEngine.InputSystem;
+
+namespace Yining
+{
+    public sealed partial class DialogueView
+    {
+        RectTransform manuscript;
+        Button comicButton, previousPage, nextPage;
+        Text pageLabel, caption, comicTitle;
+        ComicPanel inkPanel, paperCopy;
+        string lastEdition;
+        float activeAt, nextThought, gazeStarted, oldDistance, motion, sampled;
+        int page, flips, revisits, lastDay;
+        string focus = "", lastFocus = "";
+        bool probe;
+        public bool Reading => page > 0;
+
+        void BuildManuscript()
+        {
+            probe = Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") >= 0;
+            var tools = Rect(chat, "Draft", 475, -87, 250, 40, 1);
+            comicButton = Btn(tools, "翻畫稿   M", 59, 0, 148, Sea, ToggleManuscript);
+            comicTitle = comicButton.GetComponentInChildren<Text>();
+            manuscript = Panel(chat, "請勿翻頁", -338, 14, 464, 390, Paper);
+            Label(manuscript, "請 勿 翻 頁     /     沈 以 寧", -56, 164, 295, 35, 18, Ink, TextAnchor.MiddleLeft);
+            Btn(manuscript, "收起", 168, 164, 88, Ink, CloseManuscript);
+            var art = Rect(manuscript, "Panels", 0, 28, 412, 204);
+            inkPanel = art.gameObject.AddComponent<ComicPanel>();
+            inkPanel.raycastTarget = false;
+            caption = Label(manuscript, "", 0, -103, 428, 50, 17, Ink);
+            pageLabel = Label(manuscript, "", 0, -158, 176, 42, 16, Ink);
+            previousPage = Btn(manuscript, "上一頁", -153, -157, 105, Ink, () => ReadPage(page - 1));
+            nextPage = Btn(manuscript, "下一頁", 153, -157, 105, Plum, () => ReadPage(page + 1));
+            client.Sense = Measure;
+            client.Offered += () => comicTitle.text = "看她的畫稿   M";
+            // A physical gaze anchor in the existing reading area, independent of the HUD.
+            client.Manuscript = client.World.Find("comic")?.LookPoint;
+            if (client.Manuscript)
+            {
+                var paper = new GameObject("Printed page", typeof(RectTransform), typeof(Canvas));
+                var rect = paper.GetComponent<RectTransform>();
+                rect.SetParent(client.Manuscript, false);
+                rect.localRotation = Quaternion.Euler(90, -5, 0);
+                rect.localScale = Vector3.one * .00064f;
+                rect.sizeDelta = new Vector2(412, 204);
+                var print = paper.GetComponent<Canvas>();
+                print.renderMode = RenderMode.WorldSpace;
+                print.worldCamera = view;
+                paperCopy = paper.AddComponent<ComicPanel>();
+                paperCopy.raycastTarget = false;
+                paperCopy.Draw(1, "original");
+            }
+            CloseManuscript();
+            ResetAttention();
+        }
+
+        void ResetAttention()
+        {
+            activeAt = gazeStarted = Time.unscaledTime;
+            nextThought = activeAt + 15;
+            focus = lastFocus = "";
+            flips = revisits = 0;
+        }
+
+        public void ToggleManuscript()
+        {
+            if (Reading) CloseManuscript();
+            else ReadPage(1);
+        }
+
+        public void CloseManuscript()
+        {
+            page = 0;
+            if (manuscript) manuscript.gameObject.SetActive(false);
+            if (comicTitle) comicTitle.text = "翻畫稿   M";
+        }
+
+        public void ReadPage(int number)
+        {
+            if (number < 1 || number > 3 || Modal || client.Date?.phase != "playing") return;
+            if (client.Ambient) client.CancelTurn();
+            if (number != page) flips = Mathf.Min(flips + 1, 999);
+            gazeStarted = Time.unscaledTime;
+            page = number;
+            manuscript.gameObject.SetActive(true);
+            string edition = client.Date.edition;
+            inkPanel.Draw(page, edition);
+            if (paperCopy) paperCopy.Draw(page, edition);
+            string print = edition == "keep" ? "留白定稿" : edition == "revise" ? "重畫版" : "鉛筆稿";
+            pageLabel.text = print + "    " + number + " / 3";
+            caption.text = number == 1 ? "末班車要來了。牠還沒決定，要不要上車。" :
+                number == 3 ? "我也還沒決定。那就再坐一會兒。" :
+                edition == "revise" ? "紙上多了幾個腳印。" : "　";
+            previousPage.interactable = page > 1;
+            nextPage.interactable = page < 3;
+        }
+
+        Senses Measure() => new Senses
+        {
+            focus = Reading ? "comic" : focus, page = page, flips = flips,
+            dwell = focus.Length == 0 ? 0 : Mathf.Clamp(Time.unscaledTime - gazeStarted, 0, 3600),
+            revisits = revisits, idle = Mathf.Clamp(Time.unscaledTime - activeAt, 0, 3600),
+            motion = Mathf.Clamp(motion, -100, 100), distance = Mathf.Clamp(oldDistance, 0, 100),
+            interrupted = client.Interrupted
+        };
+
+        void UpdateAwareness()
+        {
+            float now = Time.unscaledTime;
+            if (client.Date?.phase != "playing" || (!Application.isFocused && !probe) || Modal)
+            {
+                activeAt = gazeStarted = now;
+                nextThought = now + 15;
+                return;
+            }
+            if (lastEdition != client.Date.edition)
+            {
+                lastEdition = client.Date.edition;
+                if (paperCopy) paperCopy.Draw(lastEdition == "original" ? 1 : 2, lastEdition);
+            }
+            if (lastDay != client.Date.day)
+            {
+                lastDay = client.Date.day;
+                ResetAttention();
+            }
+            var keys = Keyboard.current;
+            if (keys != null && !input.isFocused)
+            {
+                if (keys.mKey.wasPressedThisFrame) ToggleManuscript();
+                if (Reading && keys.leftArrowKey.wasPressedThisFrame) ReadPage(page - 1);
+                if (Reading && keys.rightArrowKey.wasPressedThisFrame) ReadPage(page + 1);
+            }
+            if (now >= sampled)
+            {
+                sampled = now + .25f;
+                var snapshot = client.World.Capture();
+                var p = snapshot.character_position;
+                float distance = Vector3.Distance(view.transform.position, new Vector3(p[0], p[1], p[2]));
+                motion = oldDistance > 0 ? distance - oldDistance : 0;
+                oldDistance = distance;
+                var ray = view.ViewportPointToRay(new Vector3(.5f, .5f, 0));
+                string id = Reading ? "comic" : client.World.Pick(ray)?.Id ?? "";
+                if (id != focus)
+                {
+                    if (focus.Length > 0) lastFocus = focus;
+                    if (id == lastFocus && id.Length > 0) revisits = Mathf.Min(999, revisits + 1);
+                    focus = id;
+                    gazeStarted = now;
+                }
+            }
+            if (client.Ambient && input.isFocused) client.CancelTurn();
+            if (probe || client.Busy || !CanAttend || client.State != DialogueState.Idle)
+            {
+                activeAt = now;
+                nextThought = now + 15;
+                return;
+            }
+            // Sampling cadence only. There is no scripted "after N seconds say X".
+            if (now >= nextThought && client.Consider()) nextThought = now + 25;
+        }
+    }
+}

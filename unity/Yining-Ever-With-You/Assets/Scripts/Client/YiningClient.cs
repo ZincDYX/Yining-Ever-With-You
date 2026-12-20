@@ -27,6 +27,12 @@ namespace Yining
         string sessionId;
         bool inFlight, editing, awaitingResult;
         double listenStart;
+        public bool Ambient { get; private set; }
+        public bool Interrupted { get; private set; }
+        public event Action Offered;
+        public Func<Senses> Sense;
+        public Transform Manuscript;
+        bool resumeMic;
 
         public DialogueState State { get; private set; }
         public bool Busy => inFlight || editing || State == DialogueState.Listening;
@@ -91,6 +97,7 @@ namespace Yining
 
         void ClearView()
         {
+            Interrupted = resumeMic = false;
             world?.ClearVoiceContext();
             sessionId = Guid.NewGuid().ToString("N");
             if (LastTurnId != "" || State == DialogueState.Review) Subtitle = "";
@@ -111,6 +118,12 @@ namespace Yining
 
         public bool BeginListening()
         {
+            if (Busy && (Ambient || State == DialogueState.Speaking))
+            {
+                resumeMic = true;
+                CancelTurn();
+                return true;
+            }
             if (Busy) return false;
             world.ClearVoiceContext();
             Error = Transcript = "";
@@ -139,6 +152,7 @@ namespace Yining
 
         public void EndListening()
         {
+            resumeMic = false;
             if (State != DialogueState.Listening) return;
             // Freeze the selection at the end of recording. Looking away during
             // recognition must not bind a different prop to the user's words.
@@ -200,6 +214,13 @@ namespace Yining
             return world.Selected == id && SendInput("看看這個", pointed ? "point" : "gaze");
         }
 
+        public bool Consider()
+        {
+            if (Busy || State != DialogueState.Idle || Date?.phase != "playing" || Sense == null)
+                return false;
+            return SendInput("…", "ambient");
+        }
+
         public bool Submit(string text) => SubmitReviewed(text, "");
 
         public bool SubmitReviewed(string text, string displayedTarget)
@@ -216,6 +237,7 @@ namespace Yining
                 return false;
             }
             var snapshot = world.CaptureForTurn();
+            if (Sense != null) snapshot.senses = Sense();
             if (source == "asr" && world.HasPendingVoiceContext)
             {
                 // A confirmed item gets a new timestamp only if the review
@@ -240,6 +262,8 @@ namespace Yining
             LastTurnId = request.turn_id;
             Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = "";
             SubtitleOnly = false;
+            Ambient = source == "ambient";
+            Interrupted = false;
             State = DialogueState.Thinking;
             _ = Run(token => Converse(request, token));
             return true;
@@ -262,13 +286,20 @@ namespace Yining
             }
             catch (Exception ex)
             {
-                if (this) Recover(ex);
+                if (this && !Ambient) Recover(ex);
+                else if (this) State = DialogueState.Idle;
             }
             finally
             {
                 turn = null;
                 inFlight = false;
+                Ambient = false;
                 if (character) character.LookAtPlayer();
+                if (resumeMic && this && isActiveAndEnabled && !lifetime.IsCancellationRequested)
+                {
+                    resumeMic = false;
+                    BeginListening();
+                }
             }
         }
 
@@ -288,13 +319,44 @@ namespace Yining
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
                 throw new AgentException(plan.speech_before + " (" + Provider.Substring(9) + ")");
+            if (Ambient && plan.initiative == "wait") return;
+            if (plan.initiative == "offer") Offered?.Invoke();
             if (plan.expression != null)
                 character.SetExpression(plan.expression.preset, plan.expression.weight, plan.expression.transition_seconds);
             RoomItem target = world.Find(plan.gaze?.target_id);
-            if (target && target.Available) character.LookAt(target.LookPoint);
+            if (plan.gaze?.target_id == "comic" && Manuscript) character.LookAt(Manuscript);
+            else if (target && target.Available) character.LookAt(target.LookPoint);
             else if (plan.gaze?.kind == "away") character.LookAway();
             else character.LookAtPlayer();
-            await Speak(plan.speech_before, plan.speech_style, token, plan.gesture);
+            if (string.IsNullOrEmpty(plan.speech_before))
+            {
+                if (plan.gesture != "none") character.PlayGesture(plan.gesture);
+                await Task.Delay(1150, token);
+            }
+            else
+            {
+                bool presented = false;
+                try
+                {
+                    await Speak(plan.speech_before, plan.speech_style, token, plan.gesture);
+                    presented = !token.IsCancellationRequested && (!SubtitleOnly || subtitles);
+                }
+                finally
+                {
+                    if (request.world.senses != null)
+                    {
+                        // No phoneme timestamps: don't claim an unheard suffix was delivered.
+                        var receipt = new Presentation
+                        {
+                            profile_id = profile, session_id = sessionId, turn_id = plan.turn_id,
+                            complete = presented,
+                            characters = presented ? System.Text.Encoding.UTF32.GetByteCount(plan.speech_before) / 4 : 0
+                        };
+                        try { await bridge.Presented(receipt, lifetime.Token); }
+                        catch (Exception) { /* Missing acknowledgment stays unpresented. */ }
+                    }
+                }
+            }
             int revision = plan.world_revision;
             foreach (var action in plan.actions)
             {
@@ -417,6 +479,7 @@ namespace Yining
         {
             world?.ClearVoiceContext();
             bool cancelAgent = inFlight && !awaitingResult && State != DialogueState.Recognizing && LastTurnId != "";
+            if (State == DialogueState.Speaking) Interrupted = true;
             turn?.Cancel();
             speech?.Stop();
             asr?.CancelListening();
@@ -445,11 +508,12 @@ namespace Yining
         void Recover(Exception ex)
         {
             world?.ClearVoiceContext();
+            bool recognizing = State == DialogueState.Recognizing;
             State = DialogueState.Recovery;
             Error = ex switch
             {
                 AgentException known => known.Message,
-                OperationCanceledException => "回應逾時，請重試",
+                OperationCanceledException => recognizing ? "辨識逾時，請重試或改用文字" : "對話服務逾時，請重試",
                 HttpRequestException => "無法連接本機 Agent，請確認服務已啟動",
                 _ => "操作失敗 · " + ex.GetType().Name
             };

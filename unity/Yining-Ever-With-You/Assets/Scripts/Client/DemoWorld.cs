@@ -113,6 +113,31 @@ namespace Yining
 
         void Awake()
         {
+            // Coordinates are local to the imported furniture meshes, so they
+            // follow the group's nonuniform scale or a later room relocation.
+            var bedroom = GameObject.Find("Bedroom");
+            if (bedroom)
+            {
+                var observed = new List<RoomItem>(items);
+                void Detail(string group, string id, string title, Vector3 at, Vector3 size)
+                {
+                    var parent = bedroom.transform.Find(group);
+                    if (!parent) return;
+                    var node = new GameObject(id);
+                    node.transform.SetParent(parent, false);
+                    node.transform.localPosition = at;
+                    node.AddComponent<BoxCollider>().size = size;
+                    var item = node.AddComponent<RoomItem>();
+                    item.Initialize(id, title, node.transform);
+                    // Observation targets never inherit manipulator permissions.
+                    item.Configure(title, Array.Empty<string>());
+                    observed.Add(item);
+                }
+                Detail("Bedding", "cat_cushion", "黑白貓抱枕", new(1.107f,.92f,-1.8f), new(.43f,.49f,.33f));
+                Detail("Shell", "bass", "電貝斯", new(-.711f,.65f,-1.739f), new(.31f,1.07f,.13f));
+                Detail("Study", "comic", "漫畫草稿", new(-1.368f,.80f,-1.957f), new(.30f,.042f,.19f));
+                items = observed.ToArray();
+            }
             foreach (RoomItem item in items)
             {
                 if (!item || string.IsNullOrWhiteSpace(item.Id) || registry.ContainsKey(item.Id))

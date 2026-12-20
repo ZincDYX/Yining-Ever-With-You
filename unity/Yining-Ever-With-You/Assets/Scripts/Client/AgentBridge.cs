@@ -35,6 +35,9 @@ namespace Yining
         public Task<DateView> ChangeDate(DateCommand command, CancellationToken token) =>
             Send<DateView>("POST", "/v1/dates", command, token);
 
+        public Task Presented(Presentation body, CancellationToken token) =>
+            Send<object>("POST", "/v1/presentation", body, token);
+
         public Task Heard(Heard body, CancellationToken token) =>
             Send<object>("POST", "/v1/dates/heard", body, token);
 

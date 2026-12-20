@@ -102,7 +102,12 @@ namespace Yining
         void Choose(RoomItem item)
         {
             SelectTarget(item ? item.Id : "");
-            if (item && ui.CanAttend && client.Attend(item.Id, true)) introduced.Add(item.Id);
+            if (item && item.Id == "comic" && ui.CanAttend)
+            {
+                ui.ToggleManuscript();
+                return;
+            }
+            if (item && ui.CanAttend && !ui.Reading && client.Attend(item.Id, true)) introduced.Add(item.Id);
         }
 
         void Dwell()
@@ -113,7 +118,7 @@ namespace Yining
                 attendedDay = date?.day ?? 0;
                 introduced.Clear();
             }
-            var item = ui.CanAttend && date?.phase == "playing"
+            var item = ui.CanAttend && !ui.Reading && date?.phase == "playing"
                 ? client.World.Pick(view.ViewportPointToRay(new Vector3(.5f, .5f, 0))) : null;
             string id = item && !introduced.Contains(item.Id) ? item.Id : "";
             if (id != watching) { watching = id; gazeTime = 0; }

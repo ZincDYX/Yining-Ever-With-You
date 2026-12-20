@@ -21,8 +21,25 @@ namespace Yining
     }
 
     [Serializable]
+    public sealed class Senses
+    {
+        public string focus = "";
+        public float dwell, idle, distance, motion;
+        public int revisits, page, flips;
+        public bool interrupted;
+    }
+
+    [Serializable] public sealed class Presentation
+    {
+        public string profile_id, session_id, turn_id;
+        public bool complete;
+        public int characters;
+    }
+
+    [Serializable]
     public class WorldSnapshot
     {
+        public Senses senses;
         public int revision;
         public float[] player_position, character_position;
         public string pointed_object_id, pointed_at;
@@ -51,7 +68,7 @@ namespace Yining
     {
         public int day, stories, revision;
         public float mood, trust, concern, linger;
-        public string phase, line, ending, emotion, opening;
+        public string phase, line, ending, emotion, opening, edition;
     }
 
     [Serializable]
@@ -90,7 +107,7 @@ namespace Yining
     [Serializable]
     public class TurnPlan
     {
-        public string protocol_version, turn_id, plan_id, provider, speech_before, gesture, follow_up_policy;
+        public string protocol_version, turn_id, plan_id, provider, speech_before, gesture, follow_up_policy, initiative;
         public int world_revision;
         public string[] memory_refs;
         public ExpressionPlan expression;
