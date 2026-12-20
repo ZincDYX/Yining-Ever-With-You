@@ -1,12 +1,26 @@
-# Azure 語音合成
+# 以寧的語音
 
-`YiningDemo` 可透過本機服務將 Agent 回覆轉為語音。預設使用 Azure
-的 `zh-TW-HsiaoChenNeural`。服務監聽 `127.0.0.1:8767`，並透過網路
-呼叫 East US 的 Azure Speech。
+## 本機合成
 
-## 啟動
+在 Windows 執行 `.\scripts\setup.ps1` 和 `.\scripts\setup-speech.ps1`。後者會驗證下載檔的 SHA-256，將模型及授權檔放在 Git 忽略的 `runtime/voices`。下載中斷可重新執行，也可用 `-Archive` 指定已下載的 [sherpa-onnx 中文語音包](https://k2-fsa.github.io/sherpa/onnx/tts/all/Chinese-English/kokoro-multi-lang-v1_1.html)。模型來源為 [Kokoro-82M v1.1 zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)，請保留 Apache 2.0 授權。倉庫不附帶錄音或模型權重。
 
-預設遊戲由 Windows 本機朗讀。選用 Azure 時，先執行 `.\scripts\setup-voice.ps1 -Azure`，可在啟動服務前將 `YINING_AZURE_REGION` 設為資源的區域。預設為 `eastus`。在獨立終端執行 `.venv-tts\Scripts\python.exe scripts/yining_tts.py` 並輸入金鑰，再執行 `.\scripts\play.ps1 -AzureVoice`。只對同意送往 Azure 的台詞啟用。
+重啟遊戲與 Agent，勾選本地語音。播放後介面會顯示實際引擎。語音包缺失或第一段合成失敗時，系統會嘗試 Windows Huihui。需要強制使用備用語音時，在啟動 Agent 前執行 `$env:YINING_VOICE_ENGINE = "windows"`。兩者都無法使用時顯示字幕。正常遊玩不儲存音檔。這只描述合成端，對話文字仍會交給你在啟動器選的語言模型。
+
+- `config/story.json` 的 `style` 與 `voice` 描述說話習慣，兩條正式模型路徑都會收到這些設定。語氣詞由模型依對話決定。固定劇情仍照作者定稿朗讀。
+- `speech.delivery` 使用角色的表達策略與強度調整音高及音量。`speech.render` 在記憶體內轉換繁簡、分段、合成和淡入淡出。固定使用內建女聲 `zf_007`。興奮時前半句較快，遲疑時停頓較長。發音為普通話，沒有克隆真人或訓練臺灣口音。
+- Unity 將 `rate`、`pitch` 和 `tone` 送到 `/v1/speech`。短句返回 WAV，長句支援 `X-Yining-Frames: 1`，格式為 24 kHz 單聲道 PCM16，每段以小端序 32 位元長度開頭，零表示結束。若播放中斷，不會從頭改用備用聲音重複朗讀。Unity 只調音量，口型取自實際聲音。
+
+## 選用可理解表演提示的合成器
+
+整合者可以在啟動服務時為已選定的 provider 提供 `speech_renderer(text, instruction)`。函式會收到角色台詞和單獨的表演提示，應回傳 24 kHz 單聲道 PCM16 小端序位元組。角色台詞與玩家原始錄音分開，Unity 不能在請求中指定網址、聲音檔或更換引擎。只有明確啟用並完成部署的 provider 才會走這條路徑，遊戲內顯示「情感語音」。若服務在播放前不可用，拋出 `RuntimeError` 即可交回本機引擎。
+
+例如 [Qwen3-TTS 1.7B CustomVoice](https://github.com/QwenLM/Qwen3-TTS) 可將表演提示傳入 `instruct`，用同一個內建聲音演繹不同情緒。使用遠端實作前要清楚告知玩家台詞的傳送目的地並取得同意。一般本機啟動器沒有設定這個服務。
+
+## 選用 Azure 臺灣華語
+
+`zh-TW-HsiaoChenNeural` 透過本機代理 `127.0.0.1:8767` 呼叫 Azure Speech。使用前先確認可將角色台詞傳給雲端。
+
+選用 Azure 時，先執行 `.\scripts\setup-voice.ps1 -Azure`，可在啟動服務前將 `YINING_AZURE_REGION` 設為資源的區域。預設為 `eastus`。在獨立終端執行 `.venv-tts\Scripts\python.exe scripts/yining_tts.py` 並輸入金鑰，再執行 `.\scripts\play.ps1 -AzureVoice`。只對同意送往 Azure 的台詞啟用。
 
 Unity 串流客戶端傳 `X-Yining-Frames: 1`，按小端序 32 位元長度讀取 PCM 區塊。長度零表示正常結束，中途斷線不會當成已播完。未帶此標頭的測試工具仍取得原始 PCM。
 

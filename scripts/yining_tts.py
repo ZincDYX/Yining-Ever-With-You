@@ -31,6 +31,9 @@ class TtsHandler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(body)
             text = payload["text"].strip()
+            rate, pitch = (float(payload.get(key, 1)) for key in ("rate", "pitch"))
+            if not (0.5 <= rate <= 2 and 0.5 <= pitch <= 2):
+                raise ValueError("Invalid prosody")
         except (ValueError, KeyError, TypeError, AttributeError):
             self.send_error(400, "Expected JSON with a text field")
             return
@@ -42,7 +45,8 @@ class TtsHandler(BaseHTTPRequestHandler):
         ssml = (
             '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
             f'xml:lang="zh-TW"><voice name="{VOICE}">'
-            f'{escape(text)}</voice></speak>'
+            f'<prosody rate="{(rate - 1) * 100:+.1f}%" pitch="{(pitch - 1) * 100:+.1f}%">'
+            f'{escape(text)}</prosody></voice></speak>'
         )
         output_format = (
             "raw-24khz-16bit-mono-pcm" if streaming

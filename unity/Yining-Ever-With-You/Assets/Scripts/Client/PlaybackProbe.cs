@@ -29,9 +29,13 @@ namespace Yining
             Application.targetFrameRate = 60;
         }
 
+        // The real voice renders and plays both sides of the action receipt.
+        // The mock probe keeps its original, shorter deadline.
+        bool FullVoice => Array.IndexOf(Environment.GetCommandLineArgs(), "--local-voice") >= 0;
+
         void Update()
         {
-            if (!done && Time.realtimeSinceStartup - started > 110) Finish(3, "watchdog");
+            if (!done && Time.realtimeSinceStartup - started > (FullVoice && phase == "dates" ? 155 : 110)) Finish(3, "watchdog");
         }
 
         void Finish(int code, string result)
@@ -131,7 +135,8 @@ namespace Yining
         IEnumerator Turn(string text, string target = "", string expected = "")
         {
             Require(client.Submit(text) && !client.Submit(text), "admission or re-entry");
-            double until = Time.realtimeSinceStartupAsDouble + 26;
+            double limit = phase == "conversation" ? 55 : 26;
+            double until = Time.realtimeSinceStartupAsDouble + limit;
             bool captured = false;
             while (client.Busy && Time.realtimeSinceStartupAsDouble < until)
             {
@@ -143,6 +148,7 @@ namespace Yining
                 }
                 yield return null;
             }
+            Debug.Log($"YINING_SPEECH source={client.SpeechLabel} elapsed={Time.realtimeSinceStartupAsDouble + limit - until:F2}");
             Debug.Log($"YINING_TURN {text} id={client.LastTurnId} provider={client.Provider} target={client.LastTargetId} status={client.LastActionStatus} reply={client.Subtitle} error={client.Error}");
             Require(!client.Busy && client.Error == "" && client.State == DialogueState.Idle, "turn recovery");
             Require(client.SubtitleOnly == (phase == "silent"), "unexpected speech fallback");
@@ -159,7 +165,14 @@ namespace Yining
             Debug.Log("YINING_MODE " + FindAnyObjectByType<YiningPlayer>().Mode);
             Capture("room-" + phase);
             yield return null;
-            if (phase == "dates")
+            if (phase == "conversation")
+            {
+                yield return Turn("那隻貓抱枕也太可愛了吧，牠有名字嗎？");
+                Require(client.Provider.StartsWith("chat:", StringComparison.Ordinal) &&
+                    !string.IsNullOrWhiteSpace(client.Subtitle), "model response");
+                Capture("conversation");
+            }
+            else if (phase == "dates")
             {
                 var ui = FindAnyObjectByType<DialogueView>();
                 var opening = ui.OpenDates();
@@ -174,7 +187,7 @@ namespace Yining
                 var camera = Camera.main.transform;
                 var original = camera.rotation;
                 camera.LookAt(item.GetComponentInChildren<Collider>().bounds.center);
-                double deadline = Time.realtimeSinceStartupAsDouble + 15;
+                double deadline = Time.realtimeSinceStartupAsDouble + (FullVoice ? 45 : 15);
                 bool captured = false;
                 while (client.Date.stories == 0 && Time.realtimeSinceStartupAsDouble < deadline)
                 {
@@ -187,6 +200,8 @@ namespace Yining
                     yield return null;
                 }
                 camera.rotation = original;
+                Debug.Log($"YINING_SPEECH source={client.SpeechLabel} heard={client.Date.stories}");
+                Require(!client.SubtitleOnly, "gaze voice unavailable");
                 Require(client.Date.stories == 1 && client.LastTargetId == item.Id, "gaze " + client.Error);
                 yield return null;
                 Capture("date-story");

@@ -8,13 +8,16 @@ using UnityEngine;
 
 namespace Yining
 {
-    /// <summary>本机 Windows WAV 或 Azure 代理。流式合成必须收到完整的结束帧。</summary>
+    /// <summary>本机神经语音、Windows WAV 或 Azure 代理。流式合成必须收到完整的结束帧。</summary>
     public sealed class LocalSpeech : ISpeechPlaybackProvider
     {
         [Serializable] sealed class Payload
         {
             public string text;
             public string locale;
+            public string tone;
+            public float rate;
+            public float pitch;
         }
 
         readonly string endpoint;
@@ -36,7 +39,8 @@ namespace Yining
         CancellationTokenSource active;
         AudioSource playing;
         public event Action<SpeechPlaybackEvent> Playback;
-        public string Label => localeOverride == null ? "語音合成 zh-TW" : "Windows zh-CN";
+        string localLabel = "本機語音";
+        public string Label => localeOverride == null ? "語音合成 zh-TW" : localLabel;
 
         public bool Supports(string locale, string profile) => profile == "default" &&
             (locale == "zh-TW" || locale == "zh-CN");
@@ -73,17 +77,33 @@ namespace Yining
                 var json = JsonUtility.ToJson(new Payload
                 {
                     text = request.Text,
-                    locale = localeOverride ?? request.Locale
+                    locale = localeOverride ?? request.Locale,
+                    tone = string.IsNullOrEmpty(request.Tone) ? "gentle" : request.Tone,
+                    rate = Mathf.Clamp(request.Rate, .5f, 2f),
+                    pitch = Mathf.Clamp(request.Pitch, .5f, 2f)
                 });
                 using var body = new StringContent(json, Encoding.UTF8, "application/json");
                 using var message = new HttpRequestMessage(HttpMethod.Post, endpoint)
                 {
                     Content = body
                 };
-                if (streaming) message.Headers.Add("X-Yining-Frames", "1");
+                if (streaming || localeOverride != null)
+                    message.Headers.Add("X-Yining-Frames", "1");
                 using var response = await http.SendAsync(
                     message, HttpCompletionOption.ResponseHeadersRead, cts.Token);
                 response.EnsureSuccessStatusCode();
+
+                if (localeOverride != null)
+                {
+                    streaming = response.Content.Headers.ContentType?.MediaType == "application/x-yining-pcm";
+                    localLabel = "Windows 備用語音";
+                    if (response.Headers.TryGetValues("X-Yining-Voice", out var engines))
+                        foreach (string engine in engines)
+                        {
+                            if (engine == "kokoro") localLabel = "Kokoro 本機語音";
+                            if (engine == "directed") localLabel = "情感語音";
+                        }
+                }
 
                 SpeechBuffer buffer = null;
                 if (streaming)
@@ -123,7 +143,8 @@ namespace Yining
                 playing = voice;
                 voice.clip = clip;
                 voice.loop = false;
-                voice.pitch = Mathf.Clamp(request.Rate, .5f, 2f);
+                // Timing and pitch are already in the waveform. Gain belongs to the player.
+                voice.pitch = 1f;
                 voice.volume = Mathf.Clamp01(request.Volume);
                 voice.Play();
 
@@ -262,7 +283,7 @@ namespace Yining
             var samples = new float[size / 2];
             for (int i = 0; i < samples.Length; i++)
                 samples[i] = BitConverter.ToInt16(bytes, offset + i * 2) / 32768f;
-            var clip = AudioClip.Create("Windows local speech", samples.Length / channels, channels, rate, false);
+            var clip = AudioClip.Create("Yining local speech", samples.Length / channels, channels, rate, false);
             if (!clip.SetData(samples, 0))
             {
                 UnityEngine.Object.Destroy(clip);

@@ -1,0 +1,111 @@
+"""Use synthetic PCM for protocol tests. No model, device or recording required."""
+
+import asyncio
+import io
+import os
+import struct
+import wave
+from threading import BoundedSemaphore
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from yining_agent import speech
+from yining_agent.api import LocalSpeech, LocalStream, create_app
+from yining_agent.providers import MockProvider
+
+
+def test_delivery_preserves_personality_and_mandarin_breaks():
+    bright = speech.delivery(SimpleNamespace(tone="bright", rate=1.05, weight=.9))
+    soft = speech.delivery(SimpleNamespace(tone="soft", rate=.92, weight=.9))
+    assert soft.volume < bright.volume <= 1
+    assert soft.pitch < 1 < bright.pitch
+    start, end = speech.phrases("欸，你記得這本書啊？我以為你早忘了。")
+    assert start == "欸，你記得這本書啊？" and end == "我以為你早忘了。"
+    assert speech.pace(bright, start, 0)[0] > speech.pace(bright, end, 1)[0]
+    assert speech.pace(soft, "等一下…", 0)[2] > speech.pace(soft, end, 0)[2]
+
+
+def test_voice_request_is_closed():
+    assert LocalSpeech(text="你好", locale="zh-CN").pitch == 1
+    for bad in ({"tone": "<voice>"}, {"rate": 0}, {"pitch": float("nan")}, {"speaker": 2}):
+        with pytest.raises(ValueError):
+            LocalSpeech(text="你好", locale="zh-CN", **bad)
+
+
+def test_error_mid_playback_cannot_look_like_success():
+    def broken():
+        yield bytes(16)
+        raise RuntimeError()
+    frames = speech.frames(bytes(8), broken())
+    assert next(frames) == struct.pack("<I", 8) + bytes(8)
+    assert next(frames) == struct.pack("<I", 16) + bytes(16)
+    with pytest.raises(RuntimeError):
+        next(frames)
+
+
+def test_disconnect_releases_synthesis():
+    lease = BoundedSemaphore(1)
+    lease.acquire()
+    stream = LocalStream(iter([bytes(10)]), lease)
+
+    async def abort(event):
+        raise RuntimeError("disconnect")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(stream({"type": "http", "asgi": {"spec_version": "2.4"}}, None, abort))
+    assert lease.acquire(blocking=False)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Local speech is opt-in on Windows")
+def test_voice_negotiates_wave_or_frames(tmp_path, monkeypatch):
+    monkeypatch.setattr(speech, "installed", lambda: True)
+    monkeypatch.setattr(speech, "preload", lambda: None)
+    monkeypatch.setattr(speech, "render", lambda body: iter([bytes(5000), bytes(320)]))
+    with TestClient(create_app(tmp_path / "db", provider=MockProvider(), local_voice=True)) as client:
+        body = dict(text="你還記得這本書？我以為你快忘了。", locale="zh-CN")
+        for _ in range(2):
+            r = client.post("/v1/speech", json=body, headers={"X-Yining-Frames": "1"})
+            assert r.headers["x-yining-voice"] == "kokoro"
+            assert r.headers["content-type"] == "application/x-yining-pcm"
+            assert r.content == b"".join(speech.frames(bytes(5000), iter([bytes(320)])))
+        r = client.post("/v1/speech", json=body)
+        with wave.open(io.BytesIO(r.content)) as audio:
+            assert audio.getparams()[:4] == (1, 2, 24000, 2660)
+        assert r.headers["cache-control"] == "no-store"
+        assert client.post("/v1/speech", json=dict(body, rate=8)).status_code == 422
+
+
+def test_performance_instructions_separate_from_dialogue():
+    calls = []
+
+    def perform(line, instruction):
+        calls.append((line, instruction))
+        return bytes(4800)
+
+    for mood in ("serious", "bright"):
+        body = LocalSpeech(text="這個你還記得啊？", locale="zh-CN", tone=mood)
+        audio = speech.directed_voice(perform, body)
+        assert audio[:4] == b"RIFF"
+    assert calls[0][0] == calls[1][0] and calls[0][1] != calls[1][1]
+    assert calls[0][0] not in calls[0][1]
+    with pytest.raises(ValueError):
+        speech.directed_voice(lambda *_: bytes(3), body)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows voice opt-in")
+def test_explicit_performance_voice_and_local_recovery(tmp_path, monkeypatch):
+    monkeypatch.delenv("YINING_VOICE_ENGINE", raising=False)
+    monkeypatch.setattr(speech, "installed", lambda: True)
+    monkeypatch.setattr(speech, "preload", lambda: None)
+    monkeypatch.setattr(speech, "render", lambda _: iter([bytes(960)]))
+    provider = MockProvider()
+    provider.speech_renderer = lambda text, direction: bytes(4800)
+    with TestClient(create_app(tmp_path / "db", provider=provider, local_voice=True)) as client:
+        line = dict(text="你還記得啊？", locale="zh-CN", tone="curious")
+        r = client.post("/v1/speech", json=line)
+        assert r.headers["x-yining-voice"] == "directed"
+        assert r.headers["content-type"] == "audio/wav"
+        provider.speech_renderer = lambda *_: b""
+        assert client.post("/v1/speech", json=line).headers["x-yining-voice"] == "kokoro"

@@ -391,8 +391,10 @@ namespace Yining
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
                 await speech.PlayAsync(request, character.Voice, timeout.Token);
             }
-            catch (Exception) when (!token.IsCancellationRequested)
+            catch (Exception error) when (!token.IsCancellationRequested)
             {
+                // The exception message can contain user text or a service address.
+                Debug.LogWarning($"YINING_SPEECH fallback={error.GetType().Name} provider={speech.Label}");
                 speech.Stop();
                 SubtitleOnly = true;
                 PlayReplyGesture();

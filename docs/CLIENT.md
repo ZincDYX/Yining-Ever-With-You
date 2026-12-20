@@ -46,13 +46,13 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 
 ## Windows 本機語音
 
-`.\scripts\play.ps1 -LocalVoice` 啟用 Windows OneCore 的 Microsoft Huihui，使用 zh-CN 聲線朗讀繁體字幕。切換語音設定前先停止原有服務。若分開啟動，請在服務端執行 `.\scripts\start-agent.ps1 -LocalVoice`，播放器端執行 `.\scripts\play.ps1 -NoAgent -LocalVoice`。可用下列命令查詢已安裝的聲線。
+`.\scripts\play.ps1 -LocalVoice` 啟用[本機語音](TTS.md)。安裝語音包後優先使用 Kokoro，否則使用 Windows OneCore 的 Microsoft Huihui。切換語音設定前先停止原有服務。若分開啟動，請在服務端執行 `.\scripts\start-agent.ps1 -LocalVoice`，播放器端執行 `.\scripts\play.ps1 -NoAgent -LocalVoice`。可用下列命令查詢已安裝的聲線。
 
 ```powershell
 powershell.exe -NoProfile -File scripts\speech-local.ps1 -ListVoices
 ```
 
-本機合成只在顯式啟用時接受文字。Agent 透過標準輸入傳給固定腳本，產生的 WAV 留在記憶體。Unity 的 LocalSpeech 解碼 PCM16 後交給角色的 AudioSource。缺少聲線或合成失敗時保留字幕。按 V 使用本機麥克風。僅字幕的故事不會標記為已聽完。
+本機合成只在顯式啟用時接受文字。神經語音在 Agent 內合成，Windows 備用語音透過標準輸入傳給固定腳本，音訊只留在記憶體。Unity 的 LocalSpeech 解碼 PCM16 後交給角色的 AudioSource。缺少聲線或合成失敗時保留字幕。按 V 使用本機麥克風。僅字幕的故事不會標記為已聽完。
 
 ## 自訂語音服務
 

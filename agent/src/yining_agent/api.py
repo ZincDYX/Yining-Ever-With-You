@@ -10,7 +10,8 @@ from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .contracts import (ACTIONS, ROOT, ActionResult, Data, Id, Receipt, Session,
@@ -18,7 +19,7 @@ from .contracts import (ACTIONS, ROOT, ActionResult, Data, Id, Receipt, Session,
 from .coordinator import Coordinator, scrub
 from .memory import MemoryStore
 from .providers import configured_provider
-from . import dates
+from . import dates, speech
 from .story import ACTIVE, DateCommand, DateView, Heard, parse_content
 
 
@@ -29,6 +30,24 @@ class Edit(Data):
 class LocalSpeech(Data):
     text: Text
     locale: Literal["zh-CN"]
+    tone: Id = "gentle"
+    rate: float = Field(default=1, ge=.5, le=2)
+    pitch: float = Field(default=1, ge=.5, le=2)
+
+
+class LocalStream(StreamingResponse):
+    """Transfer the single synthesizer lease to the response until EOF or disconnect."""
+
+    def __init__(self, frames, lease):
+        self.lease = lease
+        super().__init__(frames, media_type="application/x-yining-pcm",
+                         headers={"X-Yining-Voice": "kokoro"})
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.lease.release()
 
 
 class Clear(Data):
@@ -54,14 +73,38 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     local_voice_enabled = os.name == "nt" and (
         os.getenv("YINING_LOCAL_VOICE") == "1" if local_voice is None else local_voice)
 
+    if local_voice_enabled and speech.installed():
+        speech.preload()
+
     @app.post("/v1/speech")
-    def speak(body: LocalSpeech):
+    def speak(body: LocalSpeech, request: Request):
         """Synthesize locally when explicitly enabled on Windows. No uploaded audio."""
         if not local_voice_enabled:
             raise HTTPException(503, "speech_disabled")
         if not voice.acquire(blocking=False):
             raise HTTPException(429, "speech_busy")
+        transfer = False
         try:
+            renderer = getattr(selected, "speech_renderer", None)
+            if renderer and os.getenv("YINING_VOICE_ENGINE") != "windows":
+                try:
+                    return Response(speech.directed_voice(renderer, body), media_type="audio/wav",
+                                    headers={"X-Yining-Voice": "directed"})
+                except (OSError, RuntimeError, ValueError):
+                    pass
+            if speech.installed():
+                try:
+                    chunks = speech.render(body)
+                    first = next(chunks)
+                    if request.headers.get("X-Yining-Frames") == "1" and len(list(speech.phrases(body.text))) > 1:
+                        response = LocalStream(speech.frames(first, chunks), voice)
+                        transfer = True
+                        return response
+                    return Response(speech.wav(first + b"".join(chunks)), media_type="audio/wav",
+                                    headers={"X-Yining-Voice": "kokoro"})
+                except speech.UNAVAILABLE:
+                    # Only fall back before playback starts. Never replay a half-spoken line.
+                    pass
             shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
             proc = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-File",
                                    str(ROOT / "scripts/speech-local.ps1")],
@@ -71,11 +114,12 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             wav = base64.b64decode(proc.stdout.strip(), validate=True)
             if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
                 raise ValueError("invalid_wave")
-            return Response(wav, media_type="audio/wav")
+            return Response(wav, media_type="audio/wav", headers={"X-Yining-Voice": "windows"})
         except (OSError, ValueError, subprocess.SubprocessError):
             raise HTTPException(503, "speech_unavailable") from None
         finally:
-            voice.release()
+            if not transfer:
+                voice.release()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):

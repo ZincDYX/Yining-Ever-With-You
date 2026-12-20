@@ -6,7 +6,8 @@ from datetime import datetime
 from uuid import uuid4
 
 from .contracts import (ACTIONS, CATALOG, RULES, Expression, Gaze, Intent,
-                        PlannedAction, Proposal, SpeechStyle, TurnPlan, TurnRequest)
+                        PlannedAction, Proposal, TurnPlan, TurnRequest)
+from .speech import delivery
 from .memory import MemoryRecord, normalize, parse_statement
 from .memory.retrieval import historical_preference
 from .psychology import classify
@@ -225,7 +226,7 @@ def present(req, p, e, provider):
         provider=provider, expression=Expression(preset=e.preset, weight=e.weight,
                                                  transition_seconds=e.transition_seconds),
         gesture="wave" if p.speech_before == GREET else gesture,
-        gaze=Gaze(kind=e.gaze), speech_style=SpeechStyle(tone=e.tone, rate=e.rate),
+        gaze=Gaze(kind=e.gaze), speech_style=delivery(e),
         memory_refs=p.memory_refs, speech_before=p.speech_before,
         actions=[PlannedAction(**a.model_dump(), action_id=uuid4().hex,
                                timeout_seconds=execution_timeout(req, a.target_id)) for a in p.actions],

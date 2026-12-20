@@ -17,14 +17,15 @@ git clone https://github.com/ZincDYX/Yining-Ever-With-You.git
 Set-Location Yining-Ever-With-You
 .\scripts\setup.ps1
 .\scripts\setup-voice.ps1
+.\scripts\setup-speech.ps1
 .\scripts\unity.ps1 build
 .\scripts\play.ps1
 ```
 
-If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the full path of that version's `Unity.exe` before building. Close running Editors before batch commands. The committed scene is ready. Subsequent visits only need `.\scripts\play.ps1`. The launcher requires a Chat Completions model. Keep the window open during play. Speech setup uses Python 3.13 and downloads Whisper base. For keyboard input only, skip setup-voice and disable the microphone in the launcher.
+If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the full path of that version's `Unity.exe` before building. Close running Editors before batch commands. The committed scene is ready. Subsequent visits only need `.\scripts\play.ps1`. The launcher requires a Chat Completions model. Keep the window open during play. Microphone setup uses Python 3.13 and downloads Whisper base. The optional setup-speech step installs Kokoro Mandarin in the Agent environment and downloads a 365 MB archive. For keyboard input only, skip setup-voice and disable the microphone in the launcher.
 
 - Press **T**, enter `我喜歡烏龍茶` and press Enter. Try `推薦喝什麼`, `我們約好在遊戲裡一起看書`, `一起看第一本書吧` and `切換燈`. After restarting ask `上次看了什麼書？`. Send `我現在更喜歡紅茶` and repeat the recommendation. The UI uses Traditional Chinese.
-- WASD moves, right drag turns, Home returns, left click selects an object for eight seconds. F2 opens memory management, Esc interrupts or opens the menu. Hold **V** to speak. Release, check the transcript and press Enter. The launcher defaults to [local Whisper](docs/ASR.md) and [Windows zh-CN synthesis](docs/CLIENT.md). [Azure speech](docs/TTS.md) is optional and sends spoken lines to Azure.
+- WASD moves, right drag turns, Home returns, left click selects an object for eight seconds. F2 opens memory management, Esc interrupts or opens the menu. Hold **V** to speak. Release, check the transcript and press Enter. The launcher defaults to [local Whisper](docs/ASR.md) and [offline Mandarin synthesis](docs/TTS.md) with Windows as a backup. [Azure speech](docs/TTS.md) is optional and sends spoken lines to Azure.
 - `.\scripts\play.ps1 -Sim` or F6 enables simulated aiming with Space. `.\scripts\play.ps1 -XR` requests PCVR with an active OpenXR runtime. Planned controls use the right trigger and grip, left stick and left primary button. Headset and controller support is unverified.
 - Text only with a separate simulated world and save file is available via `.\scripts\start-agent.ps1 -Cli`. Type `/list`, `/clear` or `/quit`. For the Editor, run `.\scripts\start-agent.ps1` in one terminal and `.\scripts\unity.ps1 open` in another. Play `Assets/Scenes/YiningDemo.unity`. Use `CharacterTest.unity` for isolated character controls.
 

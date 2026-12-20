@@ -68,7 +68,7 @@ class Window:
         self.line()
         voices = self.row()
         self.checkbox(voices, "按住 V 说话 · 本地 Whisper", self.mic).pack(side="left")
-        self.checkbox(voices, "Azure 云端朗读" if self.azure else "Windows 本地朗读", self.audio).pack(side="right")
+        self.checkbox(voices, "Azure 云端朗读" if self.azure else "本地语音 · 离线", self.audio).pack(side="right")
         self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
         self.checkbox(self.form, "允许长期记住生活细节，例如宠物、爱好和愿望", self.notes).pack(anchor="w")
