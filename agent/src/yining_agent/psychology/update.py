@@ -75,6 +75,10 @@ class StateUpdater:
         repair = positive if confirmed and event.kind in ("clarification", "denial", "apology") else 0
         if confirmed:
             delta = {"betrayal": -.31, "recall": .055, "apology": .025}.get(event.kind, 0.)
+            if event.evaluated:
+                # Evidence places a ceiling on trust impact, subjective appraisal
+                # determines its magnitude. Unconfirmed perceptions cannot move trust.
+                delta *= .4 + .6 * evidence
             relation["trust"] = _clip(relation["trust"] + delta)
         if confirmed and event.kind in ("breach", "fulfillment"):
             relation["trust"] = _clip(relation["trust"] + g.trust * (positive - loss))
@@ -83,12 +87,15 @@ class StateUpdater:
         uncertainty = event.relationship_relevance * event.intensity * (1 - event.certainty)
         threat = {"none": 0.0, "uncertain": uncertainty,
                   "confirmed": loss if confirmed else uncertainty}[event.relation_threat]
+        if event.evaluated:
+            # A belief can produce worry, never a confirmed accusation.
+            threat = event.perceived_threat * event.intensity * event.relationship_relevance
         jc = _clip(relation["cognitive_jealousy"] + g.cognitive * trait * threat - g.clear * repair)
         mix = threat * (g.direct_threat + (1 - g.direct_threat) * jc)
         je = _clip(relation["emotional_jealousy"] + g.emotional * mix - g.relief * repair)
         relation.update(cognitive_jealousy=jc, emotional_jealousy=je)
-        uncertain_threat = threat if event.relation_threat == "uncertain" else 0
-        blame = event.perceived_responsibility if confirmed else 0
+        uncertain_threat = threat if event.relation_threat == "uncertain" or (event.evaluated and not confirmed) else 0
+        blame = event.perceived_responsibility if confirmed or event.kind == "impression" else 0
         control = event.coping_potential
         surprise = event.intensity if event.kind == "surprise" else uncertain_threat
         changes = {

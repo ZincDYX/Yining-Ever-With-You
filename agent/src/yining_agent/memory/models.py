@@ -76,10 +76,28 @@ class ObservedEvent(StrictModel):
     source_kind: Identifier
 
 
+class Perspective(StrictModel):
+    """Model appraisal, never testimony or permission to act."""
+    relevance: Unit
+    valence: float = Field(ge=-1, le=1)
+    certainty: Unit
+    agency: Unit
+    coping: Unit
+    intensity: Unit
+    threat: Unit
+    reserve: Unit
+    belief: str = Field(max_length=90)
+    goal: str = Field(max_length=90)
+    open_question: str = Field(max_length=90)
+    page_choice: Literal["none", "keep", "revise"]
+    date: int = Field(ge=0)
+
+
 class MemoryRecord(StrictModel):
+    perspective: Perspective | None = None
     id: Identifier
     profile_id: Identifier
-    kind: Literal["preference", "episode", "relationship", "hypothesis", "note"]
+    kind: Literal["preference", "episode", "relationship", "hypothesis", "note", "reflection"]
     key: Identifier
     value: str = Field(min_length=1, max_length=128)
     content: str = Field(min_length=1, max_length=300)

@@ -20,6 +20,7 @@ from .coordinator import Coordinator, scrub
 from .memory import MemoryStore
 from .providers import configured_provider
 from . import dates, speech
+from .contracts import Presentation
 from .story import ACTIVE, DateCommand, DateView, Heard, parse_content
 
 
@@ -181,6 +182,10 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             view = dates.transition(core, db, body)
             core.dialogue.forget(body.profile_id)
             return view
+
+    @app.post("/v1/presentation")
+    def presentation(body: Presentation):
+        return {"accepted": core.dialogue.working.present(body)}
 
     @app.post("/v1/dates/heard")
     def confirm_line(body: Heard):

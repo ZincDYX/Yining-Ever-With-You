@@ -238,7 +238,7 @@ class MemoryStore(Database):
         if cur.rowcount:
             removed = {memory_id}
             for item in reversed(self._all(db, profile_id)):
-                if item.kind == "relationship" and removed.intersection(item.related_event_ids):
+                if item.kind in ("relationship", "reflection") and removed.intersection(item.related_event_ids):
                     db.execute("DELETE FROM mem_records WHERE id=? AND profile_id=?", (item.id, profile_id))
                     removed.add(item.id)
         return cur.rowcount > 0

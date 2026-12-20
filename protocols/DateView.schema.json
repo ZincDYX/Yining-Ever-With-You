@@ -3,6 +3,16 @@
   "$id": "urn:yining:1.0:DateView",
   "additionalProperties": false,
   "properties": {
+    "edition": {
+      "default": "original",
+      "enum": [
+        "original",
+        "keep",
+        "revise"
+      ],
+      "title": "Edition",
+      "type": "string"
+    },
     "day": {
       "title": "Day",
       "type": "integer"

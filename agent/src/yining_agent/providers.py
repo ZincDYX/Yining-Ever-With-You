@@ -192,6 +192,9 @@ class ChatProvider:
                 return schema.model_validate(data)
             return schema.model_validate_json(content)
 
+    async def perform(self, schema, instruction, packet):
+        return await self._call(schema, instruction, packet)
+
     async def interpret(self, player, recent, scene):
         schema_hint = ("\npreference 只能填空字串或一個值 " + encode(PREFERENCES) +
                        '\n玩家自述穩定喜好時必須保存。例「我平常偏愛看漫畫」應輸出 '

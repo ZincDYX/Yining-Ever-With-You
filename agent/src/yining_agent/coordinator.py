@@ -16,6 +16,7 @@ from .planning import MISSING, grounded, present, say, validate
 from .psychology import Psychology, classify
 from . import dates
 from .dialogue import Dialogue
+from .working import reflection
 from .story import ACTIVE
 
 
@@ -104,14 +105,23 @@ class Coordinator:
             if any(m.key == topic and m.value == event for m in self.store.list(db, req.profile_id)):
                 event = None
         state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
-                               parent=prior.id if event and prior else None, interpret_text=decision is None)
+                               parent=prior.id if event and prior else None, interpret_text=decision is None,
+                               contested=bool(decision and decision.contested))
+        if decision and decision.mind and self.mode == "FullSystem":
+            reflection(db, self.store, req, decision, self.provider.notes)
+            state = self.psy.state(db, req.profile_id)
         expression = self.psy.express(state)
         if (decision is not None and self.mode == "FullSystem" and decision.event
                 and not decision.action and req.input.source not in ("point", "gaze")):
             expression = relationship_delivery(state, expression, self.psy.events(db, req.profile_id), req.turn_id)
+        if decision and decision.direction:
+            expression = expression.model_copy(update=decision.direction)
         return op, state, expression
 
     async def turn(self, req: TurnRequest) -> TurnPlan:
+        if req.input.source == "ambient" and (not req.date_number or req.world.senses is None
+                or self.mode != "FullSystem" or not getattr(self.provider, "semantic", False)):
+            conflict("ambient_requires_live_date")
         if getattr(self.provider, "semantic", False):
             return await self.dialogue.turn(req)
         started = time.perf_counter()

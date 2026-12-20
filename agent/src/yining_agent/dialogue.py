@@ -12,6 +12,7 @@ from .planning import present, say, validate
 from .providers import layers
 from .psychology.policy import PERFORMANCE
 from .story import ACTIVE
+from .working import WorkingSet
 
 
 def elapsed(start):
@@ -45,10 +46,12 @@ def error_code(exc):
 class Dialogue:
     def __init__(self, core):
         self.core = core
+        self.working = WorkingSet()
         self.history = OrderedDict()
         self.lock = Lock()
 
     def forget(self, profile):
+        self.working.forget(profile)
         with self.lock:
             self.history.pop(profile, None)
 
@@ -83,6 +86,9 @@ class Dialogue:
 
     async def draft(self, req, trace):
         core = self.core
+        if req.world.senses is not None and core.mode == "FullSystem":
+            from . import acting
+            return await acting.draft(self, req, trace, check_pending)
         passive = req.input.source in ("point", "gaze")
         player, profile = ("" if passive else req.input.text), req.profile_id
         recent, last_id = self.recent(req)
@@ -284,6 +290,13 @@ class Dialogue:
                     op, state, expression = core.evidence(db, req, decision=decision)
                     trace["phase"] = "done"
             plan = present(req, proposal, expression, label)
+            if not trace["error"] and decision.embodied:
+                plan.initiative = trace.get("presented", "speak")
+                if trace.get("presented") in ("wait", "watch"):
+                    plan.speech_before = ""
+                if trace.get("look"):
+                    plan.gaze.kind, plan.gaze.target_id = "object", trace["look"]
+                self.working.add(req, plan, decision)
             changes = {k: round(v - before.relationship[k], 5) for k, v in state.relationship.items()}
             trace.update(provider=label, operation=op, strategy=expression.strategy,
                          relationship_delta=changes, story_event=decision.event, constraint=decision.reason,
@@ -291,7 +304,7 @@ class Dialogue:
             trace["summary"] = (f"{label} / {decision.event or '-'} / {op} / {expression.strategy}"
                                 f" / {len(plan.memory_refs)} refs / {trace['elapsed_ms']} ms")
             core.finish(db, req, plan, trace)
-            if (not trace["error"] and req.input.source in ("text", "asr")
+            if (not trace["error"] and not decision.embodied and req.input.source in ("text", "asr")
                     and decision.reason not in ("review_declined", "unreliable_input")):
                 self.remember(req, plan, decision)
             return plan

@@ -131,6 +131,7 @@ class DateCommand(Session):
 
 
 class DateView(Data):
+    edition: Literal["original", "keep", "revise"] = "original"
     day: int
     phase: Literal["new", "playing", "ended", "finished"]
     opening: str

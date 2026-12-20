@@ -106,7 +106,21 @@ class WorldObject(Data):
     position: Vector
 
 
+class Senses(Data):
+    """Measured by the client. No free text or claims about player intentions."""
+    focus: Id | Literal[""] = ""
+    dwell: float = Field(default=0, ge=0, le=3600)
+    revisits: int = Field(default=0, ge=0, le=999)
+    idle: float = Field(default=0, ge=0, le=3600)
+    distance: float = Field(default=0, ge=0, le=100)
+    motion: float = Field(default=0, ge=-100, le=100)
+    page: int = Field(default=0, ge=0, le=3)
+    flips: int = Field(default=0, ge=0, le=999)
+    interrupted: bool = False
+
+
 class WorldSnapshot(Data):
+    senses: Senses | None = None
     revision: int = Field(ge=0)
     player_position: Vector
     character_position: Vector
@@ -124,7 +138,7 @@ class WorldSnapshot(Data):
 
 class TurnInput(Data):
     text: Text
-    source: Literal["text", "asr", "gaze", "point"]
+    source: Literal["text", "asr", "gaze", "point", "ambient"]
     confidence: Unit | None = None
     timestamp: AwareDatetime | None = None
 
@@ -141,6 +155,12 @@ class TurnRequest(Session):
     turn_id: Id
     input: TurnInput
     world: WorldSnapshot
+
+
+class Presentation(Session):
+    turn_id: Id
+    complete: bool
+    characters: int = Field(ge=0, le=600)
 
 
 class Expression(Data):
@@ -179,6 +199,7 @@ class PlannedAction(Intent):
 
 
 class TurnPlan(Data):
+    initiative: Literal["wait", "watch", "offer", "speak"] = "speak"
     protocol_version: Literal["1.0"] = "1.0"
     turn_id: Id
     plan_id: Id
@@ -189,7 +210,7 @@ class TurnPlan(Data):
     gaze: Gaze
     speech_style: SpeechStyle
     actions: list[PlannedAction]
-    speech_before: Text
+    speech_before: str = Field(max_length=600)
     memory_refs: list[Id]
     follow_up_policy: Literal["on_result", "none"]
 

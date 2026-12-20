@@ -73,10 +73,121 @@
       ],
       "title": "ObservedEvent",
       "type": "object"
+    },
+    "Perspective": {
+      "additionalProperties": false,
+      "description": "Model appraisal, never testimony or permission to act.",
+      "properties": {
+        "relevance": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Relevance",
+          "type": "number"
+        },
+        "valence": {
+          "maximum": 1,
+          "minimum": -1,
+          "title": "Valence",
+          "type": "number"
+        },
+        "certainty": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Certainty",
+          "type": "number"
+        },
+        "agency": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Agency",
+          "type": "number"
+        },
+        "coping": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Coping",
+          "type": "number"
+        },
+        "intensity": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Intensity",
+          "type": "number"
+        },
+        "threat": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Threat",
+          "type": "number"
+        },
+        "reserve": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Reserve",
+          "type": "number"
+        },
+        "belief": {
+          "maxLength": 90,
+          "title": "Belief",
+          "type": "string"
+        },
+        "goal": {
+          "maxLength": 90,
+          "title": "Goal",
+          "type": "string"
+        },
+        "open_question": {
+          "maxLength": 90,
+          "title": "Open Question",
+          "type": "string"
+        },
+        "page_choice": {
+          "enum": [
+            "none",
+            "keep",
+            "revise"
+          ],
+          "title": "Page Choice",
+          "type": "string"
+        },
+        "date": {
+          "minimum": 0,
+          "title": "Date",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "relevance",
+        "valence",
+        "certainty",
+        "agency",
+        "coping",
+        "intensity",
+        "threat",
+        "reserve",
+        "belief",
+        "goal",
+        "open_question",
+        "page_choice",
+        "date"
+      ],
+      "title": "Perspective",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "properties": {
+    "perspective": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Perspective"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "id": {
       "pattern": "^[\\w:.-]{1,128}$",
       "title": "Id",
@@ -93,7 +204,8 @@
         "episode",
         "relationship",
         "hypothesis",
-        "note"
+        "note",
+        "reflection"
       ],
       "title": "Kind",
       "type": "string"

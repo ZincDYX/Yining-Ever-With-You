@@ -11,7 +11,7 @@ from yining_agent import contracts as c
 from yining_agent.story import DateSettings, StoryBook, DateCommand, DateView, Heard
 from yining_agent.semantic import AttributionEdit, Interpretation, Reaction, Recommendation, Verdict
 
-schemas = [c.TurnRequest, c.TurnPlan, c.ActionResult, c.Receipt, c.Proposal, c.ASRResult,
+schemas = [c.Presentation, c.TurnRequest, c.TurnPlan, c.ActionResult, c.Receipt, c.Proposal, c.ASRResult,
            c.SpeechRequest, c.SpeechPlaybackEvent, c.Character, c.Scenario, c.Behavior,
            c.Catalog, c.ActionSettings, DateSettings, StoryBook, DateCommand, DateView, Heard,
            Interpretation, Reaction, Recommendation, Verdict, AttributionEdit]

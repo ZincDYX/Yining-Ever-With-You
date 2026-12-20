@@ -21,7 +21,7 @@ def eligible(records, frame, decision, now, notes):
                 and m.status == "superseded" and m.expires_at is None))]
 
 
-async def retrieve(provider, player, frame, decision, records, trace):
+async def retrieve(provider, player, frame, decision, records, trace, *, expanded=False):
     if not records:
         trace.update(retriever="empty", pool_size=0)
         return []
@@ -44,6 +44,14 @@ async def retrieve(provider, player, frame, decision, records, trace):
     if len(records) > POOL_LIMIT:
         first = ranked[:POOL_LIMIT // 2]
         pool = (first + [m for m in records if m not in first])[:POOL_LIMIT]
+    if expanded:
+        # Reserve semantic, temporal and linked candidates before applying a lexical cutoff.
+        # Small profiles get complete semantic coverage, even with no overlapping characters.
+        anchors = {r.id for r in ranked[:8]}
+        linked = [r for r in records if anchors.intersection(r.related_event_ids)]
+        pools = [ranked[:32], records[:16], linked[:16], records[::max(1, len(records) // 48)], records]
+        by_id = {r.id: r for group in pools for r in group}
+        pool = list(by_id.values())[:128]
     trace.update(retriever="model_query", pool_size=len(pool))
     rerank = getattr(provider, "rerank", None)
     if query and callable(rerank):
@@ -57,6 +65,12 @@ async def retrieve(provider, player, frame, decision, records, trace):
         pool = [m for m, s in ordered if s >= .01 or any(priority(m))]
     if decision.prior and decision.prior in records:
         pool = [decision.prior] + [m for m in pool if m.id != decision.prior.id]
+    if expanded:
+        # Keep temporal order available to the writer even on a weak lexical match.
+        for m in records[:4]:
+            if m not in pool[:8]:
+                pool.insert(min(len(pool), 6), m)
+        return list({m.id: m for m in pool}.values())[:10]
     return pool[:CONTEXT_LIMIT]
 
 

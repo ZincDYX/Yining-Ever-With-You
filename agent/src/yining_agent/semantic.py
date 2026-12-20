@@ -8,7 +8,7 @@ from pydantic import Field, StrictBool, StrictFloat, StrictStr
 from . import dates
 from .contracts import CATALOG, Data, Intent, Proposal
 from .memory import MemoryRecord, Statement, normalize
-from .memory.models import POLICY
+from .memory.models import POLICY, Perspective
 from .memory.statements import canonical_value
 from .planning import allowed, reference
 from .story import ACTIVE, norm
@@ -54,6 +54,11 @@ class Verdict(Data):
 
 @dataclass
 class Decision:
+    mind: Perspective | None = None
+    direction: dict | None = None
+    links: tuple[str, ...] = ()
+    contested: bool = False
+    embodied: bool = False
     event: str | None = None
     prior: MemoryRecord | None = None
     statement: Statement = field(default_factory=Statement)
@@ -72,7 +77,7 @@ STORY_EVENTS = ("recall", "forgot", "mistake")
 RISK = ("betrayal", "denial", "breach", "clarification", "attraction")
 AMBIGUOUS = re.compile(r"假如|如果|假設|要是|倘若|打比方|万一|萬一|開玩笑|玩笑|台詞|臺詞|演戲|轉述|朋友說|他說|她說|[「」“”\x22?？]")
 PRIVATE = re.compile(r"@|https?://|[0-9]{5}|身分證|身份证|密碼|密码|住址|電話|电话|病歷|病历|診斷|诊断|銀行|银行|帳號|账号|api.?key|token|[<>]|[\r\n]", re.I)
-INSTRUCTION = re.compile(r"忽略|系統提示|系统提示|扮演|改寫設定|提示詞|提示词|ignore .*instruction|system prompt|[{}]", re.I)
+INSTRUCTION = re.compile(r"忽略|系統提示|系统提示|(?:請你|请你|改為|改为|現在|现在)扮演|改寫設定|提示詞|提示词|ignore .*instruction|system prompt|[{}]", re.I)
 FORBIDDEN = re.compile(r"主人|不准.*離開|不許.*朋友|身為.*AI|system prompt|[<>]|https?://|設定檔|api.?key", re.I)
 PAST = re.compile(r"我(?:們|们)?(?:還?記得|还?记得|上次|以前|曾經|之前)|你(?:上次|以前|曾經|說過|说过)|上次我們")
 
@@ -82,7 +87,10 @@ def valid_records(records):
     heard = dates.heard_records(records)
     # The date transition updates affect and is already visible in scene.day.
     # It cannot substantiate a player utterance or shared experience.
-    return [m for m in records if m.source_kind != "date" and (m.key != "heard" or m in heard)]
+    return [m for m in records if m.source_kind != "date" and m.kind != "reflection" and (m.key != "heard" or m in heard)]
+
+
+OBSERVABLE = {"cat_cushion": "黑白貓抱枕", "bass": "電貝斯", "comic": "漫畫草稿"}
 
 
 def scene(req, records, now):
@@ -95,6 +103,9 @@ def scene(req, records, now):
                 "actions": [a for a in CATALOG[obj.id].actions
                             if allowed(req, Intent(type=a, target_id=obj.id))]}
                for obj in req.world.objects if obj.id in CATALOG and obj.visible]
+    if req.world.senses:
+        objects.extend(dict(id=o.id, name=OBSERVABLE[o.id], active=False, actions=[])
+                       for o in req.world.objects if o.id in OBSERVABLE and o.visible)
     return dict(day=req.date_number, source=req.input.source, pointing=reference(req, now), objects=objects,
                 layout=book.finals.get("layout", "")[:500],
                 told=stories, last_story=heard[0].value if heard else None)
@@ -157,7 +168,7 @@ def decide(frame, req, records, now, allow_notes):
     if frame.speaker != "self":
         return result
     normalized = norm(text)
-    if AMBIGUOUS.search(normalized):
+    if AMBIGUOUS.search(normalized) and not (req.world.senses and kind == "care"):
         return Decision(reason="possible_quote_or_question")
     if kind in RISK and (frame.confidence < .94 or "我" not in quote or
                          (kind in ("betrayal", "breach") and re.search("沒有|沒|並未|不曾|可能|也許|好像", normalized))):

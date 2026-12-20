@@ -154,6 +154,17 @@
   },
   "additionalProperties": false,
   "properties": {
+    "initiative": {
+      "default": "speak",
+      "enum": [
+        "wait",
+        "watch",
+        "offer",
+        "speak"
+      ],
+      "title": "Initiative",
+      "type": "string"
+    },
     "protocol_version": {
       "const": "1.0",
       "default": "1.0",
@@ -207,7 +218,6 @@
     },
     "speech_before": {
       "maxLength": 600,
-      "minLength": 1,
       "title": "Speech Before",
       "type": "string"
     },

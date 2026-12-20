@@ -16,7 +16,24 @@ def _timeline(records: list[MemoryRecord]) -> list[Appraisal]:
     commitment = None
     # Preserve insertion order for equal timestamps and clock rollbacks.
     for m in reversed(records):
-        if m.kind == "episode" and m.observation:
+        if m.perspective:
+            p = m.perspective
+            # Appraisal and objective events are separate. Model estimates can
+            # change affect but cannot manufacture a breach or an obligation.
+            appraisal = dict(relationship_relevance=p.relevance, goal_congruence=p.valence,
+                             certainty=p.certainty, perceived_responsibility=p.agency,
+                             coping_potential=p.coping, intensity=p.intensity,
+                             perceived_threat=p.threat, evaluated=True)
+            if events and events[-1].turn_id == m.turn_id and events[-1].session_id == m.session_id:
+                # Keep the verified event and its references. Replace all of the
+                # default evaluation dimensions rather than applying emotion twice.
+                events[-1] = events[-1].model_copy(update=appraisal)
+            else:
+                events.append(Appraisal(
+                    event_id=m.id, kind="impression", source_kind=m.source_kind, source_ref=m.source_ref,
+                    timestamp=m.created_at, session_id=m.session_id, turn_id=m.turn_id,
+                    evidence_refs=[m.id], relation_threat="none", status="unconfirmed", **appraisal))
+        elif m.kind == "episode" and m.observation:
             if commitment and m.value in ("book_01", "book_02") and m.key in (
                 "point_at", "inspect", "show", "look_at",
             ):
@@ -63,7 +80,7 @@ class Psychology:
 
     def react(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
               text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None,
-              interpret_text=True) -> PsychologicalState:
+              interpret_text=True, contested=False) -> PsychologicalState:
         """Admit at most one claim. In ablations, read no history and persist no state."""
         if mode not in ("NoMemory", "NaiveMemory", "StructuredMemory", "FullSystem"):
             raise ValueError("unknown_memory_mode")
@@ -77,7 +94,7 @@ class Psychology:
             return self.state(db, profile_id) if persist else self.updater.initial(now)
         if persist:
             records = self.store.list(db, profile_id)
-            if kind == "denial":
+            if kind == "denial" and not contested:
                 issue = next((m for m in records if m.value in ("betrayal", "attraction", "denial")), None)
                 if not issue or issue.value == "denial":
                     return self.state(db, profile_id)
@@ -88,7 +105,7 @@ class Psychology:
                 if not last or last.value not in ("breach", "betrayal", "mistake"):
                     return self.state(db, profile_id)
                 parent = last.id
-            if kind == "clarification":
+            if kind == "clarification" and not contested:
                 # Only retract the nearest open issue. A denial never erases world evidence.
                 issue = next((m for m in records if m.kind in ("relationship", "hypothesis")
                               and m.value in ("uncertainty", "breach", "clarification")), None)

@@ -2,6 +2,82 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:yining:1.0:TurnRequest",
   "$defs": {
+    "Senses": {
+      "additionalProperties": false,
+      "description": "Measured by the client. No free text or claims about player intentions.",
+      "properties": {
+        "focus": {
+          "anyOf": [
+            {
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+              "type": "string"
+            },
+            {
+              "const": "",
+              "type": "string"
+            }
+          ],
+          "default": "",
+          "title": "Focus"
+        },
+        "dwell": {
+          "default": 0,
+          "maximum": 3600,
+          "minimum": 0,
+          "title": "Dwell",
+          "type": "number"
+        },
+        "revisits": {
+          "default": 0,
+          "maximum": 999,
+          "minimum": 0,
+          "title": "Revisits",
+          "type": "integer"
+        },
+        "idle": {
+          "default": 0,
+          "maximum": 3600,
+          "minimum": 0,
+          "title": "Idle",
+          "type": "number"
+        },
+        "distance": {
+          "default": 0,
+          "maximum": 100,
+          "minimum": 0,
+          "title": "Distance",
+          "type": "number"
+        },
+        "motion": {
+          "default": 0,
+          "maximum": 100,
+          "minimum": -100,
+          "title": "Motion",
+          "type": "number"
+        },
+        "page": {
+          "default": 0,
+          "maximum": 3,
+          "minimum": 0,
+          "title": "Page",
+          "type": "integer"
+        },
+        "flips": {
+          "default": 0,
+          "maximum": 999,
+          "minimum": 0,
+          "title": "Flips",
+          "type": "integer"
+        },
+        "interrupted": {
+          "default": false,
+          "title": "Interrupted",
+          "type": "boolean"
+        }
+      },
+      "title": "Senses",
+      "type": "object"
+    },
     "TurnInput": {
       "additionalProperties": false,
       "properties": {
@@ -16,7 +92,8 @@
             "text",
             "asr",
             "gaze",
-            "point"
+            "point",
+            "ambient"
           ],
           "title": "Source",
           "type": "string"
@@ -122,6 +199,17 @@
     "WorldSnapshot": {
       "additionalProperties": false,
       "properties": {
+        "senses": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Senses"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "revision": {
           "minimum": 0,
           "title": "Revision",

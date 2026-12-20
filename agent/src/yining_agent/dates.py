@@ -68,6 +68,12 @@ def outcome(state, records):
     return "quiet"
 
 
+def edition(records, day):
+    return next((m.perspective.page_choice for m in records
+                 if m.perspective and m.perspective.date < day
+                 and m.perspective.page_choice != "none"), "original")
+
+
 def snapshot(core, db, profile):
     BOOK, _, _, DATES = ACTIVE.get()
     day, phase, code = position(db, profile)
@@ -85,7 +91,7 @@ def snapshot(core, db, profile):
     title = ""
     if code:
         title, line = DATES.endings[code].split("｜", 1)
-    return DateView(day=day, phase=phase, opening=DATES.opening, line=line, ending=title,
+    return DateView(edition=edition(records, day), day=day, phase=phase, opening=DATES.opening, line=line, ending=title,
                     emotion=state.active_emotion, trust=round(trust, 4), mood=mood(state),
                     concern=round(state.relationship["cognitive_jealousy"], 4),
                     linger=DATES.linger, stories=len({m.value for m in known}), revision=BOOK.revision)

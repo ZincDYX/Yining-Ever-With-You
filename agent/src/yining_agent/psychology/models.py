@@ -87,8 +87,10 @@ class PsychologicalState(Layers):
 
 
 class Appraisal(StrictModel):
+    perceived_threat: Unit = 0
+    evaluated: bool = False
     event_id: Identifier
-    kind: Literal["promise", "breach", "fulfillment", "uncertainty", "clarification",
+    kind: Literal["impression", "promise", "breach", "fulfillment", "uncertainty", "clarification",
                   "disappointment", "shared", "surprise", "betrayal", "attraction", "denial",
                   "apology", "recall", "forgot", "mistake", "overnight", "care", "dismissal"]
     source_kind: Identifier
