@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from yining_agent.api import create_app
 from yining_agent.contracts import ROOT
-from yining_agent.providers import ChatProvider, endpoint
+from yining_agent.providers import ChatProvider, chat_messages, endpoint
 from yining_agent.semantic import AttributionEdit, Interpretation, Reaction, Verdict
 
 
@@ -40,7 +40,7 @@ def machine(tmp_path, monkeypatch):
         data = kwargs["json"]
         assert data["response_format"]["json_schema"]["strict"] is True
         assert "fictional" not in json.dumps(data)
-        context = json.loads(data["messages"][1]["content"])
+        context = json.loads(data["messages"][-1]["content"])
         assert "profile_id" not in context and "session_id" not in context
         if data["response_format"]["json_schema"]["name"] == "Verdict":
             verdict = outputs.pop(0) if outputs and isinstance(outputs[0], str) else "ok"
@@ -607,3 +607,49 @@ def test_authored_history_is_not_a_player_memory(machine, monkeypatch):
     assert not c.get(MEM).json()["items"]
     p = play("還有呢？", frame(speaker="question"), answer("在海邊。", refs=["c1"]))
     assert p["provider"] == "fallback:unknown_memory"
+
+
+@pytest.mark.parametrize("key", ["recent", "近況"])
+def test_follow_up_keeps_only_the_last_exchange_in_separate_roles(key):
+    old = {"player": "你先猜", "yining": "不猜。"}
+    last = {"player": "猜我碰到誰了？", "yining": "誰啊？", "profile_id": "private"}
+    data = {key: [old, last], "player": "樓下那隻三花。", "proposed": {}, "evidence": []}
+    messages = chat_messages(Reaction, "role", data)
+    assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
+    assert json.loads(messages[1]["content"]) == {"上輪": last["player"]}
+    assert json.loads(messages[2]["content"]) == {"speech": last["yining"]}
+    assert json.loads(messages[3]["content"]) == {**data, key: []}
+    assert data[key] == [old, last]
+    fresh = chat_messages(Reaction, "role", {**data, key: []})
+    assert fresh == [{"role": "system", "content": "role"}, messages[-1]]
+
+
+@pytest.mark.parametrize("schema,extra", [
+    (Interpretation, {}), (Verdict, {}), (Reaction, {"evidence": [{"ref": "m1"}]}),
+    (Reaction, {"proposed": {"action": "inspect"}}), (Reaction, {"proposed": {"event": "denial"}}),
+])
+def test_history_roles_do_not_leak_into_fact_or_action_checks(schema, extra):
+    data = dict(recent=[{"player": "你猜", "yining": "貓？"}], **extra)
+    messages = chat_messages(schema, "role", data)
+    assert [m["role"] for m in messages] == ["system", "user"]
+    assert json.loads(messages[-1]["content"]) == data
+
+
+@pytest.mark.parametrize("session,immediate", [("session_01", True), ("another", False)])
+def test_retraction_can_date_verified_evidence_without_replaying_the_accusation(machine, session, immediate):
+    client, play, calls = machine
+    first = "我最近對另一個人動心了。"
+    clarification = "剛才是誤會，我沒有喜歡上別人。"
+    play(first, frame(first, event="attraction"))
+    play(clarification, frame(clarification, event="denial"))
+    admission = "我背著你和別人交往了，我承認我出軌了。"
+    play(admission, frame(admission, event="betrayal"), session_id=session)
+    prompt = calls[-1]
+    assert not prompt["recent"]
+    assert first not in json.dumps(prompt, ensure_ascii=False)
+    assert clarification not in json.dumps(prompt, ensure_ascii=False)
+    assert len(prompt["evidence"]) == 1
+    marker = prompt["evidence"][0]
+    assert marker.get("previous_exchange", False) is immediate
+    assert marker.get("relationship_event") == ("denial" if immediate else None)
+    assert not any(m["value"] == "attraction" for m in client.get(MEM).json()["items"])

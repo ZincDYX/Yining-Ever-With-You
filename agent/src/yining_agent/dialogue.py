@@ -56,23 +56,27 @@ class Dialogue:
         with self.lock:
             stored = self.history.get(req.profile_id)
             if stored:
-                session, day, revision, at, turns = stored
+                session, day, revision, at, turns, last_id = stored
                 if ((session, day, revision) == (req.session_id, req.date_number, ACTIVE.get()[0].revision)
                         and perf_counter() - at < 900):
-                    return turns
+                    return turns, last_id
                 self.history.pop(req.profile_id, None)
-        return []
+        return [], None
 
     def remember(self, req, plan, decision):
-        if self.core.mode == "NoMemory" or decision.replaces:
+        if (self.core.mode == "NoMemory" or semantic.PRIVATE.search(req.input.text)
+                or semantic.INSTRUCTION.search(req.input.text)):
             self.forget(req.profile_id)
             return
-        if semantic.PRIVATE.search(req.input.text) or semantic.INSTRUCTION.search(req.input.text):
-            return
-        turns = self.recent(req)[-3:] + [dict(player=req.input.text[:240], yining=plan.speech_before)]
+        # A correction clears both sides of the exchange. Only the opaque id
+        # survives, so an independently retrieved active record can be dated.
+        turns = []
+        if not decision.replaces:
+            recent, _ = self.recent(req)
+            turns = recent[-3:] + [dict(player=req.input.text[:240], yining=plan.speech_before)]
         with self.lock:
             self.history[req.profile_id] = (req.session_id, req.date_number, ACTIVE.get()[0].revision,
-                                            perf_counter(), turns)
+                                            perf_counter(), turns, req.turn_id)
             self.history.move_to_end(req.profile_id)
             if len(self.history) > 32:
                 self.history.popitem(last=False)
@@ -81,7 +85,7 @@ class Dialogue:
         core = self.core
         passive = req.input.source in ("point", "gaze")
         player, profile = ("" if passive else req.input.text), req.profile_id
-        recent = self.recent(req)
+        recent, last_id = self.recent(req)
         with core.store.transaction() as db:
             check_pending(db, req)
             records = core.store.list(db, profile) if core.mode != "NoMemory" else []
@@ -137,6 +141,10 @@ class Dialogue:
                          time=m.created_at.isoformat(timespec="minutes"), temporary=bool(m.expires_at),
                          content=m.content) for i, m in enumerate(candidates)]
         for item, record in zip(evidence, candidates):
+            if last_id and record.turn_id == last_id and record.status == "active":
+                item["previous_exchange"] = True
+                if record.kind == "relationship":
+                    item["relationship_event"] = record.value
             if record.key == "heard" and record.value in scene["told"]:
                 item["heard"] = scene["told"][record.value]
             if record.kind == "preference":
@@ -151,7 +159,7 @@ class Dialogue:
                     proposed=proposed, detail=decision.detail, strategy=expression.strategy, player=player)
         if expression.strategy in PERFORMANCE:
             data["performance"] = (PERFORMANCE[expression.strategy] +
-                                   " 只演出自己的心思，不編回憶，不威脅、命令或監視。提案錯誤就忽略本指示並澄清。")
+                                   " 情緒放在停頓和用字裡。提到剛才的事要有對應證據並引用。不威脅、命令或監視。提案錯誤先澄清。")
         if decision.reason == "recommend":
             choices = recall.options(req, candidates)
             data["options"] = [dict(ref=o["ref"], name=o["name"]) for o in choices]

@@ -50,13 +50,12 @@ class ExpressionPolicy:
 # Only an accepted semantic event can change delivery. These notes direct the
 # generative actor, and are never dialogue, evidence or input classifiers.
 PERFORMANCE = {
-    "keepsake": "只說自己被惦記時那點藏不住的開心，像平常撒個小嬌。不要猜疑。",
-    "hold_smile": "表面像在說笑，偏偏問了一個太在意的問題。"
-                  "你想知道戀人還有什麼是特別留給你的。不要分析字眼。只知道心動，不能指控出軌。",
-    "fixation": "你越慌越平靜。只說自己此刻過分想獨佔戀人的念頭。"
-                "像在哄人一樣輕聲講一個有點偏執的小心願，別談第三人的事。不要套用一般的傷心或生氣台詞。",
-    "unclench": "誤會解開了，收回猜疑，鬆口氣，再有點難為情地承認自己剛才有多在意。",
-    "guarded_repair": "接受對方在道歉，執著還沒退乾淨。說一件還不敢放心的事，不替對方承諾，也不宣稱和好。",
+    "keepsake": "被惦記有點開心。接對方叮嚀的那件事，像兩個很熟的人在講話。",
+    "hold_smile": "你還能開玩笑，卻忍不住在意一個小細節。只知道對方心動，不能指控出軌。",
+    "fixation": "你突然安靜下來。先弄清楚對方到底在說什麼。若有證據顯示前後說法不一樣，"
+                "可以只問那個落差。否則就眼前這件事，問最想弄清的一點，或說你需要緩一下。",
+    "unclench": "誤會解開了，收回猜疑。鬆口氣，可能還有點不好意思。",
+    "guarded_repair": "聽到對方在道歉，但還有件事不放心。別替對方承諾或直接宣稱和好。",
 }
 
 
