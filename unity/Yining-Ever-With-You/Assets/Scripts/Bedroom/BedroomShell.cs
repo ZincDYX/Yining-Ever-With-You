@@ -9,94 +9,244 @@ namespace Yining
 
         void Shell()
         {
-            // The window is an opening. The exterior can be seen from both eyes at room scale.
-            void Wall(float x0, float x1, float y0, float y1) =>
-                Box(V((x0+x1)/2,(y0+y1)/2,-2.665f),V(x1-x0,y1-y0,.09f),"F6E8DA",0,Finish.Plaster);
-            Wall(-3, .36f, 0, 2.95f);
-            Wall(2.61f, 3, 0, 2.95f);
-            Wall(.36f, 2.61f, 0, 1.22f);
-            Wall(.36f, 2.61f, 2.61f, 2.95f);
-            Box(V(0,1.475f,3.145f),V(6,2.95f,.09f),"EFD9CD",0,Finish.Plaster);
-            Box(V(0,2.995f,.24f),V(6,.09f,5.72f),"FFF7E8",0,Finish.Plaster);
-
-            foreach (int side in new[]{-1,1})
+            // 3.92 by 4.52 m, seen across the room from the entrance.
+            void Wall(float a, float d, float bottom, float top) =>
+                Box(V((a+d)*.5f,(bottom+top)*.5f,-2.205f),V(d-a,top-bottom,.09f),"DFE1DF",0,Finish.Plaster);
+            Wall(-1.96f,-.628f,0,2.67f);
+            Wall(1.15f,1.96f,0,2.67f);
+            Wall(-.628f,1.15f,0,1.08f);
+            Wall(-.628f,1.15f,2.47f,2.67f);
+            Box(V(0,1.335f,2.405f),V(3.92f,2.67f,.09f),"C8C9C1",0,Finish.Plaster);
+            Box(V(0,2.715f,.10f),V(3.92f,.09f,4.52f),"E1DED8",0,Finish.Plaster);
+            foreach (int s in new[]{-1,1})
             {
-                Box(V(side*3.045f,1.475f,.24f),V(.09f,2.95f,5.72f),side < 0 ? "F6EAE0" : "EACEC5",0,Finish.Plaster);
-                foreach (float y in new[]{.051f,2.916f})
+                Box(V(s*2.005f,1.335f,.1f),V(.09f,2.67f,4.52f),s>0?"BCCAD2":"D6D6D2",0,Finish.Plaster);
+                foreach (float y in new[]{.047f,2.647f})
                 {
-                    Box(V(side*2.982f,y,.24f),V(.042f,.096f,5.72f), Milk,.007f,Finish.Wood);
-                    Box(V(0,y,.24f+side*2.846f),V(5.94f,.096f,.041f), Milk,.006f,Finish.Wood);
+                    string edge = y > 1 ? "CFCBC3" : "7A6150";
+                    Box(V(s*1.949f,y,.1f),V(.021f,.083f,4.52f),edge,.003f,Finish.Wood);
+                    Box(V(0,y,.10f+s*2.25f),V(3.894f,.083f,.022f),edge,.003f,Finish.Wood);
                 }
             }
-
-            // Staggered floorboards. The supporting collider is a separate NavFloor.
-            Box(V(0,-.017f,.24f), V(6,.034f,5.72f),"90664C",0,Finish.Wood);
-            var rng = new System.Random(19);
-            string[] oak = {"D8AB82","D9AC80","E0B78F","D4A67F","E6BC92","D5A781"};
-            for (int i=0;i<32;i++)
+            Box(V(0,-.02f,.10f),V(3.92f,.04f,4.52f),"493B36",0,Finish.Wood);
+            var rng = new System.Random(28);
+            string[] colors = {"A88164","AE8766","B38B68","A68168","BA9271","B08969"};
+            for (int i=0;i<28;i++)
             {
-                float depth = 5.72f/32;
-                float left = -3;
-                for (int j=0;j<4 && left < 2.99f;j++)
+                float depth = 4.52f/28;
+                float left = -1.96f;
+                for(int j=0;j<4 && left<1.959f;j++)
                 {
-                    float right = Mathf.Min(3,left+(j==0 ? .77f+(i%3)*.67f : 2.09f));
-                    Box(V(.5f*(left+right),.001f,-2.62f+depth*(i+.5f)),
-                        V(right-left-.001f,.004f,depth-.0015f),oak[rng.Next(oak.Length)],0,Finish.Wood);
-                    left = right;
+                    float right = Mathf.Min(1.96f,left+(j==0?.45f+(i%3)*.56f:1.68f));
+                    Box(V((left+right)/2,.001f,-2.16f+depth*(i+.5f)),V(right-left,.005f,depth),
+                        colors[rng.Next(colors.Length)],0,Finish.Wood);
+                    left=right;
                 }
             }
-
-            // Woven floor mat, broken stripe selvedge and knotted fringe.
-            Box(V(0,.009f,.65f),V(2.89f,.012f,1.95f),"DBB090",.004f,Finish.Cloth);
-            Box(V(0,.015f,.65f),V(2.8f,.002f,1.86f),"ECCFB4",0,Finish.Cloth);
-            for (int s=-1;s<=1;s+=2)
+            // The wool mat does not extend into the door swing or under the desk.
+            Vector3 mat = V(.045f,.009f,.535f);
+            Box(mat,V(1.88f,.012f,1.435f),"727D83",.004f,Finish.Cloth,V(0,-4,0));
+            Vector3 OnMat(float x,float y,float z) => mat + Quaternion.Euler(0,-4,0) * V(x,y,z);
+            for(int side=-1;side<=1;side+=2)
             {
-                for (int k=0;k<4;k++)
+                for(int i=0;i<5;i++)
                 {
-                    string color = k==1 ? "A26157" : "F7E4CE";
-                    Box(V(0,.0164f,.65f+s*(.78f+.033f*k)),V(2.63f,.001f,k==1 ? .032f:.016f),color,0,Finish.Cloth);
-                    Box(V(s*(1.25f+.033f*k),.0165f,.65f),V(k==1 ? .032f:.016f,.001f,1.65f),color,0,Finish.Cloth);
+                    float size=i==2?.025f:.004f;
+                    string color=i==2?"3F515B":"B7B3A9";
+                    Box(OnMat(0,.0065f,side*(.565f+i*.027f)),V(1.872f,.001f,size),color,0,Finish.Cloth,V(0,-4,0));
                 }
-                for(int i=0;i<64;i++)
-                {
-                    float z = -.315f+.0304f*i;
-                    Rod(V(s*1.439f,.011f,z), V(s*(1.49f+.012f*Mathf.Sin(i)),.005f,z+.005f),
-                        .005f,"F2DAC1",Finish.Cloth,5);
-                }
+                for(int j=0;j<90;j++)
+                    Rod(OnMat(side*.936f,.006f,-.70f+j*.0156f),OnMat(side*(.964f+.009f*Mathf.Sin(j)),.001f,-.695f+j*.0156f),.0029f,
+                        "BAAC98",Finish.Cloth,5);
+            }
+            // Duvet-height nightstand. Its lamp remains a separate, usable RoomItem.
+            Box(V(.345f,.327f,-1.797f),V(.457f,.593f,.466f),"7E5947",.008f,Finish.Wood);
+            Box(V(.345f,.641f,-1.792f),V(.482f,.035f,.493f),"AC8160",.008f,Finish.Wood);
+            for(int j=0;j<2;j++)
+            {
+                var p=V(.345f,.183f+.29f*j,-1.555f);
+                Box(p,V(.421f,.269f,.024f),"B08460",.006f,Finish.Wood);
+                Rod(p+V(-.042f,.069f,.032f),p+V(.042f,.069f,.032f),.007f,"504842",Finish.Metal,8);
+            }
+            // Power, charger cable and paperback stack.
+            foreach (float x in new[]{-.14f,1.536f})
+            {
+                Box(V(x,.36f,-2.148f),V(.186f,.092f,.02f),"EEE9DD",.005f);
+                foreach (int k in new[]{-1,1})
+                for(int pin=-1;pin<=1;pin+=2)
+                    Box(V(x+.042f*k+.011f*pin,.364f,-2.137f),V(.005f,.016f,.002f),"585868");
+            }
+            Box(V(-.085f,.35f,-2.111f),V(.048f,.043f,.056f),"414152",.006f);
+            Cord(V(-.082f,.34f,-2.09f),V(.02f,-.15f,-2.03f),V(.34f,.26f,-2.10f),V(.356f,.695f,-1.927f));
+            for(int i=0;i<2;i++)
+            {
+                var p=V(.204f,.672f+.027f*i,-1.694f);
+                Box(p,V(.131f,.026f,.17f),i==0?"49536F":"B65B4D",.003f,Finish.Paper,V(0,9,0));
+                Box(p+V(-.004f,0,.002f),V(.123f,.020f,.17f),"ECDCC6",0,Finish.Paper,V(0,9,0));
             }
 
-            Rod(V(0,2.91f,.09f),V(0,2.95f,.09f),.29f,"C29872",Finish.Wood,48);
-            Rod(V(0,2.85f,.09f),V(0,2.915f,.09f),.267f,"FFF3D9",Finish.Glow,48);
+            // Compact wall AC, rail, drain pipe and vent louvers.
+            Box(V(1.836f,2.264f,-1.22f),V(.232f,.31f,.914f),"D6D7D3",.036f);
+            Box(V(1.715f,2.29f,-1.22f),V(.044f,.21f,.887f),"ECECE2",.018f);
+            Box(V(1.73f,2.151f,-1.22f),V(.034f,.047f,.772f),"555D65",.005f);
+            for(int j=0;j<3;j++)
+                Box(V(1.702f,2.129f+.018f*j,-1.22f),V(.034f,.004f,.769f),"B9BFBE",0,Finish.Metal,V(0,0,19));
+            Box(V(1.69f,2.21f,-1.483f),V(.004f,.006f,.02f),"99CFB6",0,Finish.Glow);
+            Rod(V(1.93f,2.22f,-1.636f),V(1.93f,2.22f,-2.16f),.027f,"D0CFC7");
+            Rod(V(0,2.617f,.09f),V(0,2.67f,.09f),.31f,"908979",Finish.Metal,48);
+            Rod(V(0,2.57f,.09f),V(0,2.618f,.09f),.29f,"F6EAD8",Finish.Plain,48);
+            SmallThings();
+            Bass();
+            RooftopPrint();
+        }
 
-            // A clock in the gap between the bed and the easel.
-            Vector3 clock = V(-.192f,2.13f,-2.577f);
-            Rod(clock-Vector3.forward*.04f,clock+Vector3.forward*.012f,.178f,"A7724E",Finish.Wood,56);
-            Rod(clock+Vector3.forward*.012f,clock+Vector3.forward*.015f,.16f,"FFF5DE",Finish.Paper,56);
-            for(int i=0;i<12;i++)
+        void Cord(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float radius=.004f)
+        {
+            Vector3 last = a;
+            for (int j=1;j<=22;j++)
             {
-                float a = Mathf.PI*i/6;
-                Vector3 d = V(Mathf.Sin(a),Mathf.Cos(a),0);
-                Rod(clock+d*.131f+Vector3.forward*.017f,clock+d*.145f+Vector3.forward*.017f,.004f,"745044");
+                float t=j/22f, s=1-t;
+                var p=s*s*s*a+3*s*s*t*b+3*s*t*t*c+t*t*t*d;
+                Rod(last,p,radius,"2D2B37",Finish.Plain,6);
+                last=p;
             }
-            Vector3 pivot=clock+Vector3.forward*.021f;
-            Rod(pivot,pivot+V(.031f,-.081f,0),.007f,"59362E");
-            Rod(pivot,pivot+V(-.099f,.06f,0),.004f,"704439");
-            Ellipsoid(pivot,V(.023f,.023f,.017f),Brass,Finish.Metal);
+        }
 
-            // Line of clipped prints over the pillows.
-            Vector3 last = default;
-            for (int i=0; i<=44; i++)
+        void SmallThings()
+        {
+            // Slippers point different ways, one partially tucked under the edge of the bed.
+            for(int i=0;i<2;i++)
             {
-                float u = i/44f;
-                Vector3 q = V(-.64f+3.45f*u,2.784f-.164f*4*u*(1-u),-2.379f);
-                if (i>0) Rod(last,q,.003f,"805844",Finish.Plain,5);
-                if (i%2==1)
+                var p=V(.477f-.138f*i,.029f,-.675f+.082f*i);
+                var rot=V(0,13-19*i,0);
+                Ellipsoid(p,V(.11f,.031f,.26f),"4B4045",Finish.Cloth,rot);
+                Ellipsoid(p+V(0,.022f,-.033f),V(.111f,.069f,.17f),"BAA292",Finish.Cloth,rot);
+                Ellipsoid(p+V(0,.022f,.011f),V(.093f,.042f,.096f),"716675",Finish.Cloth,rot);
+            }
+            // A cushion pulled aside for the visitor.
+            Box(V(.742f,.058f,1.109f),V(.474f,.078f,.479f),"485467",.035f,Finish.Cloth,V(0,14,0));
+            Ellipsoid(V(.742f,.089f,1.109f),V(.475f,.077f,.47f),"637387",Finish.Cloth,V(0,14,0),30);
+            // Light switches and little thermostat on the entrance side.
+            Box(V(-1.947f,1.26f,1.856f),V(.031f,.173f,.115f),Milk,.006f);
+            for (int i=0;i<3;i++) Box(V(-1.93f,1.21f+.05f*i,1.856f),V(.019f,.04f,.089f),"CFD1C8",.004f);
+            // Rolling suitcase tucked under the desk.
+            Box(V(-1.688f,.271f,-.567f),V(.278f,.52f,.358f),"465264",.045f,Finish.Metal);
+            for (int j=0;j<7;j++)
+                Box(V(-1.547f,.26f,-.685f+.041f*j),V(.012f,.386f,.016f),"36415A",.005f,Finish.Metal);
+        }
+
+        // A two-ink rooftop gig print and the leftover ticket, taped to the bed wall.
+        void RooftopPrint()
+        {
+            // Coordinates on the paper, left to right as seen from the bed.
+            Vector3 OnWall(float u, float h, float layer) => V(1.95f-.001f*layer,1.49f+h,-.994f-u);
+            void Ink(float x,float y,float w,float h,float layer,string tint) =>
+                Box(OnWall(x,y,layer),V(.0006f,h,w),tint,0,Finish.Paper);
+            const string indigo="222744", vermilion="DD5344", paper="F0D9B2";
+            Ink(0,0,.736f,.88f,0,paper);
+            Ink(0,.031f,.673f,.74f,1,indigo);
+            Ink(0,.11f,.635f,.533f,2,vermilion);
+            Rod(OnWall(-.089f,.134f,2.5f),OnWall(-.089f,.134f,3),.177f,paper,Finish.Paper,54);
+            for(int j=0;j<15;j++)
+            {
+                float x = -.294f+j*.042f;
+                float height = .104f + Mathf.Abs(.133f*Mathf.Sin(5.6f*j));
+                Ink(x,-.165f+height/2,.043f,height,4,indigo);
+                for(int k=0;k<4;k++)
+                    if ((j+2*k)%5<2) Ink(x,-.14f+k*.021f,.014f,.008f,5,paper);
+            }
+            Ink(.196f,.104f,.012f,.34f,6,indigo);
+            for(int j=0;j<2;j++)
+            {
+                Ink(.196f,.221f-.067f*j,.156f,.009f,7,indigo);
+                for(int k=0;k<2;k++)
                 {
-                    Rod(q,q-Vector3.up*.027f,.007f,Brass,Finish.Metal,7);
-                    Ellipsoid(q-Vector3.up*.038f,V(.031f,.042f,.031f),"FFF3B3",Finish.Glow,default,10);
+                    Vector3 Wire(float v) => OnWall(.26f-.571f*v,.225f-.067f*j-.024f*k-.258f*v*(1-v),8);
+                    for(int n=0;n<14;n++) Rod(Wire(n/14f),Wire((n+1)/14f),.0024f,indigo,Finish.Paper,6);
                 }
-                last=q;
             }
+            for(int j=0;j<44;j++)
+            {
+                float h=.016f+.082f*Mathf.Abs(Mathf.Sin(j*.328f)*Mathf.Cos(j*1.47f));
+                Ink(-.291f+j*.0135f,-.244f,.008f,h,6,j<25?paper:vermilion);
+            }
+            Ink(-.226f,-.386f,.20f,.016f,5,indigo);
+            for(int k=0;k<12;k++) Ink(.136f+.016f*k,-.388f,k%3==0?.011f:.005f,.038f,5,indigo);
+            foreach(int side in new[]{-1,1})
+                Box(OnWall(.301f*side,.406f,10),V(.002f,.041f,.144f),"CCB88F",0,Finish.Paper,V(-26*side,0,0));
+            Ink(-.47f,-.162f,.15f,.312f,1,"F5D8B3");
+            Ink(-.47f,-.095f,.128f,.123f,2,"516286");
+            Ink(-.47f,-.207f,.111f,.025f,2,indigo);
+            for(int k=0;k<9;k++) Ink(-.522f+.013f*k,-.27f,.007f,.041f,2,vermilion);
+            Box(OnWall(-.47f,-.016f,5),V(.002f,.038f,.08f),"B59F76",0,Finish.Paper,V(-11,0,0));
+        }
+
+        // An original offset-waist instrument, resting on a stand beside the window.
+        void Bass()
+        {
+            var origin = V(-.711f,.676f,-1.739f);
+            var rotation = Quaternion.Euler(-8,15,-8);
+            Vector3 At(float x,float y,float z) => origin+rotation*V(x,y,z);
+            const string body="862739", chrome="A6A7AB", pickguard="EBDBBE", neck="493237";
+            var profile = new Vector2[]
+            {
+                new(0,-.57f), new(.086f,-.56f), new(.151f,-.515f), new(.168f,-.441f),
+                new(.152f,-.373f), new(.113f,-.293f), new(.126f,-.238f),new(.131f,-.163f),
+                new(.098f,-.135f),new(.078f,-.182f),new(.025f,-.22f),new(-.071f,-.193f),
+                new(-.096f,-.081f),new(-.138f,-.10f),new(-.161f,-.181f),new(-.136f,-.242f),
+                new(-.121f,-.292f),new(-.168f,-.376f),new(-.184f,-.464f),new(-.164f,-.528f),
+                new(-.108f,-.565f)
+            };
+            Vector3 Rim(float u)
+            {
+                float t=u*profile.Length;
+                int k=Mathf.FloorToInt(t);
+                Vector2 P(int n)=>profile[(n+profile.Length)%profile.Length];
+                float h=t-k;
+                Vector2 p=.5f*(2*P(k)+(P(k+1)-P(k-1))*h+
+                    (2*P(k-1)-5*P(k)+4*P(k+1)-P(k+2))*h*h+
+                    (-P(k-1)+3*P(k)-3*P(k+1)+P(k+2))*h*h*h);
+                return At(p.x,p.y,0);
+            }
+            var normal=rotation*Vector3.forward;
+            Grid(105,4,(u,v)=>Vector3.Lerp(At(0,-.34f,0),Rim(u),v)+normal*.027f,body,Finish.Metal,true);
+            Grid(105,1,(u,v)=>Rim(u)+normal*(v-.5f)*.054f,body,Finish.Metal);
+            Grid(105,2,(u,v)=>Vector3.Lerp(At(0,-.34f,0),Rim(u),v)-normal*.027f,body);
+            Box(At(0,.084f,.009f),V(.059f,.735f,.037f),"B87C47",.009f,Finish.Wood,rotation.eulerAngles);
+            Box(At(0,.09f,.029f),V(.057f,.715f,.008f),neck,.002f,Finish.Wood,rotation.eulerAngles);
+            Box(At(-.009f,.486f,.013f),V(.072f,.149f,.034f),"C98253",.013f,Finish.Wood,rotation.eulerAngles);
+            Ellipsoid(At(.024f,-.315f,.029f),V(.153f,.225f,.015f),pickguard,Finish.Plain,rotation.eulerAngles,24);
+            for (int i=0;i<21;i++)
+            {
+                float y=.425f-.89f*(1-Mathf.Pow(2f,-i/12f));
+                Rod(At(-.028f,y,.034f),At(.028f,y,.034f),.0017f,chrome,Finish.Metal,6);
+                if(i==3 || i==5 || i==7 || i==9 || i==12 || i==15 || i==17 || i==19)
+                    Ellipsoid(At(0,y+.011f,.035f),V(.006f,.006f,.002f),Milk,segments:8);
+            }
+            foreach(float y in new[]{-.285f,-.351f,-.44f})
+                Box(At(0,y,.041f),V(.088f,.021f,.012f),y<-.40f?chrome:"212332",.003f,Finish.Metal,rotation.eulerAngles);
+            for(int i=0;i<4;i++)
+            {
+                float x=(i-1.5f)*.011f;
+                Rod(At(x,-.448f,.052f),At(x,.431f,.039f),.00093f,chrome,Finish.Metal,6);
+                Rod(At(-.038f,.438f+i*.033f,.016f),At(-.065f,.438f+i*.033f,.016f),.0036f,chrome,Finish.Metal,6);
+                Ellipsoid(At(-.068f,.438f+i*.033f,.016f),V(.018f,.025f,.011f),chrome,Finish.Metal,rotation.eulerAngles,8);
+            }
+            for(int i=0;i<3;i++) Rod(At(.075f+.016f*i,-.47f+.029f*i,.032f),
+                At(.075f+.016f*i,-.47f+.029f*i,.043f),.013f,"D8BB7F",Finish.Metal);
+            foreach(int s in new[]{-1,1})
+            {
+                Rod(V(-.711f,.39f,-1.87f),V(-.711f+.185f*s,.018f,-1.61f),.013f,"292931");
+                Rod(V(-.711f,.39f,-1.87f),V(-.711f+.075f*s,.018f,-1.958f),.013f,"292931");
+                Rod(At(.105f*s,-.57f,-.065f),At(.105f*s,-.57f,.085f),.015f,"272636");
+            }
+            Box(V(-1.128f,.176f,-1.912f),V(.353f,.33f,.217f),"343039",.018f,Finish.Plain);
+            Box(V(-1.128f,.162f,-1.803f),V(.31f,.236f,.009f),"5A5452",0,Finish.Cloth);
+            for(int j=0;j<26;j++)
+                Box(V(-1.128f,.053f+j*.0086f,-1.797f),V(.303f,.002f,.002f),"37313B");
+            for(int j=0;j<6;j++)
+                Rod(V(-1.242f+.035f*j,.307f,-1.811f),V(-1.242f+.035f*j,.307f,-1.792f),.008f,Milk,Finish.Metal);
+            Cord(V(-1.128f,.13f,-1.909f),V(-.54f,-.036f,-1.6f),V(-.411f,.061f,-1.8f),V(-.18f,.37f,-2.144f));
         }
 
         void Wardrobe()
@@ -189,7 +339,7 @@ namespace Yining
             }
 
             // Potted rubber tree in a ribbed terracotta planter.
-            Vector3 pot=V(2.617f,.005f,-.428f);
+            Vector3 pot=V(.595f,.005f,-.11f);
             Taper(pot,pot+V(0,.423f,0),.144f,.225f,"CB775C",Finish.Plain,28);
             Rod(pot+V(0,.39f,0),pot+V(0,.44f,0),.24f,"E19771",Finish.Plain,28);
             Rod(pot+V(0,.439f,0),pot+V(0,.445f,0),.215f,"624634",Finish.Plain,28);

@@ -190,20 +190,11 @@ namespace Yining
                           "F0D2BD", Finish.Cloth, new(0, 0, -9 * s), 12);
                 Rod(ear, ear + s * .032f * Vector3.right, .027f, StudyBrass, Finish.Metal, 14);
             }
-
-            for (int i = 0; i < 2; i++)
-            {
-                var turn = new Vector3(0, i == 0 ? -4 : 9, 0);
-                var center = new Vector3(-.971f, .786f + .028f * i, -1.986f);
-                Box(center, new(.23f, .025f, .149f), "F1D6A5", 0, Finish.Paper, turn);
-                Box(center + .012f * Vector3.up, new(.235f, .004f, .154f),
-                    i == 0 ? "607B7A" : "BC7366", 0, Finish.Cloth, turn);
-            }
         }
 
         void StudyShelf()
         {
-            const float x = -2.481f;
+            const float x = -.142f;
             Box(new(x, 1.104f, -2.561f), new(.712f, 2.055f, .028f), "A87351", 0, Finish.Wood);
             Box(new(x, .05f, -2.39f), new(.659f, .1f, .315f), StudyEdge, 0, Finish.Wood);
             foreach (int side in new[] { -1, 1 })
@@ -226,17 +217,17 @@ namespace Yining
                 Box(center + new Vector3(0, .04f, .164f), new(.078f, .031f, .004f), StudyEnamel, 0, Finish.Paper);
             }
 
-            StudyBooks(-2.79f, .444f, 12, .036f, .269f, 0);
-            StudyBooks(-2.35f, .444f, 5, .034f, .25f, 1);
-            StudyBooks(-2.78f, .781f, 6, .033f, .238f, 2);
-            StudyPile(-2.356f, .781f, 5);
-            StudyBooks(-2.78f, 1.118f, 8, .035f, .25f, 3);
-            StudyCat(-2.325f, 1.118f);
-            StudyBooks(-2.794f, 1.455f, 9, .032f, .252f, 4);
-            StudyBooks(-2.486f, 1.455f, 10, .03f, .217f, 0);
-            StudyPile(-2.61f, 1.792f, 4);
-            StudyBooks(-2.41f, 1.792f, 6, .036f, .263f, 1);
-            StudyVine(new(-2.62f, 2.164f, -2.34f));
+            StudyBooks(x - 0.309f, .444f, 12, .036f, .269f, 0);
+            StudyBooks(x + 0.131f, .444f, 5, .034f, .25f, 1);
+            StudyBooks(x - 0.299f, .781f, 6, .033f, .238f, 2);
+            StudyPile(x + 0.125f, .781f, 5);
+            StudyBooks(x - 0.299f, 1.118f, 8, .035f, .25f, 3);
+            StudyCat(x + 0.156f, 1.118f);
+            StudyBooks(x - 0.313f, 1.455f, 9, .032f, .252f, 4);
+            StudyBooks(x - 0.005f, 1.455f, 10, .03f, .217f, 0);
+            StudyPile(x - 0.129f, 1.792f, 4);
+            StudyBooks(x + 0.071f, 1.792f, 6, .036f, .263f, 1);
+            StudyVine(new(x - 0.139f, 2.164f, -2.34f));
         }
 
         void StudyBooks(float x, float floor, int count, float w, float h, int series)

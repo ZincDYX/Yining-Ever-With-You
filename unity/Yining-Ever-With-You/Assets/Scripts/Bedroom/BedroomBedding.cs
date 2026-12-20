@@ -75,7 +75,7 @@ namespace Yining
         void QuiltBlanket()
         {
             // The bands share boundary vertices instead of overlaying coplanar strips.
-            const string wool = "73958A", linen = "F4DBB7", pine = "466B64", coral = "C57660";
+            const string wool = "7187AB", linen = "DCE0DE", pine = "344361", coral = "C69276";
             Vector3 Weave(float u, float z)
             {
                 float w = 2.22f * u - 1.11f;

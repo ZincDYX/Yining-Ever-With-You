@@ -61,20 +61,20 @@ namespace Yining
                 return new Vector3(px, py, pz);
             }
             bool flip = side < 0;
-            Grid(50, 25, Drape, "DA9187", Finish.Cloth, flip);
+            Grid(50, 25, Drape, "677998", Finish.Cloth, flip);
             Grid(50, 2, (u, v) => Drape(u, .017f + v * .012f) + Vector3.forward * .002f,
-                "F8D7B5", Finish.Cloth, flip);
+                "ACB9C2", Finish.Cloth, flip);
             Grid(2, 25, (u, v) => Drape(.969f + u * .025f, v) + Vector3.forward * .003f,
-                "F4C3AE", Finish.Cloth, flip);
+                "C3C6C9", Finish.Cloth, flip);
             for (int loop = 0; loop <= 5; loop++)
             {
                 var p = Drape(loop / 5f, 1);
                 Box(new Vector3(p.x, 2.713f, -2.357f), new Vector3(.039f, .082f, .061f),
-                    "DB948A", .011f, Finish.Cloth);
+                    "7E89A7", .011f, Finish.Cloth);
             }
             Grid(16, 3, (u, v) => new Vector3(x + side * (.013f + .197f * u),
                 1.64f + .044f * v + .014f * u, -2.34f + .053f * Mathf.Sin(u * Mathf.PI)),
-                "BA755D", Finish.Cloth, flip);
+                "4B5876", Finish.Cloth, flip);
             var knot = new Vector3(x + side * .165f, 1.667f, -2.295f);
             var bead = knot + new Vector3(side * .025f, -.119f, .018f);
             Rod(knot, bead, .005f, brass, Finish.Cloth);
@@ -111,16 +111,16 @@ namespace Yining
 
         void WindowSky()
         {
-            var sun = new Vector2(1.92f, 1.977f);
+            var sun = new Vector2(1.92f, 1.911f);
             const int cols = 47, rows = 33;
             int first = vertices.Count;
             for (int j = 0; j <= rows; j++)
             {
                 float y = j == 0 ? -12f : j == rows ? 14f : 1.165f + (j - 1) * .0525f;
-                Color sky = Color.Lerp(Pigment("FFAF8A"), Pigment("FFE4BB"), Mathf.InverseLerp(1.41f, 1.86f, y));
-                sky = Color.Lerp(sky, Pigment("EDBCC2"), Mathf.InverseLerp(1.86f, 2.13f, y));
-                sky = Color.Lerp(sky, Pigment("8EB5D6"), Mathf.InverseLerp(2.13f, 2.60f, y));
-                sky = Color.Lerp(sky, Pigment("517DAF"), Mathf.InverseLerp(2.60f, 3.51f, y));
+                Color sky = Color.Lerp(Pigment("E78377"), Pigment("FFCDA1"), Mathf.InverseLerp(1.41f, 1.86f, y));
+                sky = Color.Lerp(sky, Pigment("D58789"), Mathf.InverseLerp(1.86f, 2.13f, y));
+                sky = Color.Lerp(sky, Pigment("757FB2"), Mathf.InverseLerp(2.13f, 2.60f, y));
+                sky = Color.Lerp(sky, Pigment("2E4784"), Mathf.InverseLerp(2.60f, 3.51f, y));
                 for (int i = 0; i <= cols; i++)
                 {
                     float x = i == 0 ? -13f : i == cols ? 14f : .14f + (i - 1) * .077f;
@@ -200,10 +200,30 @@ namespace Yining
                 float h = 1.54f + (float)rng.NextDouble() * .139f;
                 float z = -13f + (float)rng.NextDouble() * .52f;
                 Box(WindowAt(x, h - .46f, z), new Vector3(.52f, 2.73f, .42f),
-                    i % 2 == 0 ? "C98F83" : "B28B90", finish: Finish.Glow);
+                    i % 2 == 0 ? "795E78" : "5D5972", finish: Finish.Glow);
+                for(int row=0;row<4;row++)
+                    for(int col=0;col<3;col++)
+                        Box(WindowAt(x+(col-1)*.05f,h-.09f*row-.037f,z+.271f),new Vector3(.088f,.126f,.03f),
+                            (i*7+col*3+row*5)%7==1?"FFD494":"424059",finish:Finish.Glow);
                 if (i % 3 == 0)
                     Box(WindowAt(x - .032f, h, z), new Vector3(.17f, .15f, .21f),
-                        "AA8089", finish: Finish.Glow);
+                        "55475A", finish: Finish.Glow);
+            }
+            // Backlit power lines at a different depth from the apartment roofs.
+            const float pole = .676f;
+            Rod(WindowAt(pole, .9f,-7.4f),WindowAt(pole,2.19f,-7.4f),.041f,"403D52",Finish.Glow);
+            for(int arm=0;arm<2;arm++)
+            {
+                float y = 2.13f-.154f*arm;
+                Rod(WindowAt(pole-.164f,y,-7.4f),WindowAt(pole+.164f,y,-7.4f),.013f,"403D52",Finish.Glow);
+                foreach(int side in new[]{-1,1})
+                {
+                    var start = WindowAt(pole+.131f*side,y+.033f,-7.4f);
+                    Rod(start,start+Vector3.down*.064f,.022f,"514A5B",Finish.Glow);
+                    Vector3 Wire(float u) => start+new Vector3(7*u,.54f*u*u-.51f*u+.085f*side*u,.72f*u);
+                    for (int k=-10;k<15;k++)
+                        Rod(Wire(k*.09f),Wire((k+1)*.09f),.004f,"39384B",Finish.Glow,6);
+                }
             }
             WindowHall(1.073f, true);
             WindowHall(1.914f, false);
@@ -212,7 +232,7 @@ namespace Yining
             for (int i = -7; i < 20; i++)
             {
                 float x = i * .186f, y = 1.33f + .045f * Mathf.Sin(i * 1.8f);
-                WindowCrown(rng, x, y, -8.75f + .2f * (i % 4), .173f, .126f, "4E6771", "9DAB78");
+                WindowCrown(rng, x, y, -8.75f + .2f * (i % 4), .173f, .126f, "4E6771", "718370");
             }
             WindowBough(rng, .464f, 1.79f, -6.9f, 1f);
             WindowBough(rng, 2.494f, 1.898f, -5.35f, -1f);
@@ -290,7 +310,7 @@ namespace Yining
                 float bz = z + Next() * .15f;
                 var tip = WindowAt(bx, by, bz);
                 Taper(fork, tip, .027f, .006f, "65565D", Finish.Glow, 6);
-                WindowCrown(rng, bx, by, bz + .03f, .22f, .182f, "3A5358", "BEBC68");
+                WindowCrown(rng, bx, by, bz + .03f, .22f, .182f, "3A5358", "7F8A58");
                 for (int tuft = 0; tuft < 14; tuft++)
                 {
                     float a = tuft * 2.4f;

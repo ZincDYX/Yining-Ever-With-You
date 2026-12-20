@@ -35,7 +35,9 @@ namespace Yining
                 ("Bedroom/Study/Chair", "WH_Chair"),
                 ("Bedroom/Wardrobe/Closet", "WH_Closet"),
                 ("Bedroom/Keepsakes/Console", "WH_Console"),
-                ("Bedroom/Keepsakes/Plant", "WH_Plant")
+                ("Bedroom/Keepsakes/Plant", "WH_Plant"),
+                ("Bedroom/Shell/Nightstand", "WH_Nightstand"),
+                ("Bedroom/Shell/Bass", "WH_Bass")
             };
             Physics.SyncTransforms();
             float floorY = floor.GetComponent<Renderer>() ? floor.GetComponent<Renderer>().bounds.max.y : 0f;
@@ -58,8 +60,8 @@ namespace Yining
                 node.localScale = Vector3.one;
                 volume.center = Vector3.zero;
                 // The bake already erodes the walking surface by the 22 cm agent radius.
-                // Keep 8 cm extra at furniture edges and more room around the tabletop.
-                float padding = entry.label == "WH_Table" ? .60f : .16f;
+                // Keep 6 cm extra on each side, leaving the aisle by the tea table open.
+                const float padding = .12f;
                 volume.size = new Vector3(b.size.x + padding, 1.2f, b.size.z + padding);
                 volume.area = area;
                 volume.enabled = true;

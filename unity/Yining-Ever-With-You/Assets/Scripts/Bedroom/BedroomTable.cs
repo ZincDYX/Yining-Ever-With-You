@@ -6,26 +6,30 @@ namespace Yining
     {
         void OakTable()
         {
-            Box(V(0,-.035f,0),V(1.91f,.068f,.65f),"C2885B",.031f,Finish.Wood);
-            Box(V(0,-.093f,0),V(1.735f,.08f,.492f),"935A40",.013f,Finish.Wood);
-            foreach (float x in new[]{-.82f,.82f})
-            foreach (float z in new[]{-.22f,.22f})
+            // Compact oval floor table. Every leg meets the top inside its apron.
+            Vector3 Ring(float u, float lift, float scale) =>
+                V(.478f * Mathf.Cos(u*Mathf.PI*2)*scale,lift,.314f*Mathf.Sin(u*Mathf.PI*2)*scale);
+            Grid(80, 3, (u,v)=>Ring(u,0,v*.982f),"B78857",Finish.Wood);
+            Grid(80, 6, (u,v)=>Ring(u,-.019f+.019f*Mathf.Cos(Mathf.PI*v),
+                .982f+.018f*Mathf.Sin(Mathf.PI*v)),"936344",Finish.Wood);
+            Grid(80, 2, (u,v)=>Ring(u,-.038f,v*.982f),"865437",Finish.Wood,true);
+            foreach (float x in new[]{-.292f,.292f})
+            foreach (float z in new[]{-.151f,.151f})
             {
-                var a = V(x,-.835f,z);
-                Taper(a,a+V(0,.76f,0),.029f,.047f,"9F6441",Finish.Wood);
-                Taper(a,a+V(0,.067f,0),.031f,.032f,Brass,Finish.Metal);
+                var foot = V(1.11f*x,-.397f,1.11f*z);
+                Taper(foot,V(x,-.03f,z),.019f,.031f,"846049",Finish.Wood);
+                Rod(foot,foot+Vector3.up*.012f,.020f,"493C39");
             }
-            Box(V(-.013f,.002f,0),V(1.772f,.007f,.434f),"E6C39E",.003f,Finish.Cloth);
-            for (int side=-1;side<=1;side+=2)
+            var p=V(-.165f,.004f,-.146f);
+            Box(p,V(.145f,.007f,.071f),"262839",.003f,Finish.Metal,V(0,-17,0));
+            Box(p+V(0,.0042f,0),V(.136f,.002f,.062f),"393C4B",.001f,Finish.Metal,V(0,-17,0));
+            // Two wrapped sweets on the tray.
+            for (int j=0;j<2;j++)
             {
-                for (int i=0;i<3;i++)
-                   Box(V(-.013f,.0056f,side*(.189f+i*.009f)),V(1.763f,.0005f,i==1?.005f:.002f),
-                       i==1?"B46F53":"FFF1DC",0,Finish.Cloth);
-                for(int j=0;j<38;j++)
-                {
-                    var p=V(side*.885f-.013f,.003f,-.208f+j*.011f);
-                    Rod(p,p+V(side*.023f,0,.001f),.0026f,Milk,Finish.Cloth,6);
-                }
+                var q=V(.028f+.064f*j,.016f,.152f+.018f*j);
+                Ellipsoid(q,V(.04f,.027f,.04f),j==1?"DAA071":"B44F43",Finish.Plain,segments:12);
+                foreach(int sign in new[]{-1,1})
+                    Taper(q+V(0,0,.018f*sign),q+V(0,0,.032f*sign),.004f,.014f,"DAB480",Finish.Paper,6);
             }
         }
 

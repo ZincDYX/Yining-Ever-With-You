@@ -70,11 +70,21 @@ Shader "Yining/Bedroom"
             }
 
             // The window opening and the muntin divide the warm late-afternoon light.
+            float4 _YiningFeetXZ;
+
             half WindowLight(float3 p)
             {
-                float2 uv = p.xy + float2(.74,.55)*(p.z + 2.62);
-                float2 bd = min(uv - float2(.5,1.27),float2(2.44,2.55) - uv);
-                return smoothstep(-.07,.14,min(bd.x,bd.y)) * (.34+.66*smoothstep(.015,.099,abs(uv.x-1.48)));
+                float2 uv = p.xy + float2(.32,.55)*(p.z + 2.16);
+                float2 bd = min(uv - float2(-.575,1.136),float2(1.09,2.426) - uv);
+                float penumbra = .018 + .016 * max(0,p.z+2.16);
+                float mullion = smoothstep(.018,.027+penumbra,abs(uv.x-.261));
+                return smoothstep(-penumbra,penumbra,min(bd.x,bd.y)) * (.13+.87*mullion);
+            }
+
+            float Contact(float2 p, float2 center, float2 halfSize)
+            {
+                float2 d = abs(p-center)-halfSize;
+                return smoothstep(-.06,.21,max(d.x,d.y));
             }
 
             half4 Fragment(Varyings i) : SV_Target
@@ -106,10 +116,13 @@ Shader "Yining/Bedroom"
                 #if defined(_SCREEN_SPACE_OCCLUSION)
                     ao = GetScreenSpaceAmbientOcclusion(GetNormalizedScreenSpaceUV(i.positionCS)).indirectAmbientOcclusion;
                 #endif
-                half3 sky = lerp(half3(.41,.32,.31),half3(.77,.77,.84),saturate(.5+.5*n.y));
-                half3 light = sky + (.48*saturate(dot(n,key.direction))+.09)*key.color*key.shadowAttenuation;
-                light += half3(.48,.42,.36) * saturate(dot(n,normalize(half3(.7,.53,-.68)))) * WindowLight(p);
-                light += half3(.14,.115,.093)*saturate((p.x+.3)*.48)*saturate((.4-p.z)*.53);
+                half3 sky = lerp(half3(.135,.132,.21),half3(.31,.385,.595),saturate(.5+.5*n.y));
+                half angle = dot(n,key.direction);
+                half band = .085 * smoothstep(-.16,-.09,angle) + .21 * smoothstep(.43,.51,angle);
+                half3 light = sky + band*key.color*key.shadowAttenuation;
+                half sunset = saturate(dot(n,normalize(half3(.32,.55,-1)))) * WindowLight(p);
+                light += half3(2.36,1.315,.63) * sunset;
+                light += half3(.37,.152,.081)*saturate((p.x+.9)*.43)*saturate((1.65-p.z)*.36);
                 #if defined(_ADDITIONAL_LIGHTS)
                     uint lights = GetAdditionalLightsCount();
                     for (uint idx=0; idx<lights; idx++)
@@ -121,10 +134,29 @@ Shader "Yining/Bedroom"
                 float3 v = SafeNormalize(GetWorldSpaceViewDir(p));
                 float3 h = SafeNormalize(key.direction+v);
                 float gloss = (finish == 5) ? .44 : (finish == 0 ? .066 : .014);
+                // Low-angle light catches the edges of fabric and furniture.
+                float edgeLight = (1-smoothstep(.02,.28,saturate(dot(v,n)))) * saturate(n.y+.12);
+                light += half3(.51,.285,.162) * edgeLight;
                 half3 shaded = c * light + gloss * pow(saturate(dot(n,h)),32) * key.color;
                 // Soft contact falloff where the floor meets the joinery and the walls.
-                float edge = min(3.0-abs(p.x), min(3.1-p.z,p.z+2.62));
+                float edge = min(1.96-abs(p.x), min(2.36-p.z,p.z+2.16));
                 float shadow = .75 + .25 * smoothstep(0,.24, max(p.y,edge));
+                if (p.y < .12)
+                {
+                    float contact = Contact(p.xz,float2(1.28,-1.09),float2(.597,1.06));
+                    contact *= Contact(p.xz,float2(-1.55,-.57),float2(.38,.69));
+                    contact *= Contact(p.xz,float2(.345,-1.79),float2(.232,.247));
+                    contact *= smoothstep(.45,1.23,length((p.xz-float2(.135,.4))*float2(2,3)));
+                    shadow *= lerp(.44,1,saturate(contact + p.y*5.0));
+                    if (dot(_YiningFeetXZ,_YiningFeetXZ) > 0)
+                    {
+                        float2 a = p.xz-_YiningFeetXZ.xy, b = p.xz-_YiningFeetXZ.zw;
+                        float2 middle = .5*(a+b);
+                        float feet = min(dot(a,a),dot(b,b));
+                        float body = dot(middle,middle);
+                        shadow *= .47+.28*smoothstep(0,.018,feet)+.25*smoothstep(.01,.16,body);
+                    }
+                }
                 return half4(shaded * shadow * ao, 1);
             }
             ENDHLSL
