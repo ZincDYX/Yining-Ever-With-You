@@ -36,6 +36,8 @@ def serve(handler):
 def test_microphone_transport():
     def decode(audio, **options):
         assert options["language"] == "zh" and options["vad_filter"]
+        assert options["temperature"] == 0.0 and options["beam_size"] == 3
+        assert not options["condition_on_previous_text"]
         return [SimpleNamespace(text=audio.read().decode())], None
 
     with serve(module("yining_asr").SpeechHandler) as (server, client):

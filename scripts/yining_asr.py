@@ -49,7 +49,10 @@ class SpeechHandler(BaseHTTPRequestHandler):
 
 
 def recognize(model, audio):
+    # A push-to-talk clip is a single independent utterance. Avoid multiple
+    # temperature retries when the microphone picks up silence or background noise.
     segments, _ = model.transcribe(audio, language="zh", vad_filter=True,
+                                   beam_size=3, temperature=0.0, condition_on_previous_text=False,
                                    hotwords="檯燈 台灯 烏龍茶 紅茶")
     return "".join(segment.text for segment in segments).strip()
 
@@ -76,6 +79,14 @@ def main():
         return
     with HTTPServer(("127.0.0.1", 8766), SpeechHandler) as server:
         server.model = load_model()
+        # Initialise the decoder and VAD before reporting readiness. The first
+        # microphone request should not pay for lazy model initialisation.
+        import numpy as np
+        silence = np.zeros(8000, dtype=np.float32)
+        warm, _ = server.model.transcribe(silence, language="zh", temperature=0.0,
+                                          beam_size=1, max_new_tokens=4)
+        list(warm)
+        recognize(server.model, silence)
         print("Speech recognizer ready on http://127.0.0.1:8766", flush=True)
         server.serve_forever()
 
