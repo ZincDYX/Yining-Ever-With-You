@@ -1,5 +1,6 @@
 """Opt-in offline Mandarin rendering. Text and waveforms stay in memory."""
 
+import inspect
 import io
 import os
 import re
@@ -36,11 +37,14 @@ DELIVERY = {
 VOICE = ("二十一岁的台湾女生，说台湾华语。声音圆润明亮，正常聊天的音量，发声清楚有力。"
          "像跟坐在身边的恋人讲话，轻重有变化，同一个意思连起来说，虚词顺着带过。只读台词。")
 
+# Keep the character's identity while changing articulation independently of the script.
+STILL_VOICE = "二十一岁的女生。清晰自然的普通话，收掉平时的地方口音。声音很稳。只读台词。"
+
 DIRECTION = {
     "fond": "说到自己有点不好意思的地方才笑出来，前面说得很顺。",
-    "clinging": "还有点想开玩笑，问到最在意的那个词时笑意收住了。",
-    "still": "语调平下来，声音依旧清晰。后半句慢一点，落在最短的那几个字上。",
-    "relieved": "突然放下心来，有点好笑，语速自然快起来。",
+    "clinging": "像跟男朋友撒嬌，一開始有點緊張。笑著試探，語尾輕輕往上。",
+    "still": "突然收起笑意，冷静地确认事实。用偏低的真声，字头清楚，声音平直。后半句放慢，尾音干净地落下。",
+    "relieved": "剛放下心，忍不住笑出來。聲音輕快明亮，前面先鬆口氣，後半句笑著埋怨他。",
     "bright": "没忍住笑，开头亮一下，后面故意讲得很正经。",
     "curious": "刚听懂，顺势接话，只有想确认的那个词扬起来。",
     "gentle": "很熟的两个人随口接话，声音自然饱满，嘴角有一点笑意。",
@@ -87,9 +91,18 @@ def ease_pauses(pcm, tone):
     return b"".join(parts)
 
 
-def _performance(body):
-    instruction = VOICE + DIRECTION.get(body.tone, DIRECTION["gentle"])
-    return spoken_text(body.text), instruction
+def _perform(renderer, body):
+    """Offer a stable tone ID to opt-in adapters without parsing dialogue or prose."""
+    voice = STILL_VOICE if body.tone == "still" else VOICE
+    instruction = voice + DIRECTION.get(body.tone, DIRECTION["gentle"])
+    text = spoken_text(body.text)
+    try:
+        tone = inspect.signature(renderer).parameters.get("tone")
+    except (TypeError, ValueError):
+        tone = None
+    if tone and tone.kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+        return renderer(text, instruction, tone=body.tone)
+    return renderer(text, instruction)
 
 
 def _checked_size(chunk, total=0):
@@ -104,7 +117,7 @@ def _checked_size(chunk, total=0):
 def directed_chunks(streamer, body):
     """Validate mono 24 kHz signed PCM16 without buffering the full performance."""
     total = 0
-    chunks = iter(streamer(*_performance(body)))
+    chunks = iter(_perform(streamer, body))
     try:
         for chunk in chunks:
             total = _checked_size(chunk, total)
@@ -117,7 +130,7 @@ def directed_chunks(streamer, body):
 
 
 def directed_voice(renderer, body):
-    pcm = renderer(*_performance(body))
+    pcm = _perform(renderer, body)
     _checked_size(pcm)
     return wav(ease_pauses(pcm, body.tone))
 

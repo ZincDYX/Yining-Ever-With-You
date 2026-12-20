@@ -27,6 +27,25 @@ def test_delivery_preserves_personality_and_mandarin_breaks():
     assert speech.pace(soft, "等一下…", 0)[2] > speech.pace(soft, end, 0)[2]
 
 
+@pytest.mark.parametrize("tone", ["clinging", "relieved", "still", "gentle"])
+def test_directed_adapters_can_use_the_same_tone_as_the_face(tone):
+    def take(text, instruction, *, tone):
+        captures.append((text, instruction, tone))
+        return bytes(480)
+
+    def stream(text, instruction, *, tone):
+        yield take(text, instruction, tone=tone)
+
+    captures = []
+    body = LocalSpeech(text="你說真的嗎？", locale="zh-CN", tone=tone)
+    assert list(speech.directed_chunks(stream, body)) == [bytes(480)]
+    assert speech.directed_voice(take, body).startswith(b"RIFF")
+    voice = speech.STILL_VOICE if tone == "still" else speech.VOICE
+    assert captures == [(body.text, voice + speech.DIRECTION[tone], tone)] * 2
+    assert ("台湾华语" in captures[0][1]) == (tone != "still")
+    assert ("普通话" in captures[0][1]) == (tone == "still")
+
+
 def test_relationship_directions_preserve_the_spoken_text():
     calls = []
 

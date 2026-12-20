@@ -16,6 +16,8 @@
 
 同一個 provider 可以提供 `speech_streamer(text, instruction)`，依序產出 24 kHz 單聲道 PCM16 位元組。每塊必須包含完整的樣本，合計最多 60 秒。Unity 送出 `X-Yining-Frames: 1` 時，即使只有一句話也會走串流。收到約 200 毫秒的音訊或收到短句的結束訊號就能開播。若連線中斷，服務會關閉迭代器並釋放合成器。開始回傳音訊後不會改用另一個聲音重播。未要求串流的用戶端仍取得 WAV。
 
+兩種合成介面都可加上具名參數 `tone`，例如 `speech_streamer(text, instruction, *, tone)`。這個值與 Unity 接收的 `speech_style.tone` 相同。只有原本兩個參數的介面仍可直接使用。`clinging` 帶著笑試探，`relieved` 明顯鬆口氣，`still` 收起笑意，口音變淡，語尾下收，視線停在對方身上。合成器可依此切換同一聲線的韻律參考，字幕與記憶保留原句。
+
 串流從 Agent 檢查完畢的台詞開始。合成器可以依整句決定韻律，邊生成邊傳送音訊。尚未通過記憶及動作檢查的模型草稿不會送往播放器。
 
 例如 [Qwen3-TTS 1.7B CustomVoice](https://github.com/QwenLM/Qwen3-TTS) 可將表演提示傳入 `instruct`，用同一個內建聲音演繹不同情緒。使用遠端實作前要清楚告知玩家台詞的傳送目的地並取得同意。一般本機啟動器沒有設定這個服務。
