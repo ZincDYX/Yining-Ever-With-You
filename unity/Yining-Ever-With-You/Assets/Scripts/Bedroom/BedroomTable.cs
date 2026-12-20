@@ -33,8 +33,18 @@ namespace Yining
             }
         }
 
-        void Porcelain(string glaze)
+        void Porcelain(string glaze, string infusion)
         {
+            // A turned lip around a recessed surface. The local coordinates travel with the cup.
+            Vector3 Rim(float u, float y, float r) =>
+                V(r*Mathf.Cos(2*Mathf.PI*u),y,r*Mathf.Sin(2*Mathf.PI*u));
+            Grid(48, 10, (u,v) => Rim(u,.146f+.009f*Mathf.Sin(v*Mathf.PI),
+                .063f-.0046f*Mathf.Cos(v*Mathf.PI)), "FFF3D7");
+            int start = vertices.Count;
+            Grid(48, 3, (u,v) => Rim(u,.148f+.0015f*v*v*v,.0593f*v), infusion, Finish.Liquid);
+            for (int i = start; i < vertices.Count; i++)
+                surface[i] = V((int)Finish.Liquid, vertices[i].x/.0593f, vertices[i].z/.0593f);
+
             // Handles, gold rim, hand painted blossom and turned foot ring.
             for (int i=0;i<16;i++)
             {
@@ -68,14 +78,7 @@ namespace Yining
                 Box(V(0,.0665f,s*.141f),V(.182f,.0007f,.0017f),"EDD299",0,Finish.Metal);
             }
             Box(V(.049f,.022f,.169f),V(.016f,.001f,.04f),red?"D6A13D":"AD4140",0,Finish.Cloth);
-            for (int j=0;j<4;j++)
-                Box(V(0,.067f,.053f+j*.01f),V(j==0?.123f:.078f,.001f,j==0?.005f:.002f),Milk,0,Finish.Paper);
-            for (int i=0;i<7;i++)
-            {
-                float a=i*2*Mathf.PI/7;
-                var q=V(.035f*Mathf.Cos(a),.069f,-.035f+.035f*Mathf.Sin(a));
-                Rod(q,q+Vector3.up*.001f,.005f,Milk,Finish.Paper,8);
-            }
+            Print(red ? Page.Novel : Page.Album, V(0,.071f,0), Vector3.left*.181f,Vector3.back*.28f);
         }
 
         void Lampshade()

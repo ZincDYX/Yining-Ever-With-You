@@ -135,50 +135,35 @@ namespace Yining
                 Box(V(-1.547f,.26f,-.685f+.041f*j),V(.012f,.386f,.016f),"36415A",.005f,Finish.Metal);
         }
 
-        // A two-ink rooftop gig print and the leftover ticket, taped to the bed wall.
+        // Washi tape pins the poster at the top.
         void RooftopPrint()
         {
-            // Coordinates on the paper, left to right as seen from the bed.
-            Vector3 OnWall(float u, float h, float layer) => V(1.95f-.001f*layer,1.49f+h,-.994f-u);
-            void Ink(float x,float y,float w,float h,float layer,string tint) =>
-                Box(OnWall(x,y,layer),V(.0006f,h,w),tint,0,Finish.Paper);
-            const string indigo="222744", vermilion="DD5344", paper="F0D9B2";
-            Ink(0,0,.736f,.88f,0,paper);
-            Ink(0,.031f,.673f,.74f,1,indigo);
-            Ink(0,.11f,.635f,.533f,2,vermilion);
-            Rod(OnWall(-.089f,.134f,2.5f),OnWall(-.089f,.134f,3),.177f,paper,Finish.Paper,54);
-            for(int j=0;j<15;j++)
-            {
-                float x = -.294f+j*.042f;
-                float height = .104f + Mathf.Abs(.133f*Mathf.Sin(5.6f*j));
-                Ink(x,-.165f+height/2,.043f,height,4,indigo);
-                for(int k=0;k<4;k++)
-                    if ((j+2*k)%5<2) Ink(x,-.14f+k*.021f,.014f,.008f,5,paper);
-            }
-            Ink(.196f,.104f,.012f,.34f,6,indigo);
-            for(int j=0;j<2;j++)
-            {
-                Ink(.196f,.221f-.067f*j,.156f,.009f,7,indigo);
-                for(int k=0;k<2;k++)
-                {
-                    Vector3 Wire(float v) => OnWall(.26f-.571f*v,.225f-.067f*j-.024f*k-.258f*v*(1-v),8);
-                    for(int n=0;n<14;n++) Rod(Wire(n/14f),Wire((n+1)/14f),.0024f,indigo,Finish.Paper,6);
-                }
-            }
-            for(int j=0;j<44;j++)
-            {
-                float h=.016f+.082f*Mathf.Abs(Mathf.Sin(j*.328f)*Mathf.Cos(j*1.47f));
-                Ink(-.291f+j*.0135f,-.244f,.008f,h,6,j<25?paper:vermilion);
-            }
-            Ink(-.226f,-.386f,.20f,.016f,5,indigo);
-            for(int k=0;k<12;k++) Ink(.136f+.016f*k,-.388f,k%3==0?.011f:.005f,.038f,5,indigo);
+            var paper = V(1.948f,1.507f,-1.023f);
+            var turn = Quaternion.Euler(1.8f,0,0);
+            Vector3 OnPaper(float u,float h,float depth) => paper + turn * V(-depth,h,-u);
+            Box(paper,V(.003f,.847f,.681f),"EFDDBC",0,Finish.Paper, turn.eulerAngles);
+            Print(Page.Poster,OnPaper(0,0,.002f),turn*Vector3.back*.674f,turn*Vector3.up*.84f);
             foreach(int side in new[]{-1,1})
-                Box(OnWall(.301f*side,.406f,10),V(.002f,.041f,.144f),"CCB88F",0,Finish.Paper,V(-26*side,0,0));
-            Ink(-.47f,-.162f,.15f,.312f,1,"F5D8B3");
-            Ink(-.47f,-.095f,.128f,.123f,2,"516286");
-            Ink(-.47f,-.207f,.111f,.025f,2,indigo);
-            for(int k=0;k<9;k++) Ink(-.522f+.013f*k,-.27f,.007f,.041f,2,vermilion);
-            Box(OnWall(-.47f,-.016f,5),V(.002f,.038f,.08f),"B59F76",0,Finish.Paper,V(-11,0,0));
+            {
+                Box(OnPaper(.285f*side,.397f,.004f),V(.0018f,.034f,.117f),
+                    "CCB88F",0,Finish.Paper,V(-22*side,0,0));
+                Rod(OnPaper(.288f*side,-.422f,.002f),OnPaper(.288f*side,-.425f,.002f),
+                    .004f,"C78E59",Finish.Metal,8);
+            }
+            // Two old perforated tickets, tucked under the print.
+            foreach(int k in new[]{0,1})
+            {
+                var roll=Quaternion.Euler(k==0?-11:5,0,0);
+                Vector3 At(float y,float z,float d) =>
+                    V(1.954f-k*.002f,1.308f+k*.127f,-.582f+.053f*k)+roll*V(-d,y,z);
+                void Strip(float y,float z,float height,float width,string color) =>
+                    Box(At(y,z,.0013f),V(.0007f,height,width),color,0,Finish.Paper,roll.eulerAngles);
+                Box(At(0,0,0),V(.001f,.275f,.118f),"EACDA4",0,Finish.Paper,roll.eulerAngles);
+                Strip(.092f,0,.068f,.103f,k==1?"3E455F":"BE5846");
+                for(int i=0;i<7;i++) Strip(.041f-i*.012f,.006f,.003f,.087f-.012f*(i%3),"745B54");
+                for(int i=0;i<12;i++) Strip(-.099f,-.044f+.008f*i,.044f,i%3==0?.004f:.002f,"3C3746");
+                Box(At(.118f,0,.003f),V(.002f,.056f,.023f),"B5A587",0,Finish.Paper,V(11,0,0));
+            }
         }
 
         // An original offset-waist instrument, resting on a stand beside the window.

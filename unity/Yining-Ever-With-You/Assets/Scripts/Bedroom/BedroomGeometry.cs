@@ -8,12 +8,12 @@ namespace Yining
     // Generated once by Unity's asset importer. No per-frame procedural work on the headset.
     internal sealed partial class BedroomGeometry
     {
-        enum Finish { Plain, Wood, Cloth, Paper, Glow, Metal, Plaster }
+        enum Finish { Plain, Wood, Cloth, Paper, Glow, Metal, Plaster, Ink, Campus, Liquid }
 
         readonly List<Vector3> vertices = new();
         readonly List<Vector3> normals = new();
         readonly List<Color32> colors = new();
-        readonly List<Vector2> surface = new();
+        readonly List<Vector3> surface = new();
         readonly List<int> triangles = new();
         readonly Dictionary<string,Color32> palette = new();
 
@@ -28,9 +28,9 @@ namespace Yining
                 case "Wardrobe": Wardrobe(); break;
                 case "Keepsakes": Keepsakes(); break;
                 case "Oak table": OakTable(); break;
-                case "tea_oolong": Porcelain("659781"); break;
-                case "tea_black": Porcelain("B46053"); break;
-                case "water": Porcelain("779EB4"); break;
+                case "tea_oolong": Porcelain("659781", "C6792E"); break;
+                case "tea_black": Porcelain("B46053", "903F27"); break;
+                case "water": Porcelain("779EB4", "CBE1E6"); break;
                 case "book_01": Binding(false); break;
                 case "book_02": Binding(true); break;
                 case "lamp_01": Lampshade(); break;
@@ -60,7 +60,30 @@ namespace Yining
             vertices.Add(p);
             normals.Add(n);
             colors.Add(c);
-            surface.Add(new Vector2((int)finish, 0));
+            surface.Add(new Vector3((int)finish, 0, 0));
+        }
+
+        // uv.x selects the material. uv.yz is the only sampled part of the mesh.
+        void Artwork(Vector3 center, Vector3 across, Vector3 up, Vector2 lo, Vector2 hi, Finish finish)
+        {
+            int first = vertices.Count;
+            Vector3 normal = Vector3.Cross(up, across).normalized;
+            void Corner(float u, float v)
+            {
+                Vertex(center + (u-.5f)*across + (v-.5f)*up, normal, Color.white, finish);
+                surface[^1] = new Vector3((int)finish, Mathf.Lerp(lo.x, hi.x, u), Mathf.Lerp(lo.y, hi.y, v));
+            }
+            Corner(0,0); Corner(0,1); Corner(1,1); Corner(1,0);
+            Quad(first, first+1, first+2, first+3);
+        }
+
+        enum Page { Poster, Album, Novel, Comic }
+
+        void Print(Page page, Vector3 center, Vector3 across, Vector3 up)
+        {
+            Vector2 origin = new((int)page % 2 * .5f, (int)page < (int)Page.Novel ? .5f : 0);
+            // Leave a little bleed so adjacent pages cannot show up at an angle.
+            Artwork(center, across, up, origin+Vector2.one*.008f, origin+Vector2.one*.492f, Finish.Ink);
         }
 
         void Quad(int a, int b, int c, int d)

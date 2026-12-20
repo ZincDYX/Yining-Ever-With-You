@@ -74,3 +74,7 @@ flowchart LR
 正式遊戲由語言模型識別命令、拒絕與狀態查詢。[動作檢查](../agent/src/yining_agent/semantic.py) 只允許可達且符合能力的目標。切燈另外要求原句證據與狀態變更。模型不能宣告動作成功，必須等待 Unity 的實際回執。定稿故事、日程、心理狀態更新、結局門檻和物理限制仍由程式掌握。
 
 [客戶端](CLIENT.md) 處理輸入和字幕，[角色控制器](CHARACTER.md) 負責姿勢、視線與口型。場景執行器驗證實際結果。串接新的場景或語音服務時，請沿用[互動介面](TEAM_INTERFACES.md)與[共用協議](../protocols)。
+
+## 臥室美術
+
+[臥室網格](../unity/Yining-Ever-With-You/Assets/Scripts/Bedroom)沿用原場景的互動錨點、碰撞和導航。窗框、電線、風鈴和盆栽是近景幾何，遠景以有深度間隔的晚霞畫面呈現。[材質](../unity/Yining-Ever-With-You/Assets/Materials/Environment/Bedroom.shader)用頂點的第一個紋理座標分量區分表面，其餘兩個分量放印刷圖案、遠景或杯中的局部座標。`EveningCampus.png` 與 `AfterTone.png` 是為本作以 OpenAI 圖像生成工具製作的原創場景插圖，保留來源簽章。替換圖檔需重新核對來源、隱私和雜湊。

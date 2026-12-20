@@ -64,6 +64,11 @@ namespace Yining
             float wave = .015f * Mathf.Sin(10 * w + 2 * z) * Mathf.Sin(7 * z - w)
                        + .009f * Mathf.Sin(17 * w + 6 * z + Mathf.Sin(14 * z))
                        + .004f * Mathf.Sin(36 * w - 9 * z) * Mathf.Cos(11 * z);
+            // Localized diagonal wrinkles fan out from the two places the quilt was pulled.
+            float ripple = w-.52f*(z+1.64f);
+            wave += .032f*Mathf.Sin(17*ripple+.83f*Mathf.Sin(4*z))
+                * Mathf.Exp(-4.3f*(z+1.1f)*(z+1.1f)-3*(w-.31f)*(w-.31f));
+            wave += .022f*Mathf.Sin(26*(w+.43f*z)) * Mathf.Exp(-4*(w+.55f)*(w+.55f));
             float side = .012f * Mathf.Sin(23 * z + 4 * w) + .006f * Mathf.Cos(45 * z + w);
             float foot = .013f * Mathf.Cos(20 * w + z) - .007f * Mathf.Sin(38 * w - 2 * z);
             return new Vector3(

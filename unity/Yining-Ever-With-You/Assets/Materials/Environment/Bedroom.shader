@@ -2,6 +2,8 @@ Shader "Yining/Bedroom"
 {
     Properties
     {
+        _Campus("Evening skyline", 2D) = "white" {}
+        _Prints("Printed matter", 2D) = "white" {}
         [HideInInspector] _BaseMap("Base Map", 2D) = "white" {}
         [HideInInspector] _BaseColor("Base Color", Color) = (1,1,1,1)
         [HideInInspector] _Cull("Cull", Float) = 2
@@ -27,12 +29,15 @@ Shader "Yining/Bedroom"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 
+            TEXTURE2D(_Campus); SAMPLER(sampler_Campus);
+            TEXTURE2D(_Prints); SAMPLER(sampler_Prints);
+
             struct Attributes
             {
                 float4 positionOS : POSITION;
                 float3 normalOS : NORMAL;
                 half4 color : COLOR;
-                float2 uv : TEXCOORD0;
+                float3 uv : TEXCOORD0;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
             struct Varyings
@@ -41,6 +46,7 @@ Shader "Yining/Bedroom"
                 float3 positionWS : TEXCOORD0;
                 half3 normalWS : TEXCOORD1;
                 half4 tint : TEXCOORD2;
+                float2 artwork : TEXCOORD3;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
             Varyings Vertex(Attributes input)
@@ -51,6 +57,7 @@ Shader "Yining/Bedroom"
                 o.positionWS = TransformObjectToWorld(input.positionOS.xyz);
                 o.positionCS = TransformWorldToHClip(o.positionWS);
                 o.normalWS = TransformObjectToWorldNormal(input.normalOS);
+                o.artwork = input.uv.yz;
                 o.tint = half4(SRGBToLinear(input.color.rgb), input.uv.x);
                 return o;
             }
@@ -94,35 +101,47 @@ Shader "Yining/Bedroom"
                 half3 n = normalize(i.normalWS);
                 half finish = round(i.tint.w);
                 half3 c = i.tint.rgb;
+                if (finish == 8)
+                {
+                    float2 sheet = i.artwork;
+                    sheet.x = abs(frac(.5 * sheet.x + .5)*2 - 1);
+                    sheet.y = saturate(sheet.y);
+                    return half4(SAMPLE_TEXTURE2D(_Campus, sampler_Campus, sheet).rgb*1.17,1);
+                }
+                if (finish == 7) c = SAMPLE_TEXTURE2D(_Prints, sampler_Prints, i.artwork).rgb;
                 if (finish == 4) return half4(c,1);
                 float2 uv = abs(n.y) > .63 ? p.xz : (abs(n.x) > .65 ? p.zy : p.xy);
                 float lod = saturate(1.0 - 145.0*length(fwidth(uv)));
                 if (finish == 1)
                 {
-                    float2 grain = float2(uv.x * 2.8, uv.y * 65);
+                    float2 grain = float2(uv.x * 3.9, uv.y * 80);
+                    // Two scales of grain, broad areas of stain and occasional whorls.
+                    grain.x += Noise(uv*2.4);
+                    float wood = Noise(uv*float2(1.2,10));
+                    c = lerp(c*half3(.78,.68,.69),c*half3(1.11,1.1,1.04),wood);
                     grain.y += Noise(uv*3.0)*2.3 + .85*sin(uv.x*3.5);
                     c *= .86 + .23 * Noise(grain) + .09 * (Noise(4*grain)-.5)*lod + .068 * Noise(grain * .27);
                 }
                 if (finish == 2)
                 {
                     float fibre = Noise(uv*140) - .5;
-                    c *= 1 + .075*fibre + .045*(sin(uv.x*1550.0) + sin(uv.y*1350.0))*lod;
+                    c *= .96 + .12*(Noise(uv*8)-.5) + .14*fibre + .045*(sin(uv.x*1550.0) + sin(uv.y*1350.0))*lod;
                 }
                 if (finish == 6)
-                    c *= .974 + .033*Noise(uv*6.0) + .025*Noise(uv*96.0);
+                    c *= .93 + .072*Noise(uv*3.5) + .042*Noise(uv*96.0);
 
                 Light key = GetMainLight(TransformWorldToShadowCoord(p));
                 half ao = 1;
                 #if defined(_SCREEN_SPACE_OCCLUSION)
                     ao = GetScreenSpaceAmbientOcclusion(GetNormalizedScreenSpaceUV(i.positionCS)).indirectAmbientOcclusion;
                 #endif
-                half3 sky = lerp(half3(.135,.132,.21),half3(.31,.385,.595),saturate(.5+.5*n.y));
+                half3 sky = lerp(half3(.094,.082,.145),half3(.266,.32,.538),saturate(.5+.5*n.y));
                 half angle = dot(n,key.direction);
                 half band = .085 * smoothstep(-.16,-.09,angle) + .21 * smoothstep(.43,.51,angle);
                 half3 light = sky + band*key.color*key.shadowAttenuation;
                 half sunset = saturate(dot(n,normalize(half3(.32,.55,-1)))) * WindowLight(p);
-                light += half3(2.36,1.315,.63) * sunset;
-                light += half3(.37,.152,.081)*saturate((p.x+.9)*.43)*saturate((1.65-p.z)*.36);
+                light += half3(2.89,1.52,.685) * sunset;
+                light += half3(.29,.132,.09)*saturate((p.x+.9)*.43)*saturate((1.65-p.z)*.36);
                 #if defined(_ADDITIONAL_LIGHTS)
                     uint lights = GetAdditionalLightsCount();
                     for (uint idx=0; idx<lights; idx++)
@@ -138,6 +157,35 @@ Shader "Yining/Bedroom"
                 float edgeLight = (1-smoothstep(.02,.28,saturate(dot(v,n)))) * saturate(n.y+.12);
                 light += half3(.51,.285,.162) * edgeLight;
                 half3 shaded = c * light + gloss * pow(saturate(dot(n,h)),32) * key.color;
+                if (finish == 9)
+                {
+                    // Inner wall shadow, a bright meniscus and the split reflection of the window.
+                    float2 t = i.artwork;
+                    float r = length(t);
+                    float2 reflection = t + .23*v.xz;
+                    float strip = abs(reflection.y + .31*reflection.x + .26);
+                    float sheen = (1-smoothstep(.10,.15,strip)) * smoothstep(.05,.1,abs(reflection.x));
+                    float lip = smoothstep(.86,.96,r) * saturate(.4 + t.x - t.y);
+                    shaded = c * (.38 + .57*smoothstep(-.6,.7,t.y) + .24*r);
+                    shaded *= 1-.54*smoothstep(.79,1,r);
+                    shaded += half3(1,.82,.59) * (.55*lip + sheen*(1-smoothstep(.55,.85,r))*.38);
+                }
+                // Window bounce on the reveal and the folded cotton, with a cool falloff
+                // up toward the ceiling. Thin vertical streaks are the curtain's shadow.
+                float dusk = saturate((p.z+2.16)*.23);
+                float distanceToPane = length((p.xy-float2(.26,1.77))*float2(.76,1));
+                float spill = exp2(-2*abs(p.z+2.16) - 1.4*distanceToPane);
+                shaded += (c+.045)*half3(1.09,.493,.224)*spill;
+                shaded *= lerp(half3(1,.98,.97),half3(.58,.68,.89),dusk*.68);
+                if (finish == 6)
+                {
+                    float corner = min(1.961-abs(p.x),min(2.361-p.z,p.z+2.161));
+                    float side = abs(n.x)>.8 ? min(2.36-p.z,p.z+2.16) : 1.96-abs(p.x);
+                    float seam = min(side, min(2.67-p.y,p.y));
+                    if (abs(n.y)>.8) seam=corner;
+                    shaded *= .54+.46*smoothstep(-.03,.39,seam);
+                    shaded *= 1-.23*smoothstep(1.27,2.63,p.y);
+                }
                 // Soft contact falloff where the floor meets the joinery and the walls.
                 float edge = min(1.96-abs(p.x), min(2.36-p.z,p.z+2.16));
                 float shadow = .75 + .25 * smoothstep(0,.24, max(p.y,edge));
@@ -156,6 +204,20 @@ Shader "Yining/Bedroom"
                         float body = dot(middle,middle);
                         shadow *= .47+.28*smoothstep(0,.018,feet)+.25*smoothstep(.01,.16,body);
                     }
+                }
+                // Localized contact for small furnishings that vanish in low-resolution shadows.
+                if (p.y > .408 && p.y < .419)
+                {
+                    float2 r = p.xz-float2(.135,.40);
+                    float2 q = float2(dot(r,float2(.9816,.1908)),dot(r,float2(-.1908,.9816)));
+                    float d = min(distance(q,float2(.196,-.095)),min(distance(q,float2(.29,.055)),distance(q,float2(.122,.057))));
+                    shadow *= .38+.62*smoothstep(.041,.105,d);
+                    shadow *= .5+.5*Contact(q,float2(-.202,.044),float2(.062,.080));
+                }
+                if(p.y>.44 && p.y<.68 && p.z<-.4 && p.x>.65)
+                {
+                    float shade = distance(p.xz,float2(1.26,-1.563));
+                    shadow *= .52+.48*smoothstep(.04,.38,shade);
                 }
                 return half4(shaded * shadow * ao, 1);
             }

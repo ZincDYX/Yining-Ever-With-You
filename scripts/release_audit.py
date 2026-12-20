@@ -19,6 +19,14 @@ REVIEWED_BAKES = {
     "cf2292c3fb92ce73003da736698d20b3b86d8864c06b74546b85d09ed7c82818",  # bedroom
     "88406acff9450db8802aad1e2d695dcbc7ad7c6f54e892093796a6072383dbfc",  # compact bedroom
 }
+# Original production textures. Exact digests include the C2PA signing chain
+# (the issuer's public CA contact appears in the certificate).
+REVIEWED_ART = {
+    "unity/Yining-Ever-With-You/Assets/Environment/EveningCampus.png":
+        "1ac68882e0a45882c1948a16f6cb2e1c54a208b85623b943f42a831d67434f6f",
+    "unity/Yining-Ever-With-You/Assets/Environment/AfterTone.png":
+        "2a023a75cc9bb67514d9e3bb59638437fef77d95c2e87b6a3661ce7db4fe770b",
+}
 ORIGIN = "https://github.com/ZincDYX/Yining-Ever-With-You.git"
 FORBIDDEN = re.compile(
     r"(?i)(^|/)(library|temp|obj|logs|usersettings|runtime|builds?|\.venv|\.vscode|\.idea|"
@@ -116,7 +124,10 @@ def scan(*, branch="main"):
         elif name.endswith(".jsonl.gz"):
             data = gzip.decompress(data)
         elif name.endswith(".png"):
-            if not name.startswith("docs/images/") or not screenshot(data):
+            if name in REVIEWED_ART:
+                if hashlib.sha256(data).hexdigest() != REVIEWED_ART[name]:
+                    issues.append("review changed artwork " + name)
+            elif not name.startswith("docs/images/") or not screenshot(data):
                 issues.append("unexpected screenshot " + name)
             continue
         elif b"\0" in data or data.startswith(b"version https://git-lfs"):

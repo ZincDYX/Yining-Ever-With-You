@@ -75,6 +75,48 @@ namespace Yining
                     Rod(Back(i / 16f, edge, .014f), Back((i + 1) / 16f, edge, .014f),
                         .006f, "CFD0B3", Finish.Cloth, 6);
             }
+
+            // A track jacket folded over the chair. The sleeves fall on the outside
+            // and the two panels separate on the seat side of the backrest.
+            const string navy = "34415E", cuff = "212B44", stripe = "F3DAAF";
+            Vector3 Cloth(float u, float t)
+            {
+                float x = 2*u-1;
+                float arch = Mathf.Clamp01((t-.4f)/.2f);
+                float fold = Mathf.Sin(Mathf.PI*arch);
+                float drop = Mathf.Max(0,Mathf.Abs(t-.5f)-.1f)*2.5f;
+                float w = .224f+.014f*Mathf.Sin(u*14+t*3)+drop*.034f;
+                float a = Mathf.Sin(12*x+drop*3.2f)+.6f*Mathf.Cos(21*x-1.8f*drop);
+                float z = .252f-.062f*x*x+.077f*Mathf.Cos(arch*Mathf.PI)
+                          + .011f*a + (t>.5f ? -.095f : .037f)*drop;
+                float y = .914f+.066f*fold - drop*(t>.5f ? .366f : .542f)
+                          -.021f*x*x-.018f*x+.014f*a*drop;
+                return At(x*w-.026f,y,z);
+            }
+            Grid(48,40,Cloth,navy,Finish.Cloth);
+            Grid(48,40,Cloth,cuff,Finish.Cloth,true);
+            foreach (int s in new[]{-1,1})
+            {
+                Vector3 Sleeve(float u, float t)
+                {
+                    float a = 2*Mathf.PI*u;
+                    float r = (.093f-.041f*t+.006f*Mathf.Sin(t*32+a*1.9f))*(1-.11f*Mathf.Cos(a*5));
+                    float x = s*(.191f+.059f*Mathf.Sin(t*3.3f)+.056f*t)-.025f;
+                    return At(x+r*Mathf.Cos(a),.909f-.622f*t+.009f*Mathf.Sin(3*a+t*3),
+                        .21f-.18f*t*t+.038f*Mathf.Sin(t*6)+.83f*r*Mathf.Sin(a));
+                }
+                Grid(24,28,(u,v)=>Sleeve(u,.915f*v),navy,Finish.Cloth);
+                Grid(24,4,(u,v)=>Sleeve(u,.915f+.085f*v),cuff,Finish.Cloth);
+                for(int k=0;k<2;k++)
+                {
+                    float start = (s>0?.019f:.445f)+k*.034f;
+                    Grid(2,32,(u,v)=>Sleeve(start+.018f*u,v)+q*Vector3.right*s*.002f,
+                        stripe,Finish.Cloth);
+                }
+            }
+            Grid(48,3,(u,v)=>Cloth(u,v*.053f)+q*Vector3.forward*.002f,cuff,Finish.Cloth);
+            for(int i=0;i<38;i++)
+                Rod(Cloth(i/38f,.05f),Cloth((i+1)/38f,.05f),.0028f,stripe,Finish.Cloth,5);
         }
 
         void StudyLamp()
@@ -320,6 +362,15 @@ namespace Yining
             StudyPhoto(-1.835f, 1.841f, 7, "9297AE", "4B6782", true);
             StudyPhoto(-1.61f, 1.81f, -6, "F1AE8B", "896585", false);
             StudyPhoto(-1.308f, 1.50f, 8, "A2CACC", "5C897D", false);
+
+            // In-progress anniversary comic, beside her color tests.
+            Vector3 page = new(-1.362f,1.842f,-2.539f);
+            var rotation = Quaternion.Euler(0,0,-4);
+            Box(page, new(.219f,.273f,.003f),"E2D3BC",0,Finish.Paper,rotation.eulerAngles);
+            Print(Page.Comic,page+Vector3.forward*.002f,rotation*Vector3.left*.215f,
+                  rotation*Vector3.up*.27f);
+            Rod(page+new Vector3(-.006f,.12f,.003f),page+new Vector3(-.006f,.12f,.016f),
+                .009f,"AD4439",Finish.Metal);
 
             // A pencilled postcard of a cat, held by two strips of washi tape.
             var turn = new Vector3(0, 0, 4);
