@@ -151,6 +151,7 @@ namespace Yining
             string tone = null;
             float smile = 0;
             bool settled = false;
+            bool beforeVoice = false;
             double until = Time.realtimeSinceStartupAsDouble + limit;
             bool captured = false;
             while (client.Busy && Time.realtimeSinceStartupAsDouble < until)
@@ -162,6 +163,7 @@ namespace Yining
                     double latency = Time.realtimeSinceStartupAsDouble - submitted;
                     Debug.Log($"YINING_FIRST_PLAYBACK seconds={latency:F3} clip={actor.Voice.clip.name}");
                 }
+                if (face && face.Delivery == "still" && !playing) beforeVoice = true;
                 if (face && face.Delivery != null && face.Progress >= .2f && tone == null)
                 {
                     tone = face.Delivery;
@@ -175,7 +177,14 @@ namespace Yining
                     Debug.Log($"YINING_PERFORMANCE {tone} smile={smile:F2} to={end:F2}");
                     Capture("portrait-" + tone + "-hold");
                     Capture("reply-" + tone);
-                    if (tone is "clinging" or "still") Require(smile - end > .2f, "smile release");
+                    if (tone == "clinging") Require(smile - end > .2f, "smile release");
+                    if (tone == "relieved") Require(end > .48f, "relieved smile");
+                    if (tone == "still")
+                    {
+                        Require(smile < .06f && end < .06f, "unexpected smile on cold line");
+                        Require(!FullVoice || beforeVoice, "reaction must start before speech");
+                        Require(face.GetWeight("angry") > .1f, "missing tension");
+                    }
                 }
                 if (!captured && client.State == DialogueState.Acting)
                 {
@@ -195,7 +204,14 @@ namespace Yining
             {
                 Require(client.Provider.StartsWith("chat:", StringComparison.Ordinal), "model response");
                 Require(settled && tone != null, "expressive delivery");
-                yield return new WaitForSecondsRealtime(.42f);
+                if (tone == "still" && FullVoice)
+                {
+                    yield return new WaitForSecondsRealtime(.18f);
+                    Require(face.Delivery == "still" && face.GetWeight("happy") < .06f, "hold eye contact");
+                    Capture("portrait-still-after");
+                    yield return new WaitForSecondsRealtime(.74f);
+                }
+                else yield return new WaitForSecondsRealtime(.42f);
                 Require(face.Delivery == null, "expression release");
             }
         }

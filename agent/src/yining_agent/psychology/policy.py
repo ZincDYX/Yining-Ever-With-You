@@ -75,7 +75,7 @@ def relationship_delivery(state: PsychologicalState, base: Expression,
             preset="angry" if cold else "happy", weight=intensity * (.56 if cold else .72),
             strategy="fixation" if cold else "hold_smile", tone="still" if cold else "clinging",
             rate=round((.96 if cold else 1.02) - .18 * intensity, 3),
-            gesture="head_tilt", gaze="player"))
+            gesture="none" if cold else "head_tilt", gaze="player"))
     if kind == "care" and bond["trust"] >= .58 and tension < .2:
         return base.model_copy(update=dict(preset="happy", weight=.42, strategy="keepsake",
                                            tone="fond", rate=.98, gesture="head_tilt", gaze="player"))

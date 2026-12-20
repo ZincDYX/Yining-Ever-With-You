@@ -357,6 +357,7 @@ namespace Yining
             }
 
             State = DialogueState.Speaking;
+            if (style?.tone == "still") character.PrepareStill();
             Subtitle = text;
             if (subtitles)
             {
@@ -406,7 +407,7 @@ namespace Yining
             finally
             {
                 speech.Playback -= OnPlayback;
-                if (character && !SubtitleOnly) character.ReleaseDelivery();
+                if (character && !SubtitleOnly) character.ReleaseDelivery(!token.IsCancellationRequested);
             }
 
             token.ThrowIfCancellationRequested();

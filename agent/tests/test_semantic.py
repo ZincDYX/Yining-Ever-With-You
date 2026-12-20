@@ -121,6 +121,7 @@ def test_model_drives_performance_and_delivery_is_per_turn(machine, kind, tone, 
     result = play(text, frame(text, event=kind))
     assert calls[-1]["strategy"] == strategy and calls[-1]["performance"]
     assert result["speech_style"]["tone"] == tone
+    assert result["gesture"] == ("none" if kind == "betrayal" else "headtilt")
     assert result["speech_before"] == answer()["speech"]
     assert result["gaze"]["kind"] == "player" and not result["actions"]
     if kind == "attraction":

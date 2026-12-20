@@ -23,31 +23,74 @@ namespace Yining
         YiningLipSyncController lips;
         float elapsed;
         float duration;
-        float deliveryStart, deliveryLength, releaseAt;
+        float deliveryStart, deliveryLength, releaseAt, coldStart;
         AudioSource speech;
+        bool anticipating;
+        SkinnedMeshRenderer face;
+        int highlight = -1, upperLid = -1, brow = -1;
         public string Delivery { get; private set; }
-        public float Progress => Delivery == null ? 0 : Mathf.Clamp01(
+        public float Progress => Delivery == null || anticipating ? 0 : Mathf.Clamp01(
             (speech && speech.isPlaying ? speech.time : Time.unscaledTime - deliveryStart) / deliveryLength);
 
-        // Streamed audio has no final clip length at onset. Follow the playback clock
-        // through the first phrase, then hold eye contact until playback actually ends.
+        // This beat runs while the voice warms up. No delay or silence is added to the audio.
+        public void PrepareStill()
+        {
+            Delivery = "still";
+            anticipating = true;
+            speech = null;
+            coldStart = Time.unscaledTime;
+            releaseAt = coldStart + 31;
+        }
+
         public void BeginDelivery(string tone, AudioSource source, int letters)
         {
+            if (!anticipating) coldStart = Time.unscaledTime;
+            anticipating = false;
             Delivery = tone is "fond" or "clinging" or "still" or "relieved" ? tone : null;
             speech = source;
             deliveryLength = Mathf.Clamp(letters * .158f, 1.15f, 4.2f);
             deliveryStart = Time.unscaledTime;
-            releaseAt = deliveryStart + (source ? 31 : deliveryLength);
+            releaseAt = deliveryStart + (source ? 31 : deliveryLength + AfterBeat);
         }
 
-        public void ReleaseDelivery()
+        float AfterBeat => Delivery == "still" ? .55f : 0;
+
+        public void ReleaseDelivery(bool completed = false)
         {
-            releaseAt = Mathf.Min(releaseAt, Time.unscaledTime);
+            releaseAt = Mathf.Min(releaseAt, Time.unscaledTime + (completed ? AfterBeat : 0));
             speech = null;
         }
 
+        float ColdDrop => Mathf.SmoothStep(0, 1, (Time.unscaledTime - coldStart - .04f) / .13f);
         float Envelope => Delivery == null ? 0 :
-            Mathf.SmoothStep(0, 1, Progress * 6) * Mathf.SmoothStep(1, 0, (Time.unscaledTime - releaseAt) / .28f);
+            (Delivery == "still" ? ColdDrop : Mathf.SmoothStep(0, 1, Progress * 6)) *
+            Mathf.SmoothStep(1, 0, (Time.unscaledTime - releaseAt) / .28f);
+
+        // These VRoid targets are separate from the preset, blink, look-at and vowel
+        // targets bound in this character's VRM. Other avatars can use just the presets.
+        void FindEyeDetails()
+        {
+            foreach (var renderer in GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                var mesh = renderer.sharedMesh;
+                if (!mesh) continue;
+                int index = mesh.GetBlendShapeIndex("Fcl_EYE_Highlight_Hide");
+                if (index < 0) continue;
+                face = renderer;
+                highlight = index;
+                upperLid = mesh.GetBlendShapeIndex("Fcl_EYE_Angry");
+                brow = mesh.GetBlendShapeIndex("Fcl_BRW_Angry");
+                break;
+            }
+        }
+
+        void SetEyeDetails(float cold)
+        {
+            if (!face) return;
+            face.SetBlendShapeWeight(highlight, 98 * cold);
+            if (upperLid >= 0) face.SetBlendShapeWeight(upperLid, 32 * cold);
+            if (brow >= 0) face.SetBlendShapeWeight(brow, 24 * cold);
+        }
 
         public Vector2 HeadOffset
         {
@@ -56,7 +99,7 @@ namespace Yining
                 float settle = Mathf.SmoothStep(0, 1, (Progress - .27f) * 4);
                 return Envelope * (Delivery switch
                 {
-                    "still" => new Vector2(6 * settle, -9 + 7 * settle),
+                    "still" => new Vector2(7.5f + 1.5f * settle, -1.5f),
                     "clinging" => new Vector2(3 * settle, 10 - 3 * settle),
                     "fond" => new Vector2(-1, -5),
                     "relieved" => new Vector2(3 * (1 - settle), 2),
@@ -70,14 +113,14 @@ namespace Yining
             if (key == ExpressionPreset.happy)
                 return Delivery switch
                 {
-                    "still" => .66f * (1 - turn),
+                    "still" => 0,
                     "clinging" => .79f - .51f * turn,
                     "fond" => .62f - .3f * turn,
-                    _ => .32f * turn
+                    _ => .24f + .39f * turn
                 };
-            if (key == ExpressionPreset.angry && Delivery == "still") return .38f * turn;
+            if (key == ExpressionPreset.angry && Delivery == "still") return .21f;
             if (key == ExpressionPreset.sad && Delivery == "clinging") return .4f * turn;
-            if (key == ExpressionPreset.relaxed && Delivery == "relieved") return .52f;
+            if (key == ExpressionPreset.relaxed && Delivery == "relieved") return .58f - .24f * turn;
             return 0;
         }
 
@@ -92,6 +135,7 @@ namespace Yining
                 enabled = false;
                 return;
             }
+            FindEyeDetails();
             foreach (var (preset, clip) in vrm.Vrm.Expression.Clips)
             {
                 var key = new ExpressionKey(preset, clip.name);
@@ -119,6 +163,8 @@ namespace Yining
                 (!channels.TryGetValue(preset, out selected) || selected.Key.IsBlink || selected.Key.IsMouth))
                 return false;
             Delivery = null;
+            anticipating = false;
+            SetEyeDetails(0);
             speech = null;
             elapsed = 0;
             duration = transitionSeconds;
@@ -133,10 +179,15 @@ namespace Yining
         void LateUpdate()
         {
             if (!vrm || !vrm.isActiveAndEnabled) return;
-            if (Time.unscaledTime > releaseAt + .28f) Delivery = null;
+            if (Time.unscaledTime > releaseAt + .28f)
+            {
+                Delivery = null;
+                anticipating = false;
+            }
             float strength = Envelope;
             float turn = Mathf.SmoothStep(0, 1, (Progress - .34f) / .19f);
-            float hold = Delivery is "still" or "clinging" ? strength : 0;
+            float hold = Delivery == "still" ? strength : Delivery == "clinging" ? strength * turn : 0;
+            SetEyeDetails(Delivery == "still" ? strength : 0);
             mixer = vrm.Runtime.Expression;
             elapsed += Time.deltaTime;
             float t = duration > 0 ? Mathf.SmoothStep(0, 1, elapsed / duration) : 1;
@@ -163,6 +214,8 @@ namespace Yining
                 mixer?.SetWeight(channel.Key, 0);
             }
             Delivery = null;
+            anticipating = false;
+            SetEyeDetails(0);
             speech = null;
             mixer = null;
         }
