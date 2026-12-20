@@ -201,6 +201,24 @@ class Dialogue:
         with core.store.transaction() as db:
             check_pending(db, req)
         result = await core.provider.verify(audit)
+        # One optional local redraft can only change the words. Never rewrite a
+        # memory, a citation, a rejected interpretation or a physical request.
+        rewrite = getattr(core.provider, "rewrite_spoken_line", None)
+        if (rewrite and result.verdict in ("misattributed", "unsupported")
+                and reaction.accept and not (reaction.refs or canon or passive or decision.action)
+                and not decision.note and not decision.statement.value
+                and op == "NO_OP" and not decision.prior and not decision.detail):
+            with core.store.transaction() as db:
+                check_pending(db, req)
+            edit = await rewrite(player, data.get("performance", ""), result.verdict)
+            reaction = reaction.model_copy(update={"speech": edit.speech})
+            decision, proposal = semantic.reply(reaction, decision, candidates, player)
+            validate(req, proposal, candidates)
+            audit["speech"] = proposal.speech_before
+            with core.store.transaction() as db:
+                check_pending(db, req)
+            trace["spoken_redraft"] = result.verdict
+            result = await core.provider.verify(audit)
         trace["verify_ms"] = elapsed(started)
         if result.verdict != "ok":
             raise ValueError("review_" + result.verdict)

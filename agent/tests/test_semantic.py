@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from yining_agent.api import create_app
 from yining_agent.contracts import ROOT
 from yining_agent.providers import ChatProvider, endpoint
-from yining_agent.semantic import AttributionEdit, Interpretation, Reaction
+from yining_agent.semantic import AttributionEdit, Interpretation, Reaction, Verdict
 
 
 def frame(text="", **changes):
@@ -153,6 +153,47 @@ def test_affair_apology_differs_from_retraction_or_a_broken_promise(machine):
         text = "我很抱歉，我願意改"
         play(text, frame(text, event="apology"))
         assert (calls[-1]["strategy"] == "guarded_repair") == (issue == "betrayal")
+
+
+@pytest.mark.parametrize("second", ["ok", "unsupported"])
+def test_local_spoken_redraft_requires_independent_review(machine, monkeypatch, second):
+    client, play, _ = machine
+    audits, edits = [], []
+
+    async def check(self, audit):
+        audits.append(dict(audit))
+        return Verdict(verdict="unsupported" if len(audits) == 1 else second)
+
+    async def rewrite(self, player, mood, reason):
+        edits.append((player, reason))
+        return AttributionEdit(speech="好啦，我就喜歡聽你這樣說。")
+
+    monkeypatch.setattr(ChatProvider, "verify", check)
+    monkeypatch.setattr(ChatProvider, "rewrite_spoken_line", rewrite, raising=False)
+    text = "我擔心你熬夜"
+    result = play(text, frame(text, event="care"), answer("昨晚你送了蛋糕給我。"))
+    assert edits == [(text, "unsupported")] and len(audits) == 2
+    assert audits[0] | {"speech": audits[1]["speech"]} == audits[1]
+    if second == "ok":
+        assert result["speech_before"] == "好啦，我就喜歡聽你這樣說。"
+        assert result["speech_style"]["tone"] == "fond"
+        assert [m["value"] for m in client.get(MEM).json()["items"]] == ["care"]
+    else:
+        assert result["provider"] == "fallback:review_unsupported"
+        assert not client.get(MEM).json()["items"]
+
+
+def test_spoken_redraft_cannot_salvage_failed_preference(machine, monkeypatch):
+    client, play, _ = machine
+
+    async def forbidden(*args):
+        pytest.fail("preference writes cannot be rescued by a dialogue edit")
+
+    monkeypatch.setattr(ChatProvider, "rewrite_spoken_line", forbidden, raising=False)
+    text = "我喜歡紅茶"
+    result = play(text, frame(text, preference="紅茶", operation="add"), verdict="misattributed")
+    assert result["provider"] == "fallback:review_misattributed"
+    assert not client.get(MEM).json()["items"]
 
 
 def test_preview_commit_and_retraction(machine):
