@@ -16,6 +16,10 @@
 
 例如 [Qwen3-TTS 1.7B CustomVoice](https://github.com/QwenLM/Qwen3-TTS) 可將表演提示傳入 `instruct`，用同一個內建聲音演繹不同情緒。使用遠端實作前要清楚告知玩家台詞的傳送目的地並取得同意。一般本機啟動器沒有設定這個服務。
 
+另一種做法是採用 [Qwen3-TTS 的 VoiceDesign 與 Base 流程](https://github.com/QwenLM/Qwen3-TTS#voice-design-then-clone)。先用文字描述音色，生成原創參考句，再由 Base 將合成語音與對應文字轉換成可重用的提示。每個角色使用固定的參考句，並在連線時驗證其摘要。此路徑的音色來自合成範本，語氣由措辭、韻律和停頓表現，沒有 CustomVoice 的逐句 `instruct` 控制。倉庫不附私有啟動器、合成範本或模型。
+
+`spoken_text` 只處理朗讀副本。連續省略號視為一次停頓，已有句末標點時不重複加停頓。`ease_pauses` 只處理外接合成器輸出的長靜音段，按語氣保留 220 至 460 毫秒，保護段落兩端、呼吸與正常語音。字幕、記憶及引用檢查保留原文。
+
 ## 選用 Azure 臺灣華語
 
 `zh-TW-HsiaoChenNeural` 透過本機代理 `127.0.0.1:8767` 呼叫 Azure Speech。使用前先確認可將角色台詞傳給雲端。

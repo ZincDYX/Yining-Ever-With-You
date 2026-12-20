@@ -43,6 +43,33 @@ def test_relationship_directions_preserve_the_spoken_text():
     assert speech.DELIVERY["still"][2] > speech.DELIVERY["clinging"][2] > speech.DELIVERY["fond"][2]
 
 
+@pytest.mark.parametrize("raw,spoken", [
+    ("你啊......真的嗎？", "你啊，真的嗎？"),
+    ("一週年快樂。……你看！", "一週年快樂。你看！"),
+    ("可我……？", "可我？"),
+    ("我…我沒有。", "我，我沒有。"),
+    ("還有 3.5 公里。", "還有 3.5 公里。"),
+])
+def test_reading_copy_retains_dialogue_and_avoids_double_breaks(raw, spoken):
+    body = LocalSpeech(text=raw, locale="zh-CN")
+    calls = []
+    speech.directed_voice(lambda text, _: calls.append(text) or bytes(480), body)
+    assert calls == [spoken] and body.text == raw
+
+
+def test_soft_breaths_and_release_survive_pause_editing():
+    voice = struct.pack("<h", 1800) * 2400
+    breath = struct.pack("<h", 80) * 24000
+    pause = bytes(48000)
+    original = pause + voice + pause + voice + breath + voice + pause
+    for tone, gap in (("bright", 22), ("gentle", 30), ("still", 46)):
+        edited = speech.ease_pauses(original, tone)
+        assert edited == pause + voice + bytes(480 * gap) + voice + breath + voice + pause
+    short = voice + bytes(2400) + voice
+    assert speech.ease_pauses(short, "bright") == short
+    assert speech.ease_pauses(pause, "still") == pause
+
+
 def test_voice_request_is_closed():
     assert LocalSpeech(text="你好", locale="zh-CN").pitch == 1
     for bad in ({"tone": "<voice>"}, {"rate": 0}, {"pitch": float("nan")}, {"speaker": 2}):

@@ -32,29 +32,68 @@ DELIVERY = {
 }
 
 
+# Direct an actor in a single scene. Keep the timbre constant across turns.
+VOICE = ("二十一岁女生，自然的中文，淡淡的台湾口音。声音清透柔软，轻轻带气，"
+         "中音区，像在很近的地方跟恋人说话。按意思连着说，虚词轻轻带过，只读台词。")
+
 DIRECTION = {
-    "fond": "偷偷跟恋人讲一件只想让他知道的事。前半句忍着笑，停半拍，最后几个字凑近轻声说。",
-    "clinging": "吃醋了却故意笑得很甜，温柔得有点不自然。中间犹豫一拍，最后一句慢下来，压住一丝颤音。",
-    "still": "很受伤，还在轻声哄恋人。开头像含着笑，停顿后笑意突然消失。平静、低声、清晰，尾音落得很轻。",
-    "relieved": "误会解开了，先松一口气，声音渐渐放松，有点不好意思地笑着收尾。",
-    "bright": "有点小得意，忍着笑。开头轻快些，末尾几个字反而放平。",
-    "curious": "刚发现有意思的事，轻轻吸一口气，重读新发现，语尾稍微抬起。",
-    "gentle": "面对面跟熟悉的人闲聊，声音放松亲近，句尾自然落下。",
-    "questioning": "有点没听懂，心里不确定，试探地问清楚，别咄咄逼人。",
-    "reserved": "话到嘴边停半拍，收住情绪，音量小一些。",
-    "soft": "有点受伤，声音放轻，略慢，说到最后收住，忍着不哭。",
-    "serious": "认真地讲清楚自己的感受。低一点，咬字清楚，句子之间停一下，不吼。",
+    "fond": "像藏了个小秘密，忍着笑把开头带过去，最后几个字靠近了说。",
+    "clinging": "明明吃醋了，还想逗对方。开头很轻快，问到最在意的地方，笑意才慢慢消失。",
+    "still": "很平静，轻得像在哄对方。只在转念处缓一下，后半句更低、更近，笑意收干净。",
+    "relieved": "轻轻松一口气，后面几个字带着不好意思的笑，一口气说完。",
+    "bright": "像突然忍不住笑了，语速快一点，最后那句玩笑说得特别正经。",
+    "curious": "忍不住凑近问一句，重音只落在想弄明白的那个词上。",
+    "gentle": "放松地接话，声音里有一点笑，尾音自然落下。",
+    "questioning": "半信半疑，小声确认一下，前面说得快些，最后那个词问得很轻。",
+    "reserved": "话到嘴边又收住了，语气有点疏远，字与字之间还是连起来的。",
+    "soft": "有点委屈，又不太想让人听出来。轻声连着说完，声音慢慢收小。",
+    "serious": "收起玩笑，声音微微低下来，最重要的词才说得重一点。",
 }
+
+
+def spoken_text(text):
+    """Give a single boundary to the synthesizer without touching subtitle or memory."""
+    text = re.sub(r"…+|[.]{3,}", "…", text)
+    text = re.sub(r"([，,。！？!?])\s*…|…\s*([，,。！？!?])", r"\1\2", text)
+    return text.strip("… ").replace("…", "，") or text
+
+
+def ease_pauses(pcm, tone):
+    """Shorten only long, near-silent interiors. Preserve attacks, breaths and tails."""
+    # Signed PCM16 little-endian, 10 ms windows. A single peak above -55 dBFS
+    # protects the whole window. Leave both ends of every quiet run intact.
+    keep = {"still": 46, "soft": 41, "clinging": 38, "reserved": 41,
+            "bright": 22, "curious": 25}.get(tone, 30)
+    size = SAMPLE_RATE // 100 * 2
+    if len(pcm) <= (keep + 10) * size:
+        return pcm
+    windows = memoryview(pcm)
+    start = None
+    parts = []
+    cursor = 0
+    for offset in range(0, len(pcm) - size + 1, size):
+        frame = windows[offset:offset + size].cast("h")
+        if max(frame) <= 56 and min(frame) >= -56:
+            if start is None:
+                start = offset
+            continue
+        if start and offset - start >= (keep + 10) * size:
+            parts.append(windows[cursor:start + keep // 2 * size])
+            cursor = offset - (keep - keep // 2) * size
+        start = None
+    if not parts:
+        return pcm
+    parts.append(windows[cursor:])
+    return b"".join(parts)
 
 
 def directed_voice(renderer, body):
     """An explicitly configured renderer returns mono 24 kHz signed PCM16."""
-    instruction = ("用年轻女生自然的中文口语，在安静的卧室跟身边的恋人说话。"
-                   "声音清晰，别用播音腔，别念指示。" + DIRECTION.get(body.tone, DIRECTION["gentle"]))
-    pcm = renderer(body.text, instruction)
+    instruction = VOICE + DIRECTION.get(body.tone, DIRECTION["gentle"])
+    pcm = renderer(spoken_text(body.text), instruction)
     if not isinstance(pcm, bytes) or not 2 <= len(pcm) <= SAMPLE_RATE * 120 or len(pcm) % 2:
         raise ValueError("bad_voice_pcm")
-    return wav(pcm)
+    return wav(ease_pauses(pcm, body.tone))
 
 
 def delivery(expression):
@@ -139,13 +178,13 @@ def render(body):
     with _loading:
         tts, convert = engine()
     # Preserve the original Traditional Chinese subtitle and memory verbatim.
-    text = convert.convert(body.text).replace("……", "…").replace("...", "…")
+    text = convert.convert(spoken_text(body.text))
     chunks = list(phrases(text))
     total = 0
     for i, words in enumerate(chunks):
         speed, pitch, pause = pace(body, words, i)
         # Counteract the tempo change from the small resampling pitch shift.
-        audio = tts.generate(words.replace("…", "，"), sid=SPEAKER, speed=speed / pitch)
+        audio = tts.generate(words, sid=SPEAKER, speed=speed / pitch)
         x = np.asarray(audio.samples, dtype=np.float32)
         voiced = np.flatnonzero(np.abs(x) > .006)
         if audio.sample_rate != SAMPLE_RATE or voiced.size == 0 or not np.isfinite(x).all():
