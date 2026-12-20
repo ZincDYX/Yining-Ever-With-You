@@ -184,6 +184,47 @@ def test_local_spoken_redraft_requires_independent_review(machine, monkeypatch, 
         assert not client.get(MEM).json()["items"]
 
 
+@pytest.mark.parametrize("first,edits,verdict", [
+    ("你好。", ["嗨，過來坐。"], "chat:demo"),
+    ("你好。", ["你好？"], "fallback:echoed_input"),
+    ("你又去花園了。", ["你好。", "今天怎麼這麼早？"], "chat:demo"),
+    ("你又去花園了。", ["你好。", "你好！"], "fallback:echoed_input"),
+])
+def test_plain_chat_echo_has_a_bounded_repair(machine, monkeypatch, first, edits, verdict):
+    client, play, _ = machine
+    audits, reasons = [], []
+
+    async def check(self, audit):
+        audits.append(audit["speech"])
+        return Verdict(verdict="unsupported" if audit["speech"] == "你又去花園了。" else "ok")
+
+    async def rewrite(self, player, mood, reason):
+        reasons.append(reason)
+        return AttributionEdit(speech=edits[len(reasons) - 1])
+
+    monkeypatch.setattr(ChatProvider, "verify", check)
+    monkeypatch.setattr(ChatProvider, "rewrite_spoken_line", rewrite, raising=False)
+    result = play("你好", frame(), answer(first))
+    assert result["provider"] == verdict
+    assert len(reasons) == len(edits) and reasons[-1] == "echoed_input"
+    if verdict == "chat:demo":
+        assert result["speech_before"] == audits[-1] == edits[-1]
+    assert not result["actions"] and not client.get(MEM).json()["items"]
+
+
+def test_echo_edit_cannot_authorize_an_action(machine, monkeypatch):
+    _, play, _ = machine
+
+    async def forbidden(*args):
+        pytest.fail("action proposals cannot be repaired by a speech edit")
+
+    monkeypatch.setattr(ChatProvider, "rewrite_spoken_line", forbidden, raising=False)
+    text = "開燈"
+    result = play(text, frame(text, action="lamp_on", target="lamp_01"), answer(text))
+    assert result["provider"] == "fallback:echoed_input"
+    assert not result["actions"]
+
+
 def test_spoken_redraft_cannot_salvage_failed_preference(machine, monkeypatch):
     client, play, _ = machine
 

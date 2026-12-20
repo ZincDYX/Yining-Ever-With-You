@@ -175,6 +175,22 @@ class Dialogue:
             trace["canon_refs"] = canon
             reaction = reaction.model_copy(update={"refs": [r for r in reaction.refs if r not in canon]})
         trace.update(response_ms=elapsed(started), phase="validate")
+        rewrite = getattr(core.provider, "rewrite_spoken_line", None)
+        editable = (rewrite and reaction.accept and not (reaction.refs or canon or passive or decision.action)
+                    and not decision.note and not decision.statement.value
+                    and op == "NO_OP" and not decision.prior and not decision.detail)
+
+        async def redraft(reason):
+            with core.store.transaction() as db:
+                check_pending(db, req)
+            edit = await rewrite(player, data.get("performance", ""), reason)
+            trace["spoken_redraft"] = reason
+            return reaction.model_copy(update={"speech": edit.speech})
+
+        # A repeated greeting is not a reply. Keep the proposal and its evidence
+        # immutable, then apply the same validation and independent review.
+        if editable and semantic.echoes_player(reaction.speech, player):
+            reaction = await redraft("echoed_input")
         try:
             decision, proposal = semantic.reply(reaction, decision, candidates, player, cited_canon=bool(canon))
         except ValueError as exc:
@@ -209,23 +225,17 @@ class Dialogue:
         with core.store.transaction() as db:
             check_pending(db, req)
         result = await core.provider.verify(audit)
-        # One optional local redraft can only change the words. Never rewrite a
-        # memory, a citation, a rejected interpretation or a physical request.
-        rewrite = getattr(core.provider, "rewrite_spoken_line", None)
-        if (rewrite and result.verdict in ("misattributed", "unsupported")
-                and reaction.accept and not (reaction.refs or canon or passive or decision.action)
-                and not decision.note and not decision.statement.value
-                and op == "NO_OP" and not decision.prior and not decision.detail):
-            with core.store.transaction() as db:
-                check_pending(db, req)
-            edit = await rewrite(player, data.get("performance", ""), result.verdict)
-            reaction = reaction.model_copy(update={"speech": edit.speech})
+        if editable and "spoken_redraft" not in trace and result.verdict in ("misattributed", "unsupported"):
+            reaction = await redraft(result.verdict)
+            # A failed edit sometimes just repeats the input. Permit one explicit
+            # anti-echo pass, never a retry loop or a change to the proposal.
+            if semantic.echoes_player(reaction.speech, player):
+                reaction = await redraft("echoed_input")
             decision, proposal = semantic.reply(reaction, decision, candidates, player)
             validate(req, proposal, candidates)
             audit["speech"] = proposal.speech_before
             with core.store.transaction() as db:
                 check_pending(db, req)
-            trace["spoken_redraft"] = result.verdict
             result = await core.provider.verify(audit)
         trace["verify_ms"] = elapsed(started)
         if result.verdict != "ok":

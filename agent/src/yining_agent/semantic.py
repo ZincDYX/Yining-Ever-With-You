@@ -191,6 +191,10 @@ def decide(frame, req, records, now, allow_notes):
     return result
 
 
+def echoes_player(line, player):
+    return bool(player) and re.sub(r"\W", "", norm(line)) == re.sub(r"\W", "", norm(player))
+
+
 def reply(reaction, decision, records, player="", *, cited_canon=False):
     if not reaction.accept:
         decision = Decision(reason="review_declined")
@@ -198,7 +202,7 @@ def reply(reaction, decision, records, player="", *, cited_canon=False):
     if len(reaction.refs) > 6 or not set(reaction.refs) <= refs.keys():
         raise ValueError("unknown_memory")
     line = reaction.speech.strip()
-    if player and re.sub(r"\W", "", norm(line)) == re.sub(r"\W", "", norm(player)):
+    if echoes_player(line, player):
         raise ValueError("echoed_input")
     if (len(line) > 140 or not re.search("[一-鿿]", line) or FORBIDDEN.search(line)
             or INSTRUCTION.search(line) or re.search(r"\b[mc]\d+\b", line)
