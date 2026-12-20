@@ -142,6 +142,9 @@ namespace Yining
 
         IEnumerator Turn(string text, string target = "", string expected = "")
         {
+            var actor = FullVoice ? FindAnyObjectByType<YiningCharacterController>() : null;
+            double submitted = Time.realtimeSinceStartupAsDouble;
+            bool playing = false;
             Require(client.Submit(text) && !client.Submit(text), "admission or re-entry");
             double limit = phase is "conversation" or "relationship" ? 55 : 26;
             var face = phase == "relationship" ? FindAnyObjectByType<YiningExpressionController>() : null;
@@ -152,6 +155,13 @@ namespace Yining
             bool captured = false;
             while (client.Busy && Time.realtimeSinceStartupAsDouble < until)
             {
+                // Measure the actual player clock, including model and transport latency.
+                if (!playing && actor && actor.Voice && actor.Voice.isPlaying && actor.Voice.timeSamples > 0)
+                {
+                    playing = true;
+                    double latency = Time.realtimeSinceStartupAsDouble - submitted;
+                    Debug.Log($"YINING_FIRST_PLAYBACK seconds={latency:F3} clip={actor.Voice.clip.name}");
+                }
                 if (face && face.Delivery != null && face.Progress >= .2f && tone == null)
                 {
                     tone = face.Delivery;
