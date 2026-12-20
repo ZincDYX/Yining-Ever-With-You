@@ -87,12 +87,38 @@ def ease_pauses(pcm, tone):
     return b"".join(parts)
 
 
-def directed_voice(renderer, body):
-    """An explicitly configured renderer returns mono 24 kHz signed PCM16."""
+def _performance(body):
     instruction = VOICE + DIRECTION.get(body.tone, DIRECTION["gentle"])
-    pcm = renderer(spoken_text(body.text), instruction)
-    if not isinstance(pcm, bytes) or not 2 <= len(pcm) <= SAMPLE_RATE * 120 or len(pcm) % 2:
+    return spoken_text(body.text), instruction
+
+
+def _checked_size(chunk, total=0):
+    if not isinstance(chunk, bytes) or not chunk or len(chunk) % 2:
         raise ValueError("bad_voice_pcm")
+    total += len(chunk)
+    if total > SAMPLE_RATE * 2 * 60:
+        raise ValueError("voice_too_long")
+    return total
+
+
+def directed_chunks(streamer, body):
+    """Validate mono 24 kHz signed PCM16 without buffering the full performance."""
+    total = 0
+    chunks = iter(streamer(*_performance(body)))
+    try:
+        for chunk in chunks:
+            total = _checked_size(chunk, total)
+            yield chunk
+        if not total:
+            raise ValueError("empty_voice")
+    finally:
+        if hasattr(chunks, "close"):
+            chunks.close()
+
+
+def directed_voice(renderer, body):
+    pcm = renderer(*_performance(body))
+    _checked_size(pcm)
     return wav(ease_pauses(pcm, body.tone))
 
 

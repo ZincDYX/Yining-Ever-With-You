@@ -38,16 +38,21 @@ class LocalSpeech(Data):
 class LocalStream(StreamingResponse):
     """Transfer the single synthesizer lease to the response until EOF or disconnect."""
 
-    def __init__(self, frames, lease):
+    def __init__(self, first, chunks, lease, engine):
         self.lease = lease
-        super().__init__(frames, media_type="application/x-yining-pcm",
-                         headers={"X-Yining-Voice": "kokoro"})
+        self.chunks = chunks
+        super().__init__(speech.frames(first, chunks), media_type="application/x-yining-pcm",
+                         headers={"X-Yining-Voice": engine})
 
     async def __call__(self, scope, receive, send):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            self.lease.release()
+            try:
+                if hasattr(self.chunks, "close"):
+                    self.chunks.close()
+            finally:
+                self.lease.release()
 
 
 class Clear(Data):
@@ -86,9 +91,21 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         transfer = False
         try:
             renderer = getattr(selected, "speech_renderer", None)
-            if renderer and os.getenv("YINING_VOICE_ENGINE") != "windows":
+            streamer = getattr(selected, "speech_streamer", None)
+            framed = request.headers.get("X-Yining-Frames") == "1"
+            if (renderer or streamer) and os.getenv("YINING_VOICE_ENGINE") != "windows":
                 try:
-                    return Response(speech.directed_voice(renderer, body), media_type="audio/wav",
+                    if streamer and framed:
+                        chunks = speech.directed_chunks(streamer, body)
+                        # Prime once so a startup failure can still use an offline voice.
+                        response = LocalStream(next(chunks), chunks, voice, "directed")
+                        transfer = True
+                        return response
+                    if renderer:
+                        audio = speech.directed_voice(renderer, body)
+                    else:
+                        audio = speech.wav(b"".join(speech.directed_chunks(streamer, body)))
+                    return Response(audio, media_type="audio/wav",
                                     headers={"X-Yining-Voice": "directed"})
                 except (OSError, RuntimeError, ValueError):
                     pass
@@ -96,8 +113,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                 try:
                     chunks = speech.render(body)
                     first = next(chunks)
-                    if request.headers.get("X-Yining-Frames") == "1" and len(list(speech.phrases(body.text))) > 1:
-                        response = LocalStream(speech.frames(first, chunks), voice)
+                    if framed and len(list(speech.phrases(body.text))) > 1:
+                        response = LocalStream(first, chunks, voice, "kokoro")
                         transfer = True
                         return response
                     return Response(speech.wav(first + b"".join(chunks)), media_type="audio/wav",

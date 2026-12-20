@@ -91,14 +91,24 @@ def test_error_mid_playback_cannot_look_like_success():
 def test_disconnect_releases_synthesis():
     lease = BoundedSemaphore(1)
     lease.acquire()
-    stream = LocalStream(iter([bytes(10)]), lease)
+    closed = []
+
+    def produce():
+        try:
+            yield bytes(10)
+            pytest.fail("advanced past disconnect")
+        finally:
+            closed.append(True)
+
+    chunks = produce()
+    stream = LocalStream(next(chunks), chunks, lease, "directed")
 
     async def abort(event):
         raise RuntimeError("disconnect")
 
     with pytest.raises(RuntimeError):
         asyncio.run(stream({"type": "http", "asgi": {"spec_version": "2.4"}}, None, abort))
-    assert lease.acquire(blocking=False)
+    assert closed and lease.acquire(blocking=False)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Local speech is opt-in on Windows")
@@ -152,3 +162,58 @@ def test_explicit_performance_voice_and_local_recovery(tmp_path, monkeypatch):
         assert r.headers["content-type"] == "audio/wav"
         provider.speech_renderer = lambda *_: b""
         assert client.post("/v1/speech", json=line).headers["x-yining-voice"] == "kokoro"
+
+
+def test_directed_stream_sends_before_finishing_and_does_not_replay():
+    sent = []
+    lease = BoundedSemaphore(1)
+    lease.acquire()
+    body = LocalSpeech(text="欸，你剛剛說什麼？", locale="zh-CN", tone="curious")
+
+    def produce(text, direction):
+        assert text == body.text and direction.endswith(speech.DIRECTION["curious"])
+        yield bytes(4098)
+        assert sent == [struct.pack("<I", 4096) + bytes(4096), struct.pack("<I", 2) + bytes(2)]
+        raise RuntimeError("interrupted")
+
+    async def send(event):
+        if event["type"] == "http.response.body":
+            sent.append(event["body"])
+
+    chunks = speech.directed_chunks(produce, body)
+    stream = LocalStream(next(chunks), chunks, lease, "directed")
+    with pytest.raises(RuntimeError, match="interrupted"):
+        asyncio.run(stream({"type": "http", "asgi": {"spec_version": "2.4"}}, None, send))
+    assert len(sent) == 2 and lease.acquire(blocking=False)
+
+
+@pytest.mark.parametrize("chunks", [
+    [], [b""], [None], [bytes(2), bytes(3)], [bytes(2), bytes(speech.SAMPLE_RATE * 120)],
+])
+def test_directed_stream_validates_each_chunk_and_total(chunks):
+    body = LocalSpeech(text="晚安。", locale="zh-CN")
+    with pytest.raises(ValueError):
+        list(speech.directed_chunks(lambda *_: iter(chunks), body))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows voice opt-in")
+def test_directed_stream_negotiation_and_pre_audio_fallback(tmp_path, monkeypatch):
+    monkeypatch.delenv("YINING_VOICE_ENGINE", raising=False)
+    monkeypatch.setattr(speech, "installed", lambda: True)
+    monkeypatch.setattr(speech, "preload", lambda: None)
+    monkeypatch.setattr(speech, "render", lambda _: iter([bytes(960)]))
+    provider = MockProvider()
+    provider.speech_streamer = lambda *_: iter([bytes(960), bytes(480)])
+    with TestClient(create_app(tmp_path / "db", provider=provider, local_voice=True)) as client:
+        body = dict(text="早安。", locale="zh-CN")
+        headers = {"X-Yining-Frames": "1"}
+        r = client.post("/v1/speech", json=body, headers=headers)
+        assert r.headers["x-yining-voice"] == "directed"
+        assert r.headers["content-type"] == "application/x-yining-pcm"
+        assert r.content == b"".join(speech.frames(bytes(960), iter([bytes(480)])))
+        assert client.post("/v1/speech", json=body).content == speech.wav(bytes(1440))
+        provider.speech_renderer = lambda *_: bytes(240)
+        assert client.post("/v1/speech", json=body).content == speech.wav(bytes(240))
+        provider.speech_streamer = lambda *_: iter([])
+        r = client.post("/v1/speech", json=body, headers=headers)
+        assert r.headers["x-yining-voice"] == "kokoro"
