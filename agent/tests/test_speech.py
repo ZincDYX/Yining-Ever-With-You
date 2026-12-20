@@ -27,6 +27,22 @@ def test_delivery_preserves_personality_and_mandarin_breaks():
     assert speech.pace(soft, "等一下…", 0)[2] > speech.pace(soft, end, 0)[2]
 
 
+def test_relationship_directions_preserve_the_spoken_text():
+    calls = []
+
+    def render(text, instruction):
+        calls.append((text, instruction))
+        return bytes(48)
+
+    line = "那我呢？"
+    for tone in ("fond", "clinging", "still", "relieved"):
+        body = LocalSpeech(text=line, locale="zh-CN", tone=tone)
+        assert speech.directed_voice(render, body).startswith(b"RIFF")
+        assert calls[-1][0] == line and calls[-1][1].endswith(speech.DIRECTION[tone])
+    assert len({note for _, note in calls}) == 4
+    assert speech.DELIVERY["still"][2] > speech.DELIVERY["clinging"][2] > speech.DELIVERY["fond"][2]
+
+
 def test_voice_request_is_closed():
     assert LocalSpeech(text="你好", locale="zh-CN").pitch == 1
     for bad in ({"tone": "<voice>"}, {"rate": 0}, {"pitch": float("nan")}, {"speaker": 2}):

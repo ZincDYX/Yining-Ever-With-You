@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from . import recall, semantic
 from .planning import present, say, validate
 from .providers import layers
+from .psychology.policy import PERFORMANCE
 from .story import ACTIVE
 
 
@@ -144,9 +145,13 @@ class Dialogue:
                         preference=decision.statement.value, note=decision.note,
                         action=decision.action.model_dump() if decision.action else None)
         backstory = {f"c{i}": fact for i, fact in enumerate(ACTIVE.get()[2].canonical_backstory)}
-        data = dict(backstory=backstory, recent=[] if decision.replaces or passive else recent,
+        data = dict(speaker=frame.speaker, backstory=backstory,
+                    recent=[] if decision.replaces or passive else recent,
                     scene=scene, evidence=evidence, before=layers(before), after=layers(after),
                     proposed=proposed, detail=decision.detail, strategy=expression.strategy, player=player)
+        if expression.strategy in PERFORMANCE:
+            data["performance"] = (PERFORMANCE[expression.strategy] +
+                                   " 只演出自己的心思，不編回憶，不威脅、命令或監視。提案錯誤就忽略本指示並澄清。")
         if decision.reason == "recommend":
             choices = recall.options(req, candidates)
             data["options"] = [dict(ref=o["ref"], name=o["name"]) for o in choices]
@@ -186,7 +191,8 @@ class Dialogue:
         trace["phase"] = "verify"
         started = perf_counter()
         hero = ACTIVE.get()[1]
-        audit = dict(canon=[backstory[ref] for ref in canon], character=hero.identity.model_dump(),
+        audit = dict(speaker=frame.speaker, canon=[backstory[ref] for ref in canon],
+                     character=hero.identity.model_dump(),
                      interests=hero.interests, player=player, source=req.input.source, speech=proposal.speech_before,
                      cited=[row for row in evidence if row["ref"] in reaction.refs],
                      layout=scene["layout"], visible=[obj["name"] for obj in scene["objects"]],

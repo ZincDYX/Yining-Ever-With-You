@@ -10,6 +10,7 @@ import httpx
 from fastapi import HTTPException
 
 from .contracts import CATALOG, RULES, ActionResult, Receipt, TurnPlan, TurnRequest
+from .psychology.policy import relationship_delivery
 from .memory import MemoryStore, parse_statement
 from .planning import MISSING, grounded, present, say, validate
 from .psychology import Psychology, classify
@@ -104,7 +105,11 @@ class Coordinator:
                 event = None
         state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
                                parent=prior.id if event and prior else None, interpret_text=decision is None)
-        return op, state, self.psy.express(state)
+        expression = self.psy.express(state)
+        if (decision is not None and self.mode == "FullSystem" and decision.event
+                and not decision.action and req.input.source not in ("point", "gaze")):
+            expression = relationship_delivery(state, expression, self.psy.events(db, req.profile_id), req.turn_id)
+        return op, state, expression
 
     async def turn(self, req: TurnRequest) -> TurnPlan:
         if getattr(self.provider, "semantic", False):

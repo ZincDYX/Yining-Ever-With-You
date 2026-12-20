@@ -53,6 +53,9 @@ namespace Yining
         public void LookAway() => gaze.LookAway();
         public void ClearTarget() => gaze.ClearTarget();
         public bool IsLookingAt(Transform target) => gaze.IsLookingAt(target);
+        public void BeginDelivery(string tone, int letters, bool voiced) =>
+            expression.BeginDelivery(tone, voiced ? Voice : null, letters);
+        public void ReleaseDelivery() => expression.ReleaseDelivery();
         public bool PlayGesture(string gesture) => gestures.PlayGesture(gesture);
         public void CancelGesture() => gestures.CancelGesture();
         public void SetWalkSpeed(float metersPerSecond) => gestures.SetWalkSpeed(metersPerSecond);

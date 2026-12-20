@@ -110,6 +110,51 @@ def test_relationship_evidence_guard(machine, text):
     assert not c.get(MEM).json()["items"]
 
 
+@pytest.mark.parametrize("kind,tone,strategy", [
+    ("attraction", "clinging", "hold_smile"), ("betrayal", "still", "fixation"),
+    ("care", "fond", "keepsake"),
+])
+def test_model_drives_performance_and_delivery_is_per_turn(machine, kind, tone, strategy):
+    c, play, calls = machine
+    # Same surface form, different controlled interpretations. No keyword triggers.
+    text = "我想說的是那件事"
+    result = play(text, frame(text, event=kind))
+    assert calls[-1]["strategy"] == strategy and calls[-1]["performance"]
+    assert result["speech_style"]["tone"] == tone
+    assert result["speech_before"] == answer()["speech"]
+    assert result["gaze"]["kind"] == "player" and not result["actions"]
+    if kind == "attraction":
+        assert c.get(STATE).json()["relationship"]["trust"] == .75
+        assert c.get(MEM).json()["items"][0]["status"] == "unconfirmed"
+    other = play("今天我跟同學去趕報告", frame())
+    assert "performance" not in calls[-1]
+    assert other["speech_style"]["tone"] not in ("clinging", "still", "fond")
+
+
+def test_rejected_or_unfounded_event_cannot_direct_the_actor(machine):
+    c, play, calls = machine
+    text = "我沒有喜歡上別人"
+    result = play(text, frame(text, event="denial"))
+    assert "performance" not in calls[-1] and result["speech_style"]["tone"] != "relieved"
+    text = "我想跟你說件事"
+    result = play(text, frame(text, event="betrayal"), answer(accept=False))
+    assert result["speech_style"]["tone"] != "still" and not c.get(MEM).json()["items"]
+    quote = "如果我對別人動心呢？"
+    result = play(quote, frame(quote, event="attraction"))
+    assert "performance" not in calls[-1] and result["speech_style"]["tone"] != "clinging"
+
+
+def test_affair_apology_differs_from_retraction_or_a_broken_promise(machine):
+    c, play, calls = machine
+    for issue in ("breach", "betrayal"):
+        text = "我確實做了這件事"
+        initial = play(text, frame(text, event=issue))
+        assert (initial["speech_style"]["tone"] == "still") == (issue == "betrayal")
+        text = "我很抱歉，我願意改"
+        play(text, frame(text, event="apology"))
+        assert (calls[-1]["strategy"] == "guarded_repair") == (issue == "betrayal")
+
+
 def test_preview_commit_and_retraction(machine):
     c, play, calls = machine
     text = "有件事得坦白，我背着你和同事谈了两个月恋爱"
@@ -119,7 +164,8 @@ def test_preview_commit_and_retraction(machine):
     assert reaction["after"]["relationship"]["trust"] == pytest.approx(.44)
     assert c.get(STATE).json()["relationship"]["trust"] == pytest.approx(.44)
     correction = "刚才我只是在念剧本，那段话不是我的经历"
-    play(correction, frame(correction, event="denial"))
+    repair = play(correction, frame(correction, event="denial"))
+    assert repair["speech_style"]["tone"] == "relieved"
     assert c.get(STATE).json()["relationship"]["trust"] == .75
     assert not calls[-1]["recent"]
     assert not any(m["value"] == "betrayal" for m in c.get(MEM).json()["items"])

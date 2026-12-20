@@ -18,6 +18,10 @@ SPEAKER = 9  # zf_007, one consistent voice across moods
 # These small offsets describe performance, never infer intent from the player's text.
 # Tone -> pitch multiplier at full intensity, relative gain, pause multiplier.
 DELIVERY = {
+    "fond": (1.014, .93, 1.13),
+    "clinging": (1.009, .89, 1.29),
+    "still": (.962, .84, 1.46),
+    "relieved": (1.003, .92, 1.06),
     "bright": (1.036, 1.0, .78),
     "curious": (1.028, .97, .89),
     "gentle": (1.0, .93, 1.0),
@@ -29,6 +33,10 @@ DELIVERY = {
 
 
 DIRECTION = {
+    "fond": "偷偷跟恋人讲一件只想让他知道的事。前半句忍着笑，停半拍，最后几个字凑近轻声说。",
+    "clinging": "吃醋了却故意笑得很甜，温柔得有点不自然。中间犹豫一拍，最后一句慢下来，压住一丝颤音。",
+    "still": "很受伤，还在轻声哄恋人。开头像含着笑，停顿后笑意突然消失。平静、低声、清晰，尾音落得很轻。",
+    "relieved": "误会解开了，先松一口气，声音渐渐放松，有点不好意思地笑着收尾。",
     "bright": "有点小得意，忍着笑。开头轻快些，末尾几个字反而放平。",
     "curious": "刚发现有意思的事，轻轻吸一口气，重读新发现，语尾稍微抬起。",
     "gentle": "面对面跟熟悉的人闲聊，声音放松亲近，句尾自然落下。",

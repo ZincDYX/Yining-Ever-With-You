@@ -20,6 +20,7 @@ namespace Yining
         Animator animator;
         YiningLookAtController gaze;
         YiningPoseRig rig;
+        YiningExpressionController expression;
         Transform anchor;
         bool reaching, walking, useRight;
         float armWeight;
@@ -40,6 +41,7 @@ namespace Yining
         {
             animator = GetComponent<Animator>();
             gaze = GetComponent<YiningLookAtController>();
+            expression = GetComponent<YiningExpressionController>();
             if (!animator.isHuman || !animator.runtimeAnimatorController)
             {
                 Debug.LogError("Yining requires a humanoid and the generated Animator Controller.", this);
@@ -159,7 +161,9 @@ namespace Yining
         {
             if (rig == null) return;
             Vector2 angles = gaze.isActiveAndEnabled ? gaze.BodyAngles : Vector2.zero;
-            rig.Pose(angles, breath, stride, leftKnee, rightKnee, nod, tilt);
+            var offset = expression && !walking && !anchor ? expression.HeadOffset : Vector2.zero;
+            rig.Pose(angles, breath, stride, leftKnee, rightKnee,
+                Mathf.Clamp(nod + offset.x, -17, 17), Mathf.Clamp(tilt + offset.y, -18, 18));
             var arm = useRight ? rig.Right : rig.Left;
             if (!anchor || !anchor.gameObject.activeInHierarchy || !arm.CanTarget(anchor.position, reaching)) ClearPoint();
             armWeight = Mathf.MoveTowards(armWeight, anchor ? 1 : 0, Time.deltaTime * 4);

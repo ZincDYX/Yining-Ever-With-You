@@ -23,6 +23,63 @@ namespace Yining
         YiningLipSyncController lips;
         float elapsed;
         float duration;
+        float deliveryStart, deliveryLength, releaseAt;
+        AudioSource speech;
+        public string Delivery { get; private set; }
+        public float Progress => Delivery == null ? 0 : Mathf.Clamp01(
+            (speech && speech.isPlaying ? speech.time : Time.unscaledTime - deliveryStart) / deliveryLength);
+
+        // Streamed audio has no final clip length at onset. Follow the playback clock
+        // through the first phrase, then hold eye contact until playback actually ends.
+        public void BeginDelivery(string tone, AudioSource source, int letters)
+        {
+            Delivery = tone is "fond" or "clinging" or "still" or "relieved" ? tone : null;
+            speech = source;
+            deliveryLength = Mathf.Clamp(letters * .158f, 1.15f, 4.2f);
+            deliveryStart = Time.unscaledTime;
+            releaseAt = deliveryStart + (source ? 31 : deliveryLength);
+        }
+
+        public void ReleaseDelivery()
+        {
+            releaseAt = Mathf.Min(releaseAt, Time.unscaledTime);
+            speech = null;
+        }
+
+        float Envelope => Delivery == null ? 0 :
+            Mathf.SmoothStep(0, 1, Progress * 6) * Mathf.SmoothStep(1, 0, (Time.unscaledTime - releaseAt) / .28f);
+
+        public Vector2 HeadOffset
+        {
+            get
+            {
+                float settle = Mathf.SmoothStep(0, 1, (Progress - .27f) * 4);
+                return Envelope * (Delivery switch
+                {
+                    "still" => new Vector2(6 * settle, -9 + 7 * settle),
+                    "clinging" => new Vector2(3 * settle, 10 - 3 * settle),
+                    "fond" => new Vector2(-1, -5),
+                    "relieved" => new Vector2(3 * (1 - settle), 2),
+                    _ => Vector2.zero
+                });
+            }
+        }
+
+        float Accent(ExpressionPreset key, float turn)
+        {
+            if (key == ExpressionPreset.happy)
+                return Delivery switch
+                {
+                    "still" => .66f * (1 - turn),
+                    "clinging" => .79f - .51f * turn,
+                    "fond" => .62f - .3f * turn,
+                    _ => .32f * turn
+                };
+            if (key == ExpressionPreset.angry && Delivery == "still") return .38f * turn;
+            if (key == ExpressionPreset.sad && Delivery == "clinging") return .4f * turn;
+            if (key == ExpressionPreset.relaxed && Delivery == "relieved") return .52f;
+            return 0;
+        }
 
         void Awake()
         {
@@ -61,6 +118,8 @@ namespace Yining
             if (!preset.Equals("neutral", StringComparison.OrdinalIgnoreCase) &&
                 (!channels.TryGetValue(preset, out selected) || selected.Key.IsBlink || selected.Key.IsMouth))
                 return false;
+            Delivery = null;
+            speech = null;
             elapsed = 0;
             duration = transitionSeconds;
             foreach (var channel in channels.Values)
@@ -74,15 +133,24 @@ namespace Yining
         void LateUpdate()
         {
             if (!vrm || !vrm.isActiveAndEnabled) return;
+            if (Time.unscaledTime > releaseAt + .28f) Delivery = null;
+            float strength = Envelope;
+            float turn = Mathf.SmoothStep(0, 1, (Progress - .34f) / .19f);
+            float hold = Delivery is "still" or "clinging" ? strength : 0;
             mixer = vrm.Runtime.Expression;
             elapsed += Time.deltaTime;
             float t = duration > 0 ? Mathf.SmoothStep(0, 1, elapsed / duration) : 1;
             foreach (var channel in channels.Values)
             {
                 var key = channel.Key;
-                if (key.IsBlink) channel.Value = key.Preset == ExpressionPreset.blink && blink ? blink.Weight : 0;
+                if (key.IsBlink) channel.Value = key.Preset == ExpressionPreset.blink && blink ? blink.Weight * (1 - hold) : 0;
                 else if (key.IsMouth) channel.Value = lips && key.Preset == lips.Vowel ? lips.Weight : 0;
-                else channel.Value = Mathf.Lerp(channel.Start, channel.Goal, t);
+                else
+                {
+                    channel.Value = Mathf.Lerp(channel.Start, channel.Goal, t);
+                    if (strength > 0)
+                        channel.Value = Mathf.Lerp(channel.Value, Accent(key.Preset, turn), strength);
+                }
                 mixer.SetWeight(key, channel.Value);
             }
         }
@@ -94,6 +162,8 @@ namespace Yining
                 channel.Start = channel.Value = channel.Goal = 0;
                 mixer?.SetWeight(channel.Key, 0);
             }
+            Delivery = null;
+            speech = null;
             mixer = null;
         }
     }

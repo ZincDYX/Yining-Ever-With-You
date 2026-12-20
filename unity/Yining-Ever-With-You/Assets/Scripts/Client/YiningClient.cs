@@ -172,10 +172,15 @@ namespace Yining
                     ClearView();
                     SelectTarget("");
                     Subtitle = Date.line;
-                    character.SetExpression(Date.trust <= .47f ? "sad" : "happy", .55f, .4f);
-                    character.PlayGesture(Date.trust <= .47f ? "nod" : "wave");
+                    bool guarded = Date.trust <= .47f;
+                    character.SetExpression(guarded ? "sad" : "happy", .42f, .4f);
+                    var greeting = new SpeechStyle
+                    {
+                        tone = guarded ? "soft" : Date.day == 1 ? "fond" : "clinging",
+                        rate = guarded ? .92f : .97f, pitch = 1, volume = .92f
+                    };
                     LastTurnId = Guid.NewGuid().ToString("N");
-                    _ = Run(token => Speak(Date.line, null, token));
+                    _ = Run(token => Speak(Date.line, greeting, token, guarded ? "nod" : "wave"));
                 }
                 else if (Date.phase == "playing" && LastTurnId == "") Subtitle = Date.line;
                 return true;
@@ -338,12 +343,11 @@ namespace Yining
 
             void PlayReplyGesture()
             {
-                if (gesturePlayed || token.IsCancellationRequested ||
-                    string.IsNullOrEmpty(gesture) || gesture == "none")
-                    return;
-
+                if (gesturePlayed || token.IsCancellationRequested) return;
                 gesturePlayed = true;
-                character.PlayGesture(gesture);
+                if (!string.IsNullOrWhiteSpace(text))
+                    character.BeginDelivery(style?.tone, text.Length, !SubtitleOnly);
+                if (!string.IsNullOrEmpty(gesture) && gesture != "none") character.PlayGesture(gesture);
             }
 
             if (string.IsNullOrWhiteSpace(text))
@@ -402,6 +406,7 @@ namespace Yining
             finally
             {
                 speech.Playback -= OnPlayback;
+                if (character && !SubtitleOnly) character.ReleaseDelivery();
             }
 
             token.ThrowIfCancellationRequested();
@@ -416,6 +421,7 @@ namespace Yining
             asr?.CancelListening();
             if (character)
             {
+                character.ReleaseDelivery();
                 character.CancelGesture();
                 character.ClearPoint();
                 character.LookAtPlayer();

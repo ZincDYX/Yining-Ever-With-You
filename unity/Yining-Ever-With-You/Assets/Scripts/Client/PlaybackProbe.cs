@@ -83,7 +83,8 @@ namespace Yining
             //隐藏窗口没有可读取的交换链。直接让 URP 渲染当前相机帧及实际 UI。
             var cam = Camera.main;
             var canvas = FindAnyObjectByType<Canvas>();
-            bool close = name is "angry" or "happy-wave" or "talk";
+            bool portrait = name.StartsWith("portrait-", StringComparison.Ordinal);
+            bool close = portrait || name is "angry" or "happy-wave" or "talk";
             var original = cam.transform.rotation;
             float fov = cam.fieldOfView;
             var target = RenderTexture.GetTemporary(1920, 1080, 24, RenderTextureFormat.ARGB32);
@@ -92,7 +93,14 @@ namespace Yining
             bool drawUI = !close && canvas && canvas.renderMode == RenderMode.ScreenSpaceOverlay;
             try
             {
-                if (close)
+                if (portrait)
+                {
+                    var actor = FindAnyObjectByType<YiningCharacterController>();
+                    var head = actor.GetComponent<Animator>().GetBoneTransform(HumanBodyBones.Head);
+                    cam.transform.LookAt(head.position + Vector3.up * .04f);
+                    cam.fieldOfView = 14;
+                }
+                else if (close)
                 {
                     cam.transform.LookAt(new Vector3(0, 1.35f, 0));
                     cam.fieldOfView = 21;
@@ -135,11 +143,30 @@ namespace Yining
         IEnumerator Turn(string text, string target = "", string expected = "")
         {
             Require(client.Submit(text) && !client.Submit(text), "admission or re-entry");
-            double limit = phase == "conversation" ? 55 : 26;
+            double limit = phase is "conversation" or "relationship" ? 55 : 26;
+            var face = phase == "relationship" ? FindAnyObjectByType<YiningExpressionController>() : null;
+            string tone = null;
+            float smile = 0;
+            bool settled = false;
             double until = Time.realtimeSinceStartupAsDouble + limit;
             bool captured = false;
             while (client.Busy && Time.realtimeSinceStartupAsDouble < until)
             {
+                if (face && face.Delivery != null && face.Progress >= .2f && tone == null)
+                {
+                    tone = face.Delivery;
+                    smile = face.GetWeight("happy");
+                    Capture("portrait-" + tone + "-onset");
+                }
+                if (face && tone != null && !settled && face.Progress >= .67f)
+                {
+                    settled = true;
+                    float end = face.GetWeight("happy");
+                    Debug.Log($"YINING_PERFORMANCE {tone} smile={smile:F2} to={end:F2}");
+                    Capture("portrait-" + tone + "-hold");
+                    Capture("reply-" + tone);
+                    if (tone is "clinging" or "still") Require(smile - end > .2f, "smile release");
+                }
                 if (!captured && client.State == DialogueState.Acting)
                 {
                     yield return new WaitForSeconds(.34f);
@@ -154,6 +181,13 @@ namespace Yining
             Require(client.SubtitleOnly == (phase == "silent"), "unexpected speech fallback");
             Require(client.LastTargetId == target && (target == "" || client.LastActionStatus == "succeeded"), "target " + target);
             Require(client.Subtitle.Contains(expected), "expected " + expected);
+            if (phase == "relationship")
+            {
+                Require(client.Provider.StartsWith("chat:", StringComparison.Ordinal), "model response");
+                Require(settled && tone != null, "expressive delivery");
+                yield return new WaitForSecondsRealtime(.42f);
+                Require(face.Delivery == null, "expression release");
+            }
         }
 
         IEnumerator Exercise()
@@ -171,6 +205,12 @@ namespace Yining
                 Require(client.Provider.StartsWith("chat:", StringComparison.Ordinal) &&
                     !string.IsNullOrWhiteSpace(client.Subtitle), "model response");
                 Capture("conversation");
+            }
+            else if (phase == "relationship")
+            {
+                yield return Turn("我最近對另一個女生動心了，我想跟她在一起。");
+                yield return Turn("剛才是誤會，我沒有喜歡上別人。");
+                yield return Turn("我背著你和別人交往了，我承認我出軌了。");
             }
             else if (phase == "dates")
             {
