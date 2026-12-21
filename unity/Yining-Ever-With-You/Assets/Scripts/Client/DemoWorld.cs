@@ -30,6 +30,8 @@ namespace Yining
 
         bool executing;
         bool facePlayerAfterAction;
+        internal RoomCompanion Companion { get; set; }
+        Vector3 ActorPosition => Companion && Companion.enabled ? Companion.Position : character.transform.position;
 
         void Update()
         {
@@ -182,7 +184,7 @@ namespace Yining
         bool Reachable(RoomItem item)
         {
             if (!item || !item.Available) return false;
-            Vector3 origin = character.transform.position + Vector3.up * 1.25f;
+            Vector3 origin = ActorPosition + Vector3.up * 1.25f;
             Vector3 delta = item.LookPoint.position - origin;
             return delta.sqrMagnitude <= tabletopRadius * tabletopRadius &&
                 Vector3.Dot(delta, character.transform.forward) > 0 &&
@@ -226,7 +228,7 @@ namespace Yining
                 {
                     id = item.Id, name = item.Label, active = item.Active,
                     position = Coordinates(item.LookPoint.position), reachable = Reachable(item),
-                    visible = Unobstructed(character.transform.position + Vector3.up * 1.4f, item),
+                    visible = Unobstructed(ActorPosition + Vector3.up * (Companion && Companion.Seated ? 1.28f : 1.4f), item),
                     actions = item.Actions
                 });
             }
@@ -235,7 +237,7 @@ namespace Yining
                 revision = Revision, objects = records.ToArray(),
                 capabilities = new[] { "inspect", "point_at", "look_at", "toggle" },
                 player_position = Coordinates(player.transform.position),
-                character_position = Coordinates(character.transform.position),
+                character_position = Coordinates(ActorPosition),
                 pointed_object_id = pointedTarget,
                 pointed_at = pointedTime.ToString("O")
             };
@@ -273,6 +275,8 @@ namespace Yining
             float k = Mathf.Clamp01(Vector3.Dot(p - a, ab) / Mathf.Max(.000001f, ab.sqrMagnitude));
             return Vector3.Distance(p, a + k * ab);
         }
+
+        internal bool StandNear(RoomItem item, out Vector3 best) => WhStand(item, out best);
 
         bool WhStand(RoomItem item, out Vector3 best)
         {

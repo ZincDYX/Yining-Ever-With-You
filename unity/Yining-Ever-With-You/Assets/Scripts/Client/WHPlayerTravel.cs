@@ -34,8 +34,8 @@ namespace Yining
 
         void LateUpdate()
         {
-            if (!player || !player.isActiveAndEnabled || !eye || !actor || !ui || !ui.Ready ||
-                ui.BlocksMovement || !client || client.Busy || client.State == DialogueState.Review) return;
+            if (!player || player.Seated || !player.isActiveAndEnabled || !eye || !actor || !ui || !ui.Ready ||
+                ui.BlocksMovement || !client || client.State == DialogueState.Review) return;
             float axis;
             if (player.Hardware)
             {

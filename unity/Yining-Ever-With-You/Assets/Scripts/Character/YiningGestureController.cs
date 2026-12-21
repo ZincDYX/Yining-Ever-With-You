@@ -157,6 +157,13 @@ namespace Yining
                 Finish("succeeded");
         }
 
+        public void Sit(Vector3 hipPosition, float blend)
+        {
+            if (rig == null) return;
+            rig.Seat = hipPosition;
+            rig.Seated = Mathf.Clamp01(blend);
+        }
+
         void LateUpdate()
         {
             if (rig == null) return;
@@ -168,8 +175,8 @@ namespace Yining
             if (!anchor || !anchor.gameObject.activeInHierarchy || !arm.CanTarget(anchor.position, reaching)) ClearPoint();
             armWeight = Mathf.MoveTowards(armWeight, anchor ? 1 : 0, Time.deltaTime * 4);
             if (anchor) arm.Aim(anchor.position, reaching);
-            rig.Left.Pose(breath, stride, 0, 0, present, !useRight ? armWeight : 0);
-            rig.Right.Pose(breath, stride, raiseArm, swing, 0, useRight ? armWeight : 0);
+            rig.Left.Pose(breath, stride, 0, 0, present, !useRight ? armWeight : 0, rig.Seated);
+            rig.Right.Pose(breath, stride, raiseArm, swing, 0, useRight ? armWeight : 0, rig.Seated);
             if (anchor && armWeight >= 1)
             {
                 IsPointing = !reaching && arm.Aligned(anchor.position);

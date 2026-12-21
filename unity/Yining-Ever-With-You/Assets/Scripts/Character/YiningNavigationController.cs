@@ -22,6 +22,13 @@ namespace Yining
         double deadline;
         bool returning, ready, homeSet, whActionMove;
         string operation = "start";
+        bool companionMove;
+
+        internal bool Accompany(Vector3 floorPoint)
+        {
+            if (IsMoving) return false;
+            return Begin(floorPoint, false, "companion", social: true);
+        }
         Vector3 requested;
         NavMeshQueryFilter Filter => new NavMeshQueryFilter
         {
@@ -85,7 +92,7 @@ namespace Yining
             return Begin(floorPoint, false, "action", true);
         }
 
-        bool Begin(Vector3 floorPoint, bool goHome, string label, bool forAction = false)
+        bool Begin(Vector3 floorPoint, bool goHome, string label, bool forAction = false, bool social = false)
         {
             if (IsMoving) { Debug.LogWarning("[WH/Nav] busy", this); return false; }
             operation = label;
@@ -93,7 +100,7 @@ namespace Yining
             if (!Application.isPlaying || !ready || !isActiveAndEnabled) return Reject("not_ready");
             if (!Bound) return Reject("off_mesh");
             if (!actor || !actor.isActiveAndEnabled) return Reject("missing_actor");
-            if ((!forAction && Busy) || actor.IsGesturing || actor.IsPointing || agent.hasPath || agent.pathPending)
+            if ((!forAction && !social && Busy) || (!social && actor.IsGesturing) || actor.IsPointing || agent.hasPath || agent.pathPending)
                 return Reject("busy");
             if (!RememberHome()) return Reject("no_valid_home");
             if (goHome) requested = floorPoint = home;
@@ -114,6 +121,7 @@ namespace Yining
             goal = hit.position;
             returning = goHome;
             if (!agent.SetPath(path)) return Reject("path_rejected");
+            companionMove = social;
             whActionMove = forAction;
             agent.isStopped = false;
             IsMoving = true;
@@ -131,7 +139,7 @@ namespace Yining
             }
             if (!Bound) { Finish("off_mesh"); return; }
             if (!actor || !actor.isActiveAndEnabled) { Finish("missing_actor"); return; }
-            if (whActionMove ? (!client || client.State != DialogueState.Acting) : Busy)
+            if (whActionMove ? (!client || client.State != DialogueState.Acting) : !companionMove && Busy)
             { Finish("interrupted"); return; }
             if (Time.realtimeSinceStartupAsDouble >= deadline) { Finish("timeout"); return; }
             if (playerEye)

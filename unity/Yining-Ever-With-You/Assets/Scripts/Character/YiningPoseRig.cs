@@ -7,6 +7,10 @@ namespace Yining
     {
         readonly Transform root;
         readonly Joint chest, neck, head;
+        readonly Transform hips;
+        readonly Vector3 upright;
+        public float Seated { get; set; }
+        public Vector3 Seat { get; set; }
         readonly Joint leftThigh, rightThigh, leftShin, rightShin, leftFoot, rightFoot;
         public readonly Arm Left, Right;
 
@@ -37,6 +41,8 @@ namespace Yining
         public YiningPoseRig(Animator animator)
         {
             root = animator.transform;
+            hips = animator.GetBoneTransform(HumanBodyBones.Hips);
+            upright = hips.localPosition;
             chest = new Joint(animator, HumanBodyBones.Chest);
             neck = new Joint(animator, HumanBodyBones.Neck);
             head = new Joint(animator, HumanBodyBones.Head);
@@ -52,15 +58,21 @@ namespace Yining
 
         public void Pose(Vector2 gaze, float breath, float stride, float leftKnee, float rightKnee, float nod, float tilt)
         {
-            chest.Turn(root, gaze.x * .14f - 1.25f * breath, gaze.y * .27f - 3 * stride, -.55f * breath);
+            float sit = Mathf.SmoothStep(0, 1, Seated);
+            float transfer = Mathf.Sin(sit * Mathf.PI);
+            // Move the pelvis, never the navigation root. The planted shins
+            // counter-rotate while the torso folds forward to transfer weight.
+            hips.localPosition = Vector3.Lerp(upright, hips.parent.InverseTransformPoint(Seat), sit);
+            hips.position += root.forward * (.07f * transfer);
+            chest.Turn(root, 17 * transfer + 4 * sit + gaze.x * .14f - 1.25f * breath, gaze.y * .27f - 3 * stride, -.55f * breath);
             neck.Turn(root, gaze.x * .32f + nod * .25f, gaze.y * .26f, tilt * .33f);
             head.Turn(root, gaze.x * .54f + nod * .75f + .35f * breath, gaze.y * .47f, tilt * .67f);
-            leftThigh.Turn(root, 17 * stride);
-            rightThigh.Turn(root, -17 * stride);
-            leftShin.Turn(root, 29 * leftKnee);
-            rightShin.Turn(root, 29 * rightKnee);
-            leftFoot.Turn(root, -17 * stride - 19 * leftKnee);
-            rightFoot.Turn(root, 17 * stride - 19 * rightKnee);
+            leftThigh.Turn(root, Mathf.Lerp(17 * stride, -84, sit), -3 * sit);
+            rightThigh.Turn(root, Mathf.Lerp(-17 * stride, -82, sit), 2 * sit);
+            leftShin.Turn(root, Mathf.Lerp(29 * leftKnee, 94, sit));
+            rightShin.Turn(root, Mathf.Lerp(29 * rightKnee, 88, sit));
+            leftFoot.Turn(root, Mathf.Lerp(-17 * stride - 19 * leftKnee, -7, sit));
+            rightFoot.Turn(root, Mathf.Lerp(17 * stride - 19 * rightKnee, -3, sit));
         }
 
         internal sealed class Arm
@@ -126,7 +138,7 @@ namespace Yining
                 return !index || Vector3.Angle(ray, index.position - Hand.position) < 21;
             }
 
-            public void Pose(float breath, float stride, float wave, float swing, float present, float aiming)
+            public void Pose(float breath, float stride, float wave, float swing, float present, float aiming, float seated)
             {
                 float raise = Mathf.Clamp01(wave);
                 float offer = Mathf.Clamp01(present);
@@ -134,6 +146,8 @@ namespace Yining
                 Vector3 x = Vector3.right * side;
                 var upper = new Vector3(side * (.28f + breath * .02f), -.95f, -.08f + .2f * walk).normalized;
                 var lower = new Vector3(-side * .035f, -.96f, .25f + .26f * walk).normalized;
+                upper = Vector3.Slerp(upper, new Vector3(.16f * side, -.98f, .12f), seated);
+                lower = Vector3.Slerp(lower, new Vector3(-.40f * side, -.38f, .83f), seated);
                 upper = Vector3.Slerp(upper, new Vector3(.85f, -.39f, .32f).normalized, raise);
                 lower = Vector3.Slerp(lower, new Vector3(.08f + swing * .19f, .96f, .25f).normalized, raise);
                 upper = Vector3.Slerp(upper, new Vector3(-.47f, -.79f, .33f).normalized, offer);

@@ -147,7 +147,7 @@ namespace Yining
             double submitted = Time.realtimeSinceStartupAsDouble;
             bool playing = false;
             Require(client.Submit(text) && !client.Submit(text), "admission or re-entry");
-            double limit = phase is "conversation" or "relationship" or "manuscript" ? 55 : 26;
+            double limit = phase is "conversation" or "relationship" or "manuscript" or "roomchat" ? 55 : 26;
             var face = phase == "relationship" ? FindAnyObjectByType<YiningExpressionController>() : null;
             string tone = null;
             float smile = 0;
@@ -226,7 +226,73 @@ namespace Yining
             Debug.Log("YINING_MODE " + FindAnyObjectByType<YiningPlayer>().Mode);
             Capture("room-" + phase);
             yield return null;
-            if (phase == "manuscript")
+            if (phase == "room" || phase == "roomchat")
+            {
+                var ui = FindAnyObjectByType<DialogueView>();
+                var visitor = FindAnyObjectByType<YiningPlayer>();
+                var actor = FindAnyObjectByType<YiningCharacterController>();
+                var open = ui.OpenDates();
+                while (!open.IsCompleted) yield return null;
+                var visit = ui.Advance();
+                while (!visit.IsCompleted) yield return null;
+                var room = client.Room;
+                Require(room && room.enabled, "room companion");
+                yield return new WaitForSecondsRealtime(.35f);
+                Capture("seat-entry");
+                double limit = Time.unscaledTime + 17;
+                while ((client.Busy || !room.Seated) && Time.unscaledTime < limit) yield return null;
+                Capture("seat-bed");
+                Require(room.Seated, "entry path / bed");
+                var hips = actor.GetComponent<Animator>().GetBoneTransform(HumanBodyBones.Hips);
+                Debug.Log($"YINING_BED hip={hips.position:F3} root={actor.transform.position:F3}");
+                Require(Mathf.Abs(hips.position.y - .673f) < .045f, "hip placement");
+                visitor.Sit("chair");
+                yield return new WaitForSecondsRealtime(.5f);
+                Require(client.Sense().seat == "chair", "chair");
+                Capture("seat-chair");
+                visitor.Sit("bed");
+                yield return new WaitForSecondsRealtime(1.2f);
+                Capture("seat-together");
+                Require(client.Sense().posture == "bed" && client.Sense().together >= 1, "bed sensors");
+                if (phase == "roomchat")
+                {
+                    yield return new WaitForSecondsRealtime(1.5f);
+                    while (client.Busy) yield return null;
+                    Require(client.LastInitiative != "" && client.Provider.StartsWith("chat:"), "quiet observation");
+                    Debug.Log($"YINING_BESIDE move={client.LastInitiative} affinity={client.Date.affinity}");
+                    yield return Turn("我可以就這樣坐在你旁邊，聽你說嗎？");
+                    Require(client.Provider.StartsWith("chat:"), "model");
+                    Capture("seat-voice");
+                }
+                visitor.Stand();
+                Require(client.Sense().seat == "standing", "stood up");
+                if (!room.Following) room.ToggleFollow();
+                yield return new WaitForSecondsRealtime(1.4f);
+                limit = Time.unscaledTime + 15;
+                while (room.Moving && Time.unscaledTime < limit) yield return null;
+                Capture("seat-rejoin");
+                Require(!room.Seated && room.Travel == "arrived", "follow and stop");
+                Require(Vector3.Distance(actor.transform.position, new Vector3(.318f, 0, -.6f)) > .7f, "changed position");
+                room.ToggleFollow();
+                Require(!room.Following, "cancel follow");
+                room.GoToBed();
+                yield return new WaitForSecondsRealtime(.5f);
+                limit = Time.unscaledTime + 16;
+                while (!room.Seated && Time.unscaledTime < limit) yield return null;
+                Require(room.Seated, "return to seat");
+                if (phase == "roomchat")
+                {
+                    var end = client.Calendar("end");
+                    while (!end.IsCompleted || client.Busy) yield return null;
+                    var next = client.Calendar("next");
+                    while (!next.IsCompleted || client.Busy) yield return null;
+                    Require(client.Date.day == 2 && client.Date.live_arrival && client.Error == ""
+                        && client.Provider.StartsWith("chat:") && client.LastInitiative.Length > 0, "arrival");
+                    Debug.Log($"YINING_ARRIVAL day={client.Date.day} move={client.LastInitiative}");
+                    Capture("seat-return");
+                }
+            }
+            else if (phase == "manuscript")
             {
                 var ui = FindAnyObjectByType<DialogueView>();
                 var open = ui.OpenDates();

@@ -16,6 +16,7 @@ namespace Yining
         int page, flips, revisits, lastDay;
         string focus = "", lastFocus = "";
         bool probe;
+        Text bedButton, chairButton, followButton, warmth;
         public bool Reading => page > 0;
 
         void BuildManuscript()
@@ -34,6 +35,14 @@ namespace Yining
             pageLabel = Label(manuscript, "", 0, -158, 176, 42, 16, Ink);
             previousPage = Btn(manuscript, "上一頁", -153, -157, 105, Ink, () => ReadPage(page - 1));
             nextPage = Btn(manuscript, "下一頁", 153, -157, 105, Plum, () => ReadPage(page + 1));
+            var seats = Rect(chat, "Seating", 534, -138, 182, 44, 1);
+            bedButton = Btn(seats, "坐床邊   B", 0, 0, 148, Ink,
+                () => controls.Sit("bed")).GetComponentInChildren<Text>();
+            chairButton = Btn(seats, "坐書桌椅   C", 0, -47, 148, Ink,
+                () => controls.Sit("chair")).GetComponentInChildren<Text>();
+            followButton = Btn(seats, "一起走   F", 0, -94, 148, Sea,
+                () => client.Room?.ToggleFollow()).GetComponentInChildren<Text>();
+            warmth = Label(Panel(seats, "Affinity", 0, -140, 148, 36, Ink), "", 0, 0, 142, 32, 16, Gold);
             client.Sense = Measure;
             client.Offered += () => comicTitle.text = "看她的畫稿   M";
             // A physical gaze anchor in the existing reading area, independent of the HUD.
@@ -98,14 +107,19 @@ namespace Yining
             nextPage.interactable = page < 3;
         }
 
-        Senses Measure() => new Senses
+        Senses Measure()
         {
-            focus = Reading ? "comic" : focus, page = page, flips = flips,
-            dwell = focus.Length == 0 ? 0 : Mathf.Clamp(Time.unscaledTime - gazeStarted, 0, 3600),
-            revisits = revisits, idle = Mathf.Clamp(Time.unscaledTime - activeAt, 0, 3600),
-            motion = Mathf.Clamp(motion, -100, 100), distance = Mathf.Clamp(oldDistance, 0, 100),
-            interrupted = client.Interrupted
-        };
+            var senses = new Senses
+            {
+                focus = Reading ? "comic" : focus, page = page, flips = flips,
+                dwell = focus.Length == 0 ? 0 : Mathf.Clamp(Time.unscaledTime - gazeStarted, 0, 3600),
+                revisits = revisits, idle = Mathf.Clamp(Time.unscaledTime - activeAt, 0, 3600),
+                motion = Mathf.Clamp(motion, -100, 100), distance = Mathf.Clamp(oldDistance, 0, 100),
+                interrupted = client.Interrupted
+            };
+            client.Room?.Observe(senses);
+            return senses;
+        }
 
         void UpdateAwareness()
         {
@@ -116,6 +130,10 @@ namespace Yining
                 nextThought = now + 15;
                 return;
             }
+            bedButton.text = controls.Seat == "bed" ? "站起來   E" : "坐床邊   B";
+            chairButton.text = controls.Seat == "chair" ? "站起來   E" : "坐書桌椅   C";
+            followButton.text = client.Room && client.Room.Following ? "停下來   F" : "一起走   F";
+            warmth.text = $"親近  {client.Date.affinity * 100:F1}";
             if (lastEdition != client.Date.edition)
             {
                 lastEdition = client.Date.edition;

@@ -26,7 +26,9 @@ namespace Yining
         public string focus = "";
         public float dwell, idle, distance, motion;
         public int revisits, page, flips;
-        public bool interrupted;
+        public bool interrupted, room, arrival;
+        public string seat = "standing", posture = "standing", travel = "idle";
+        public float together;
     }
 
     [Serializable] public sealed class Presentation
@@ -66,8 +68,9 @@ namespace Yining
     [Serializable]
     public class DateView
     {
+        public bool live_arrival;
         public int day, stories, revision;
-        public float mood, trust, concern, linger;
+        public float mood, trust, concern, linger, affinity;
         public string phase, line, ending, emotion, opening, edition;
     }
 
@@ -107,7 +110,7 @@ namespace Yining
     [Serializable]
     public class TurnPlan
     {
-        public string protocol_version, turn_id, plan_id, provider, speech_before, gesture, follow_up_policy, initiative;
+        public string protocol_version, turn_id, plan_id, provider, speech_before, gesture, follow_up_policy, initiative, movement;
         public int world_revision;
         public string[] memory_refs;
         public ExpressionPlan expression;

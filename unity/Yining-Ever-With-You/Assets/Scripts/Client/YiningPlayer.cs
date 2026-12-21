@@ -23,6 +23,50 @@ namespace Yining
         float deviceHeight;
         bool trigger, grip, snap, menu, sim, hardware;
         string watching;
+        public string Seat { get; private set; } = "standing";
+        bool movementProbe;
+        public bool FreeToObserve => ui.CanAttend && !ui.Reading && !movementProbe;
+        public bool Seated => Seat != "standing";
+        Vector3 returnPoint;
+        Quaternion returnRotation;
+
+        public void Sit(string where)
+        {
+            if (client.Date?.phase != "playing" || !body || !ui || ui.BlocksMovement ||
+                client.State == DialogueState.Acting || where != "bed" && where != "chair") return;
+            if (where == Seat) { Stand(); return; }
+            if (!Seated)
+            {
+                returnPoint = transform.position;
+                returnRotation = transform.rotation;
+            }
+            Seat = where;
+            body.enabled = false;
+            var target = where == "bed" ? new Vector3(.897f, 1.175f, -1.344f) :
+                                          new Vector3(-1.043f, 1.229f, -.642f);
+            var forward = where == "bed" ? new Vector3(-.18f, 0, 1) : new Vector3(1, 0, .13f);
+            if (!hardware)
+            {
+                pitch = 0;
+                view.transform.SetLocalPositionAndRotation(eye, Quaternion.identity);
+                transform.rotation = Quaternion.LookRotation(forward);
+            }
+            // Translate the tracked origin. Never override headset rotation or tracking.
+            transform.position += target - view.transform.position;
+        }
+
+        public void Stand()
+        {
+            if (!Seated) return;
+            Seat = "standing";
+            transform.SetPositionAndRotation(returnPoint, returnRotation);
+            if (!hardware)
+            {
+                pitch = Mathf.DeltaAngle(0, look.eulerAngles.x);
+                view.transform.SetLocalPositionAndRotation(eye, look);
+                body.enabled = true;
+            }
+        }
         float gazeTime;
         int attendedDay;
         readonly HashSet<string> introduced = new();
@@ -47,6 +91,8 @@ namespace Yining
             look = view.transform.localRotation;
             pitch = Mathf.DeltaAngle(0f, view.transform.localEulerAngles.x);
             string[] args = Environment.GetCommandLineArgs();
+            int probe = Array.IndexOf(args, "--yining-probe");
+            movementProbe = probe >= 0 && probe + 1 < args.Length && args[probe + 1] == "room";
             sim = Array.Exists(args, s => s == "--xr-sim");
             if (!Array.Exists(args, s => s == "--xr")) yield break;
             while (!ui.Ready) yield return null;
@@ -67,6 +113,7 @@ namespace Yining
                     yield return retry;
                 }
                 Notice = "";
+                Stand();
                 hardware = true;
                 sim = false;
                 deviceHeight = 0f;
@@ -161,8 +208,13 @@ namespace Yining
                     sim = !sim;
                     Notice = "";
                 }
+                if (keys.bKey.wasPressedThisFrame) Sit("bed");
+                if (keys.cKey.wasPressedThisFrame) Sit("chair");
+                if (keys.fKey.wasPressedThisFrame) client.Room?.ToggleFollow();
+                if (keys.eKey.wasPressedThisFrame) Stand();
                 if (keys.homeKey.wasPressedThisFrame)
                 {
+                    Stand();
                     body.enabled = false;
                     transform.SetPositionAndRotation(spawn, spawnRotation);
                     view.transform.SetLocalPositionAndRotation(eye, look);
@@ -173,8 +225,17 @@ namespace Yining
                 if (keys.tKey.wasPressedThisFrame) ui.FocusInput();
                 var direction = new Vector3(keys.dKey.ReadValue() - keys.aKey.ReadValue(), 0,
                     keys.wKey.ReadValue() - keys.sKey.ReadValue());
-                if (direction.sqrMagnitude > .01f)
-                    body.Move(transform.TransformDirection(direction.normalized) * (1.2f * Time.deltaTime));
+                if (!Seated && body.enabled && direction.sqrMagnitude > .01f)
+                {
+                    var step = transform.TransformDirection(direction.normalized) * (1.2f * Time.deltaTime);
+                    if (client.Room && client.Room.enabled)
+                    {
+                        var delta = Vector3.ProjectOnPlane(transform.position - client.Room.Position, Vector3.up);
+                        if ((delta + step).sqrMagnitude < .185f && Vector3.Dot(step, delta) < 0)
+                            step = Vector3.ProjectOnPlane(step, delta);
+                    }
+                    body.Move(step);
+                }
                 if (sim && keys.spaceKey.wasPressedThisFrame)
                     Pick(view.ViewportPointToRay(new Vector3(.5f, .5f, 0)));
             }
@@ -369,6 +430,7 @@ namespace Yining
                 if (now - whLostAt < 2) return false;
                 Debug.LogWarning("[WH/XR] display stopped, waiting for restart");
                 client.CancelTurn();
+                Stand();
                 hardware = sim = false;
                 transform.SetPositionAndRotation(spawn, spawnRotation);
                 view.transform.SetLocalPositionAndRotation(eye, look);

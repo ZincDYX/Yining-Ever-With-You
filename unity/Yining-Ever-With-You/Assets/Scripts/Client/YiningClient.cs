@@ -80,7 +80,15 @@ namespace Yining
             Configure(endpoint, profile);
         }
 
-        void Start() => character.BindPlayer(player.transform);
+        public RoomCompanion Room { get; private set; }
+
+        void Start()
+        {
+            character.BindPlayer(player.transform);
+            Room = gameObject.AddComponent<RoomCompanion>();
+            Room.Bind(this, character, player);
+            if (world) world.Companion = Room;
+        }
 
         /// <summary>仅在空闲时更换本地 Agent 或存档，同时创建独立会话。</summary>
         public void Configure(string address, string profileId)
@@ -185,6 +193,15 @@ namespace Yining
                 {
                     ClearView();
                     SelectTarget("");
+                    Room?.BeginVisit(Date.day);
+                    if (Date.live_arrival && Sense != null)
+                    {
+                        // No canned mood or greeting on a returning model visit.
+                        // Release the calendar lock before handing over to dialogue.
+                        editing = false;
+                        Subtitle = "";
+                        return SendInput("…", "ambient", arrival: true);
+                    }
                     Subtitle = Date.line;
                     bool guarded = Date.trust <= .47f;
                     character.SetExpression(guarded ? "sad" : "happy", .42f, .4f);
@@ -197,6 +214,7 @@ namespace Yining
                     _ = Run(token => Speak(Date.line, greeting, token, guarded ? "nod" : "wave"));
                 }
                 else if (Date.phase == "playing" && LastTurnId == "") Subtitle = Date.line;
+                else if (command == "end") Room?.ResetVisit();
                 return true;
             }
             catch (Exception ex)
@@ -230,7 +248,7 @@ namespace Yining
             return SendInput(text, State == DialogueState.Review ? "asr" : "text", displayedTarget);
         }
 
-        bool SendInput(string text, string source, string displayedTarget = "")
+        bool SendInput(string text, string source, string displayedTarget = "", bool arrival = false)
         {
             if (Busy || !isActiveAndEnabled || (Date != null && Date.phase != "playing")) return false;
             if (string.IsNullOrWhiteSpace(text))
@@ -239,7 +257,11 @@ namespace Yining
                 return false;
             }
             var snapshot = world.CaptureForTurn();
-            if (Sense != null) snapshot.senses = Sense();
+            if (Sense != null)
+            {
+                snapshot.senses = Sense();
+                snapshot.senses.arrival = arrival;
+            }
             if (source == "asr" && world.HasPendingVoiceContext)
             {
                 // A confirmed item gets a new timestamp only if the review
@@ -322,10 +344,16 @@ namespace Yining
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
                 throw new AgentException(plan.speech_before + " (" + Provider.Substring(9) + ")");
+            if (plan.actions.Length > 0 && Room) await Room.PrepareAction(token);
+            else Room?.Intent(plan);
             if (Ambient)
             {
                 LastInitiative = plan.initiative;
-                if (plan.initiative == "wait") return;
+                if (plan.initiative == "wait")
+                {
+                    if (Date != null) Date = await bridge.ReadDate(profile, token);
+                    return;
+                }
             }
             if (plan.initiative == "offer") Offered?.Invoke();
             if (plan.expression != null)
