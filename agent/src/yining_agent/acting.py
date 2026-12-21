@@ -144,9 +144,11 @@ def resolve(req, read, records, now, notes):
     attested = (not sensor and read.speaker == "self" and not semantic.AMBIGUOUS.search(player)
                 and read.confidence >= .85
                 and quote and quote in player and safe_text(quote))
-    if (notes and attested and not preference and not decision.event and read.change in ("add", "correct", "update")
-            and len(quote) <= 96 and read.subject
-            and safe_text(read.subject)):
+    # A rejected relationship claim must never be reclassified as a
+    # personal note, including when the model returns a placeholder topic.
+    if (notes and attested and not preference and not decision.event and read.event == "none"
+            and read.change in ("add", "correct", "update") and len(quote) <= 96
+            and read.subject.strip().lower() not in ("", "none", "null") and safe_text(read.subject)):
         topic = "".join(c for c in read.subject if c.isalnum())[:30]
         if topic:
             decision.note, decision.quote = "topic_" + topic, quote
@@ -286,6 +288,8 @@ async def draft(dialogue, req, trace, check):
                                 fact=decision.statement.value, note=decision.quote,
                                 action=decision.action.model_dump() if decision.action else None,
                                 appraisal=decision.mind.model_dump() if decision.mind else None), player=text)
+    if decision.event:
+        shared["proposal"]["testimony"] = dict(speaker=reading.speaker, quote=reading.quote)
     trace.update(phase="respond", retrieval_ms=round((perf_counter() - began)*1000)-trace["interpret_ms"])
     correction = ""
     for attempt in range(2):

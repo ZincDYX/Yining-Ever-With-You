@@ -301,3 +301,12 @@ def test_a_copied_list_of_candidates_is_not_a_list_of_sources():
     assert narrow_citations("那我們去看海吧", ["m0", "m1"], rows) == ["m1"]
     assert narrow_citations("我也在等", ["m0", "m1"], rows) == []
     assert narrow_citations("我也在等", ["m0"], rows) == ["m0"]
+
+
+@pytest.mark.parametrize("event,topic", [("betrayal", "感情"), ("none", "none")])
+def test_rejected_claim_does_not_become_an_unrelated_note(game, event, topic):
+    actor, client, play, _ = game
+    actor.read.update(event=event, change="update", subject=topic)
+    play("我沒有這樣做")
+    assert all(m["kind"] != "note" for m in memories(client))
+    assert state(client)["relationship"]["trust"] == .75
