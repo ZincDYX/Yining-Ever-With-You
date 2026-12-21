@@ -37,20 +37,22 @@ The [anniversary story](config/story.json) supplies the character and the couple
 
 During recording, select an object before releasing V or the right grip. Check its name before sending the transcript. Looking elsewhere during recognition leaves the reviewed selection unchanged. A lock expires after 30 seconds. For optional stick travel run `.\scripts\play.ps1 -XR -StickTravel`. In simulation use I and K.
 
+Press M or select the comic to read its three pages. Use the arrow keys or the page buttons. Tell Yining whether you want to keep or redraw the blank second panel. Your confirmed suggestion changes the next visit’s copy. Looking at the page alone leaves it unchanged. Hold V to interrupt and speak.
+
 ## What persists
 
 ```text
-Unity input + six objects → FastAPI → retrieve evidence → appraisal → plan
+Unity input + room state → FastAPI → retrieve evidence → appraisal → plan
        ↑                                   ↑                         ↓
- VRM, subtitles and actions ← validate ← proposal          optional chat
+ VRM, subtitles and actions ← validate ← proposal          model review
        └──────── observed outcome → SQLite → next session
 ```
 
 The character uses stable traits, relationship state and transient affect. Event replay supports correction and removal. Only successful observations with evidence of joint participation can become shared episodes. Camera visibility is a proxy for attention. The lamp resets with the scene. [Memory](docs/MEMORY.md) · [Psychology](docs/PSYCHOLOGY.md) · [Architecture and limitations](docs/ARCHITECTURE.md).
 
-Use [scripts/model.cmd](scripts/model.cmd) on Windows to enter a Chat Completions base URL, model ID and key. Test with a synthetic memory, then start the game and keep the window open. Stop any existing Agent on port 8765 first. Each text or confirmed transcript turn uses up to three potentially billable calls for interpretation, response with a preview of psychological changes, and a separate review of claims and actions. Gaze and pointing supply the target directly and can trigger two calls. The launcher requires a model. Deterministic fixtures are limited to development and benchmarks. Failed turns show a diagnostic and discard proposed changes.
+Use [scripts/model.cmd](scripts/model.cmd) on Windows to enter a Chat Completions base URL, model ID and key. Test with a synthetic memory, then start the game and keep the window open. Stop any existing Agent on port 8765 first. A turn usually needs three model calls for appraisal, performance and review. Compact mode, repairs and rewrites can require more. During an active visit, pointing, gaze and quiet moments can also trigger billable requests. The model chooses whether to wait, look, offer the comic or talk. The launcher requires a model. Deterministic fixtures are limited to development and benchmarks. Failed turns show a diagnostic and discard proposed changes.
 
-The model launcher uses a separate save by default. Opt in to reuse the original save, store short lifestyle excerpts, or save connection details with current-user Windows DPAPI. The service receives the current input, up to four recent exchanges, relevant memories, authored context, scene data and psychological state. Avoid entering private information. The [environment template](.env.example) is informational. No automatic dotenv loading. To use an already installed compatible server from the command line, set its actual model name and endpoint in one terminal.
+The model launcher uses a separate save by default. Opt in to reuse the original save, store short lifestyle excerpts and the character’s tentative impressions and plans, or save connection details with current-user Windows DPAPI. The service receives the current input, up to twelve recent exchanges and six earlier excerpts, relevant memories, authored context, scene data and psychological state. Avoid entering private information. The [environment template](.env.example) is informational. No automatic dotenv loading. To use an already installed compatible server from the command line, set its actual model name and endpoint in one terminal.
 
 ```powershell
 $env:YINING_PROVIDER = 'chat'
