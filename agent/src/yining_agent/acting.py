@@ -9,6 +9,7 @@ from pydantic import Field
 from . import dates, recall, semantic
 from .contracts import Data, Intent, Proposal, Unit
 from .memory.models import Perspective
+from .memory.retrieval import _tokens
 from .planning import allowed, validate
 from .providers import layers
 from .story import ACTIVE
@@ -85,7 +86,8 @@ ACT = BOUNDARY + """
 結合自己的目標和最新感受，自主選擇動作、目光、外顯情緒與聲音。可以藏起情緒，保留語意和表情的反差。
 不要朗讀分析、括號、指令或心理詞。不講客服話，不重述問題，不威脅。整句冷下來時語尾收短，不拖長撒嬌。
 引用只能是 evidence 內的 m 編號。沒用時 refs 留空，切勿填入人物或物品名。
-不要反問為何突然問，別用「你連這個也忘了」或類似的話。不要重複上輪。問身份只答自己。
+只答本輪。回憶時直接講答案，省略責怪、評論記性與重複問答。問身份只答自己。
+過往約會與當前對話時間不同。證據裡玩家原話的「我」對應你說話時的「你」。姊姊、你與玩家的意見要分清。
 問題裡的假定不代表真實往事，沒資料時要說沒印象，不要虛構扮演過的角色、參加的活動或地點。不要聲稱自己做了動作。
 涉及一次已知記憶只回答相關事，別把其他回憶強行串在一起。
 沒有玩家話語時，依注意力、過去主動行為、目標與可見物選擇安靜 wait、轉頭 watch、展示畫稿 offer 或說一句 speak。
@@ -139,10 +141,11 @@ def resolve(req, read, records, now, notes):
         decision.contested = True
         decision.reason = "conflicting_accounts"
     quote = read.quote.strip()
-    attested = (not sensor and read.speaker == "self" and read.confidence >= .85
+    attested = (not sensor and read.speaker == "self" and not semantic.AMBIGUOUS.search(player)
+                and read.confidence >= .85
                 and quote and quote in player and safe_text(quote))
     if (notes and attested and not preference and not decision.event and read.change in ("add", "correct", "update")
-            and len(quote) <= 96 and read.subject and not semantic.AMBIGUOUS.search(player)
+            and len(quote) <= 96 and read.subject
             and safe_text(read.subject)):
         topic = "".join(c for c in read.subject if c.isalnum())[:30]
         if topic:
@@ -180,6 +183,39 @@ def card():
                 bio=book.finals.get("bio", "")[:240], past=scenario.canonical_backstory,
                 motive=book.finals.get("invite", "")[:200], anchor=book.finals.get("anchors", "")[:200])
 
+
+def narrow_citations(speech, refs, candidates):
+    """Do not credit unsolicited evidence. Only discard superfluous references.
+    A single cited preference and action-bearing recommendations remain strict.
+    Never invent a reference that the model did not supply."""
+    if len(refs) < 2:
+        return refs
+    words = {w for w in _tokens(speech) if len(w) > 1}
+    result = []
+    for ref in refs:
+        record = candidates[int(ref[1:])]
+        if record.kind == "preference":
+            names = [record.value] + [a for a, v in semantic.POLICY.aliases.items() if v == record.value]
+            if not any(semantic.norm(n) in semantic.norm(speech) for n in names):
+                continue
+        if record.kind == "note" and not words.intersection(_tokens(record.value)):
+            continue
+        result.append(ref)
+    return result
+
+
+def grounded_in_context(line, shared):
+    """A populated dossier alone cannot warrant a recollection. Require a textual
+    anchor before model review. Paraphrases without shared terms need a citation."""
+    words = {w for w in _tokens(line) if len(w) > 1}
+    sources = list(shared["character"]["past"]) + shared["earlier"]
+    for row in shared["recent"]:
+        sources.extend([row["player"], row["yining"]])
+    if shared["scene"]["comic"]["earlier_feedback"] != "none":
+        sources.append("玩家對空白格留白的建議")
+    return any(len(words.intersection(_tokens(s))) >= 2 for s in sources)
+
+
 async def draft(dialogue, req, trace, check):
     core, provider = dialogue.core, dialogue.core.provider
     began = perf_counter()
@@ -195,13 +231,24 @@ async def draft(dialogue, req, trace, check):
     intent = intentions(rows, current, provider.notes)
     ambient = req.input.source == "ambient"
     scene["senses"] = req.world.senses.model_dump()
+    dates_by_turn = {m.turn_id: m.perspective.date for m in rows if m.perspective}
+
+    def when(m):
+        day = dates_by_turn.get(m.turn_id)
+        if day:
+            return f"第{day}次約會" + ("（本次）" if day == req.date_number else "（過往）")
+        return "本次會話" if req.session_id == m.session_id else "其他會話"
+
+    feedback = next((m for m in rows if m.perspective and m.perspective.page_choice != "none"), None)
     scene["comic"] = dict(edition=dates.edition(rows, req.date_number),
-                          earlier_feedback=next((m.perspective.page_choice for m in rows
-                              if m.perspective and m.perspective.page_choice != "none"), "none"),
+                          player_feedback=(dict(when=when(feedback), speaker="玩家", page=2,
+                                               suggestion={"keep": "保留留白", "revise": "重新繪製"}[
+                                                   feedback.perspective.page_choice]) if feedback else None),
+                          earlier_feedback=feedback.perspective.page_choice if feedback else "none",
                           pages=["末班車，女孩與貓", "無字留白，修改版可能畫有貓腳印", "女孩與貓並排等車"])
     # Every call receives the same speaker scope, context and author card.
     # A short, attributed cross-date digest is rebuilt from live records after every edit.
-    digest = [dict(kind=m.kind, time=m.created_at.date().isoformat(), text=m.content[:100])
+    digest = [dict(kind=m.kind, time=when(m), text=m.content[:100])
               for m in rows if m.status == "active" and (m.kind in ("preference", "episode")
               or provider.notes and m.kind == "note")][:6]
     shared = dict(digest=digest, character=card(), scene=scene, **history, plans_not_facts=intent,
@@ -216,7 +263,7 @@ async def draft(dialogue, req, trace, check):
         pool = recall.eligible(rows, frame, decision, core.store.now(), provider.notes)
     candidates = await recall.retrieve(provider, text, frame, decision, pool, trace, expanded=True)
     evidence = [dict(ref=f"m{i}", kind=m.kind, owner=m.source_kind, status=m.status,
-                     content=m.content, time=m.created_at.isoformat(timespec="minutes"),
+                     content=m.content, time=when(m),
                      temporary=bool(m.expires_at)) for i, m in enumerate(candidates)]
     options = recall.options(req, candidates) if decision.reason == "recommend" else []
     with core.store.transaction() as db:
@@ -234,7 +281,7 @@ async def draft(dialogue, req, trace, check):
         candidates = []
     # Keep the active line last. This matters with small chat models and long histories.
     shared.pop("player", None)
-    shared.update(evidence=evidence, options=options, detail=decision.detail, after=layers(after),
+    shared.update(digest=[], evidence=evidence, options=options, detail=decision.detail, after=layers(after),
                   proposal=dict(event=decision.event, constraint=decision.reason,
                                 fact=decision.statement.value, note=decision.quote,
                                 action=decision.action.model_dump() if decision.action else None,
@@ -266,10 +313,13 @@ async def draft(dialogue, req, trace, check):
                     raise ValueError("untrusted_speech")
                 if not safe_text(p.speech) or len(p.speech) > 90 or not p.speech.strip():
                     raise ValueError("untrusted_speech")
+                if not options:
+                    refs = narrow_citations(p.speech, refs, candidates)
+                    p = p.model_copy(update={"refs": refs})
                 reaction = semantic.Reaction(accept=True, speech=p.speech, refs=refs)
                 # Recent speech and authored history are legitimate sources, never write permissions.
                 decision, proposal = semantic.reply(reaction, decision, candidates, text,
-                                                     cited_canon=bool(shared["recent"] or shared["character"]["past"]))
+                                                     cited_canon=grounded_in_context(p.speech, shared))
                 if options and refs:
                     choice = semantic.Recommendation(**reaction.model_dump(), choice=refs[0])
                     decision.action = recall.bind(choice, options)
@@ -294,4 +344,4 @@ async def draft(dialogue, req, trace, check):
         except ValueError as exc:
             if attempt or str(exc) == "review_unwanted":
                 raise
-            correction = correction or ("上一稿未通過 " + str(exc)[:60] + "。重寫一句，正確標注引用。")
+            correction = correction or ("上一稿未通過 " + str(exc)[:60] + "。換個方式簡短回答，只用相關證據。")

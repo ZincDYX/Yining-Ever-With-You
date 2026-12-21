@@ -185,3 +185,119 @@ def test_rejection_rolls_back(game, rejected):
     plan = play("我下週去看展")
     assert plan["provider"].startswith("fallback:") and not memories(client)
     assert state(client)["relationship"] == before["relationship"]
+
+
+def test_indirect_estimate_is_forgotten_but_numeric_replay_remains(game):
+    actor, client, play, _ = game
+    actor.read.update(change="add", subject="寵物")
+    play("我養的貓叫小滿")
+    note = next(m for m in memories(client) if m["kind"] == "note")
+    actor.read.update(change="none", goal="問小滿的生日")
+    play("我們去公園吧")
+    assert "小滿" in str(memories(client))
+    assert client.delete("/v1/memories/" + note["id"] + "?profile_id=reader").is_success
+    remaining = memories(client)
+    assert "小滿" not in str(remaining)
+    assert any(m["perspective"]["intensity"] == .7 for m in remaining if m["kind"] == "reflection")
+    actor.read.clear()
+    play("現在呢")
+    assert "小滿" not in str(actor.calls[-1])
+
+
+def test_date_and_author_are_attached_to_recalled_evidence(game):
+    actor, client, play, who = game
+    actor.read.update(change="add", subject="寵物")
+    play("我家的貓叫小滿")
+    actor.read.update(change="none", page_choice="keep")
+    play("這邊就別動了", senses=dict(focus="comic", page=2))
+    tomorrow(client, who)
+    actor.read.clear()
+    play("那一格呢", day=2)
+    packet = actor.calls[-1][1]
+    source = next(r for r in packet["evidence"] if "小滿" in r["content"])
+    assert source["time"] == "第1次約會（過往）"
+    assert packet["scene"]["comic"]["player_feedback"] == dict(
+        when=source["time"], speaker="玩家", page=2, suggestion="保留留白")
+
+
+def test_hypothetical_cannot_authorize_edits(game):
+    actor, client, play, who = game
+    actor.read.update(change="add", subject="畫稿", page_choice="revise")
+    play("假如我建議重畫呢？", senses=dict(focus="comic", page=2))
+    assert not any(m["kind"] == "note" for m in memories(client))
+    assert tomorrow(client, who)["edition"] == "original"
+
+
+def test_unsupported_past_cannot_borrow_unrelated_canon(game):
+    actor, client, play, _ = game
+    actor.act.update(speech="我上次跟你在巴黎一起去搭熱氣球")
+    result = play("你記得什麼")
+    assert result["provider"].startswith("fallback:")
+    assert not memories(client)
+
+
+def test_context_is_bounded_and_slot_order_is_stable(game):
+    actor, _, play, _ = game
+    for i in range(20):
+        play("第" + str(i) + "個問題")
+    window = actor.calls[-1][1]
+    assert [r["player"] for r in window["recent"]] == [f"第{i}個問題" for i in range(7, 19)]
+    assert window["earlier"] == [f"第{i}個問題" for i in range(1, 7)]
+
+
+def test_old_semantic_match_reaches_ranker():
+    import asyncio
+    from types import SimpleNamespace
+    from yining_agent import recall, semantic
+
+    class Ranker:
+        async def rerank(self, query, documents):
+            return [float("北極星" in item) for item in documents]
+
+    records = [SimpleNamespace(id=str(i), content="閒聊" if i < 39 else "北極星",
+                               related_event_ids=[], kind="note", key="a", status="active")
+               for i in range(40)]
+    frame = SimpleNamespace(search="夜空", target="", historical=False, note="none")
+    trace = {}
+    result = asyncio.run(recall.retrieve(Ranker(), "還記得嗎", frame, semantic.Decision(),
+                                         records, trace, expanded=True))
+    assert trace["pool_size"] == 40
+    assert result[0].id == "39"
+
+
+def test_compact_silence_is_a_model_choice_with_no_speaker(game, monkeypatch):
+    import asyncio
+    from yining_agent.acting import Reading, Performance, Review
+    from yining_agent.providers import ChatProvider
+
+    actor, _, play, _ = game
+    actor.act.update(move="wait", speech="")
+    play("…", "ambient", senses=dict(page=2, focus="comic", dwell=9, idle=20))
+    monkeypatch.setenv("YINING_COMPACT", "1")
+    provider = ChatProvider("http://127.0.0.1:8181/v1", "fixture", output="text")
+    replies = iter(['[0.5,0.1,0.3,0.1,0.2,0.3,0,0.4,"","再等等",""]',
+                    '["watch","",[],"comic","none","gentle","serious",0.2]', 'ok'])
+
+    async def complete(payload):
+        assert payload["messages"][0]["role"] == "system"
+        assert payload["messages"][-1]["role"] == "user"
+        return next(replies)
+
+    monkeypatch.setattr(provider, "_complete", complete)
+    results = [asyncio.run(provider.perform(schema, "", packet))
+               for schema, (_, packet) in zip([Reading, Performance, Review], actor.calls, strict=True)]
+    assert results[0].speaker == "unclear" and results[0].goal == "再等等"
+    assert results[1].move == "watch" and results[1].speech == ""
+    assert results[1].face == "neutral" and results[1].tone == "gentle"
+    assert results[2].supported
+
+
+def test_a_copied_list_of_candidates_is_not_a_list_of_sources():
+    from types import SimpleNamespace
+    from yining_agent.acting import narrow_citations
+
+    rows = [SimpleNamespace(kind="preference", value="烏龍茶"),
+            SimpleNamespace(kind="note", value="我想在春天去看海")]
+    assert narrow_citations("那我們去看海吧", ["m0", "m1"], rows) == ["m1"]
+    assert narrow_citations("我也在等", ["m0", "m1"], rows) == []
+    assert narrow_citations("我也在等", ["m0"], rows) == ["m0"]

@@ -168,6 +168,15 @@ class ChatProvider:
                 payload["response_format"] = {"type": "json_object"}
             system += "\nJSON Schema\n" + encode(spec)
         payload["messages"] = chat_messages(schema, system, data)
+        content = await self._complete(payload)
+        if constrain and not refs:
+            data = json.loads(content)
+            if isinstance(data, dict):
+                data.setdefault("refs", [])
+            return schema.model_validate(data)
+        return schema.model_validate_json(content)
+
+    async def _complete(self, payload):
         headers = {"Authorization": "Bearer " + self.key} if self.key else {}
         async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.budget) as client:
             response = await client.post(self.url, json=payload, headers=headers)
@@ -185,14 +194,20 @@ class ChatProvider:
                 raise ValueError("invalid_content")
             if self.output == "text":
                 content = re.sub(r"\A```(?:json)?\s*(.*?)\s*```\Z", r"\1", content.strip(), flags=re.S)
-            if constrain and not refs:
-                data = json.loads(content)
-                if isinstance(data, dict):
-                    data.setdefault("refs", [])
-                return schema.model_validate(data)
-            return schema.model_validate_json(content)
+            return content
 
     async def perform(self, schema, instruction, packet):
+        if self.output == "text" and os.getenv("YINING_COMPACT") == "1":
+            from .compact import compact
+
+            async def generate(message, data, limit):
+                payload = {"model": self.model, self.limit_field: limit,
+                           "messages": chat_messages(schema, message, data)}
+                if self.loopback:
+                    payload["temperature"] = 0
+                return await self._complete(payload)
+
+            return await compact(schema, instruction, packet, generate)
         return await self._call(schema, instruction, packet)
 
     async def interpret(self, player, recent, scene):

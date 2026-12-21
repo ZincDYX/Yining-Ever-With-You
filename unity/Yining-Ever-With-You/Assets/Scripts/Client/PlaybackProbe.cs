@@ -259,7 +259,9 @@ namespace Yining
                 Require(client.Sense().flips >= 2, "page tracking");
                 Require(client.Consider(), "initiative admission");
                 while (client.Busy) yield return null;
-                Require(client.Error == "", "initiative completion");
+                Debug.Log($"YINING_INITIATIVE provider={client.Provider} move={client.LastInitiative}");
+                Require(client.Error == "" && client.Provider.StartsWith("chat:", StringComparison.Ordinal)
+                    && client.LastInitiative is "speak" or "wait" or "watch" or "offer", "initiative completion");
                 Capture("zine-initiative");
             }
             else if (phase == "conversation")

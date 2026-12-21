@@ -89,11 +89,25 @@ class MemoryStore(Database):
         return count
 
     @staticmethod
+    def _forget_estimates(db: Connection, profile_id: str) -> None:
+        # A later thought may paraphrase a record even without a direct citation.
+        # Remove free text conservatively. Preserve numeric replay and chosen page.
+        for item in MemoryStore._all(db, profile_id):
+            p = item.perspective
+            if p and (p.goal or p.belief or p.open_question):
+                clean = p.model_copy(update=dict(goal="", belief="", open_question=""))
+                revised = item.model_copy(update=dict(perspective=clean))
+                db.execute("UPDATE mem_records SET payload=? WHERE id=? AND profile_id=?",
+                           (revised.model_dump_json(), item.id, profile_id))
+
+    @staticmethod
     def _retire(db: Connection, m: MemoryRecord, status: str, session: str, turn: str,
                 now: datetime) -> None:
         operation = {"superseded": "UPDATE", "corrected": "CORRECT", "expired": "EXPIRE"}[status]
         updated = m.model_copy(update={"updated_at": now, "status": status})
         _write(db, updated, operation, session, turn)
+        if m.kind in ("preference", "note"):
+            MemoryStore._forget_estimates(db, m.profile_id)
 
     def _preference(self, db: Connection, profile: str, session: str, turn: str,
                     key: str, value: str, temporary: bool, operation: str,
@@ -236,6 +250,7 @@ class MemoryStore(Database):
         cur = db.execute("DELETE FROM mem_records WHERE profile_id=? AND id=?",
                          (profile_id, memory_id))
         if cur.rowcount:
+            self._forget_estimates(db, profile_id)
             removed = {memory_id}
             for item in reversed(self._all(db, profile_id)):
                 if item.kind in ("relationship", "reflection") and removed.intersection(item.related_event_ids):

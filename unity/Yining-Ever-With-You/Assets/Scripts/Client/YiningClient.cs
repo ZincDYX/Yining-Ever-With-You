@@ -214,6 +214,8 @@ namespace Yining
             return world.Selected == id && SendInput("看看這個", pointed ? "point" : "gaze");
         }
 
+        public string LastInitiative { get; private set; } = "";
+
         public bool Consider()
         {
             if (Busy || State != DialogueState.Idle || Date?.phase != "playing" || Sense == null)
@@ -262,6 +264,7 @@ namespace Yining
             LastTurnId = request.turn_id;
             Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = "";
             SubtitleOnly = false;
+            LastInitiative = "";
             Ambient = source == "ambient";
             Interrupted = false;
             State = DialogueState.Thinking;
@@ -319,7 +322,11 @@ namespace Yining
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
                 throw new AgentException(plan.speech_before + " (" + Provider.Substring(9) + ")");
-            if (Ambient && plan.initiative == "wait") return;
+            if (Ambient)
+            {
+                LastInitiative = plan.initiative;
+                if (plan.initiative == "wait") return;
+            }
             if (plan.initiative == "offer") Offered?.Invoke();
             if (plan.expression != null)
                 character.SetExpression(plan.expression.preset, plan.expression.weight, plan.expression.transition_seconds);

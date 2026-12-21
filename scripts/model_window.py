@@ -71,7 +71,7 @@ class Window:
         self.checkbox(voices, "Azure 云端朗读" if self.azure else "本地语音 · 离线", self.audio).pack(side="right")
         self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
-        self.checkbox(self.form, "允许长期记住生活细节，例如宠物、爱好和愿望", self.notes).pack(anchor="w")
+        self.checkbox(self.form, "允许跨约会保存生活原话摘录和角色对它的推测、打算", self.notes).pack(anchor="w")
         self.label("游玩时，所选服务会收到玩家本轮输入、最近至多四轮对话、相关记忆、\n角色定稿、场景与心理状态。通常三次调用，本机纠错可多一次。远端可能计费。", 9, MUTED).pack_configure(pady=(8, 10))
         area = tk.Label(self.form, bg="#f1e8e5", fg=INK, textvariable=self.status,
                         anchor="w", justify="left", padx=13, pady=9, height=3, width=58,
@@ -221,7 +221,7 @@ class Window:
         path = local.ROOT / ("runtime/local.sqlite3" if self.old.get() else "runtime/chat.sqlite3")
         host = urlsplit(provider.url).hostname
         if not messagebox.askokcancel("开始约会", f"将使用 {host} 的模型与 {path.name} 存档。"
-                                      "\n确认允许发送游戏对话、相关记忆及角色资料？", parent=self.root):
+                                      "\n游戏会发送对话、相关记忆、角色资料和场景状态。\n约会中停顿时也会主动调用模型，可能计费。允许继续？", parent=self.root):
             return
 
         mic, audio = self.mic.get(), self.audio.get()
