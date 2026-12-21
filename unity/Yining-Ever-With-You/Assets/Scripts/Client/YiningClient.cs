@@ -98,6 +98,7 @@ namespace Yining
             bridge?.Dispose();
             bridge = next;
             endpoint = address;
+            if (Room) Room.ResetVisit();
             profile = profileId;
             Date = null;
             ClearView();
@@ -601,6 +602,7 @@ namespace Yining
             try
             {
                 await bridge.Reset(profile, lifetime.Token);
+                if (Room) Room.ResetVisit();
                 Date = null;
                 ClearView();
                 return true;

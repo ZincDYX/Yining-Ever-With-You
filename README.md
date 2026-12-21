@@ -39,6 +39,10 @@ During recording, select an object before releasing V or the right grip. Check i
 
 Press M or select the comic to read its three pages. Use the arrow keys or the page buttons. Tell Yining whether you want to keep or redraw the blank second panel. Your confirmed suggestion changes the next visit’s copy. Looking at the page alone leaves it unchanged. Hold V to interrupt and speak.
 
+### Moving around together
+
+On the first visit Yining walks in and sits on the edge of the bed. Press **B** to sit beside her, **C** for the desk chair and **E** to return to your previous standing position. Toggle **F** to invite her to walk along. The same controls are available on the right. Keep the aisle clear. Shared seating gives the model one opportunity per visit to adjust affinity based on how she feels.
+
 ## What persists
 
 ```text
@@ -52,7 +56,7 @@ The character uses stable traits, relationship state and transient affect. Event
 
 Use [scripts/model.cmd](scripts/model.cmd) on Windows to enter a Chat Completions base URL, model ID and key. Test with a synthetic memory, then start the game and keep the window open. Stop any existing Agent on port 8765 first. A turn usually needs three model calls for appraisal, performance and review. Compact mode, repairs and rewrites can require more. During an active visit, pointing, gaze and quiet moments can also trigger billable requests. The model chooses whether to wait, look, offer the comic or talk. The launcher requires a model. Deterministic fixtures are limited to development and benchmarks. Failed turns show a diagnostic and discard proposed changes.
 
-The model launcher uses a separate save by default. Opt in to reuse the original save, store short lifestyle excerpts and the character’s tentative impressions and plans, or save connection details with current-user Windows DPAPI. The service receives the current input, up to twelve recent exchanges and six earlier excerpts, relevant memories, authored context, scene data and psychological state. Avoid entering private information. The [environment template](.env.example) is informational. No automatic dotenv loading. To use an already installed compatible server from the command line, set its actual model name and endpoint in one terminal.
+The model launcher uses a separate save by default. Opt in to reuse the original save, store short personal excerpts (including verified relationship statements) and the character’s tentative impressions and plans, or save connection details with current-user Windows DPAPI. The service receives the current input, up to twelve recent exchanges and six earlier excerpts, relevant memories, authored context, scene data and psychological state. Avoid entering private information. The [environment template](.env.example) is informational. No automatic dotenv loading. To use an already installed compatible server from the command line, set its actual model name and endpoint in one terminal.
 
 ```powershell
 $env:YINING_PROVIDER = 'chat'
