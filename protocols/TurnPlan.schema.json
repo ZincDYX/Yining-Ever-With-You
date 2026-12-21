@@ -154,6 +154,17 @@
   },
   "additionalProperties": false,
   "properties": {
+    "movement": {
+      "default": "stay",
+      "enum": [
+        "stay",
+        "follow",
+        "approach",
+        "bed"
+      ],
+      "title": "Movement",
+      "type": "string"
+    },
     "initiative": {
       "default": "speak",
       "enum": [

@@ -91,7 +91,11 @@ def snapshot(core, db, profile):
     title = ""
     if code:
         title, line = DATES.endings[code].split("｜", 1)
-    return DateView(edition=edition(records, day), day=day, phase=phase, opening=DATES.opening, line=line, ending=title,
+    live = (day > 1 and phase == "playing" and state.model_affect
+            and core.mode == "FullSystem" and getattr(core.provider, "semantic", False))
+    return DateView(affinity=round(state.affinity, 4), live_arrival=live,
+                    edition=edition(records, day), day=day, phase=phase, opening=DATES.opening,
+                    line="" if live else line, ending=title,
                     emotion=state.active_emotion, trust=round(trust, 4), mood=mood(state),
                     concern=round(state.relationship["cognitive_jealousy"], 4),
                     linger=DATES.linger, stories=len({m.value for m in known}), revision=BOOK.revision)

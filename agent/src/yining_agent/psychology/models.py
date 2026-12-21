@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, Field, model_validator
 
-from ..memory.models import CONFIG, Identifier, StrictModel, Unit
+from ..memory.models import CONFIG, Feeling, Identifier, StrictModel, Unit
 
 _TRAITS = {"attachment_anxiety", "attachment_avoidance"}
 _RELATIONSHIP = {"trust", "cognitive_jealousy", "emotional_jealousy"}
@@ -80,6 +80,9 @@ DEFAULT = PsychologyConfig.model_validate_json((CONFIG / "psychology.json").read
 
 
 class PsychologicalState(Layers):
+    affinity: Unit = .5
+    persistence: Unit = 0
+    model_affect: bool = False
     updated_at: AwareDatetime
     version: int = 1
     source_event_ids: list[Identifier] = Field(default_factory=list)
@@ -87,6 +90,8 @@ class PsychologicalState(Layers):
 
 
 class Appraisal(StrictModel):
+    feeling: Feeling | None = None
+    beside: bool = False
     perceived_threat: Unit = 0
     evaluated: bool = False
     event_id: Identifier

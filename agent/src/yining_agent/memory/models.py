@@ -76,8 +76,27 @@ class ObservedEvent(StrictModel):
     source_kind: Identifier
 
 
+Signed = Annotated[int, Field(ge=-9, le=9)]
+
+
+class Feeling(StrictModel):
+    """Model-proposed changes, never direct writes to the player's save."""
+    joy: Signed
+    anger: Signed
+    sadness: Signed
+    anxiety: Signed
+    calmness: Signed
+    persistence: int = Field(ge=0, le=9)
+    closeness: Signed
+    relief: Signed = 0
+
+
 class Perspective(StrictModel):
     """Model appraisal, never testimony or permission to act."""
+    feeling: Feeling | None = None
+    beside: bool = False
+    # Optional direct quotation, bound to an independently verified event.
+    excerpt: str = Field(default="", max_length=96)
     relevance: Unit
     valence: float = Field(ge=-1, le=1)
     certainty: Unit

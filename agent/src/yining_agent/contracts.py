@@ -117,6 +117,12 @@ class Senses(Data):
     page: int = Field(default=0, ge=0, le=3)
     flips: int = Field(default=0, ge=0, le=999)
     interrupted: bool = False
+    room: bool = False
+    arrival: bool = False
+    seat: Literal["standing", "bed", "chair"] = "standing"
+    posture: Literal["standing", "bed", "walking"] = "standing"
+    together: float = Field(default=0, ge=0, le=3600)
+    travel: Literal["idle", "following", "arrived", "blocked"] = "idle"
 
 
 class WorldSnapshot(Data):
@@ -199,6 +205,7 @@ class PlannedAction(Intent):
 
 
 class TurnPlan(Data):
+    movement: Literal["stay", "follow", "approach", "bed"] = "stay"
     initiative: Literal["wait", "watch", "offer", "speak"] = "speak"
     protocol_version: Literal["1.0"] = "1.0"
     turn_id: Id

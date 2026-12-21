@@ -146,6 +146,13 @@ class ChatProvider:
 
     async def _call(self, schema, system, data):
         spec = schema.model_json_schema()
+        if schema.__name__ in ("Reading", "Performance") and self.output == "json_schema":
+            # Strict servers require all fields including nullable properties.
+            for node in [spec, *spec.get("$defs", {}).values()]:
+                if "properties" in node:
+                    node["required"] = list(node["properties"])
+                    for field in node["properties"].values():
+                        field.pop("default", None)
         constrain = self.loopback and self.output == "json_schema" and schema is Reaction
         if constrain:
             # Local grammar decoding can rule out nonexistent memory handles at generation.
@@ -208,7 +215,10 @@ class ChatProvider:
                 return await self._complete(payload)
 
             return await compact(schema, instruction, packet, generate)
-        return await self._call(schema, instruction, packet)
+        result = await self._call(schema, instruction, packet)
+        if schema.__name__ == "Reading" and result.feeling is None:
+            raise ValueError("missing_appraisal")
+        return result
 
     async def interpret(self, player, recent, scene):
         schema_hint = ("\npreference 只能填空字串或一個值 " + encode(PREFERENCES) +

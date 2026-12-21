@@ -20,6 +20,7 @@ class Actor:
         self.read = {}
         self.act = {}
         self.approval = {}
+        self.clause = ""
 
     async def perform(self, schema, instruction, packet):
         self.calls.append((schema.__name__, deepcopy(packet)))
@@ -30,6 +31,8 @@ class Actor:
                        agency=.8, coping=.7, intensity=.7, threat=0., reserve=.2, belief="也許在趕稿",
                        goal="請他看草圖", open_question="這一格怎麼改", page_choice="none")
             row.update(self.read)
+        elif schema.__name__ == "Testimony":
+            row = dict(affirmed=bool(self.clause), clause=self.clause)
         elif schema.__name__ == "Performance":
             row = dict(move="speak", speech="那我聽你說" + str(len(self.calls)), refs=[],
                        gaze="player", gesture="nod", tone="fond", face="happy", strength=.65)
@@ -275,12 +278,15 @@ def test_compact_silence_is_a_model_choice_with_no_speaker(game, monkeypatch):
     play("…", "ambient", senses=dict(page=2, focus="comic", dwell=9, idle=20))
     monkeypatch.setenv("YINING_COMPACT", "1")
     provider = ChatProvider("http://127.0.0.1:8181/v1", "fixture", output="text")
-    replies = iter(['[0.5,0.1,0.3,0.1,0.2,0.3,0,0.4,"","再等等",""]',
+    replies = iter(['[[4,0,9,0,6,3,0,2],[0,0,0,0,0,3,0],["","再等等",""]]',
                     '["watch","",[],"comic","none","gentle","serious",0.2]', 'ok'])
 
     async def complete(payload):
         assert payload["messages"][0]["role"] == "system"
         assert payload["messages"][-1]["role"] == "user"
+        body = payload["messages"][-1]["content"]
+        assert "只有現場，沒有人說話" not in body
+        assert "安靜，只有環境觀察" not in body
         return next(replies)
 
     monkeypatch.setattr(provider, "_complete", complete)
@@ -310,3 +316,203 @@ def test_rejected_claim_does_not_become_an_unrelated_note(game, event, topic):
     play("我沒有這樣做")
     assert all(m["kind"] != "note" for m in memories(client))
     assert state(client)["relationship"]["trust"] == .75
+
+
+def feeling(**overrides):
+    values = dict(joy=0, anger=0, sadness=0, anxiety=0, calmness=0, persistence=0, closeness=0)
+    return dict(values, **overrides)
+
+
+def test_same_event_different_subjective_changes(game):
+    actor, client, play, who = game
+    actor.read.update(event="care", feeling=feeling(anger=8, joy=-2, persistence=9))
+    play("我幫你準備了一份禮物")
+    first = state(client)
+    assert first["affect"]["anger"] > 0
+    assert first["persistence"] == 1
+    actor.read.update(feeling=feeling(anger=-5, joy=5, persistence=7))
+    play("我把包裝打開讓你看看吧")
+    second = state(client)
+    assert second["affect"]["anger"] < first["affect"]["anger"]
+    assert second["affect"]["joy"] > first["affect"]["joy"]
+    visit = tomorrow(client, who)
+    assert visit["live_arrival"] and not visit["line"]
+    assert state(client)["affect"]["anger"] > 0
+    play("早安", day=2)
+    assert actor.calls[-1][1]["continuity"]["recent"][0]["day"] == 1
+
+
+def test_reported_information_has_a_different_owner_and_cannot_grant_trust(game):
+    actor, client, play, who = game
+    actor.read.update(speaker="other", change="add", subject="樂器")
+    play("我同桌會彈大提琴")
+    tomorrow(client, who)
+    actor.read.update(speaker="question", change="none")
+    play("上次說誰會彈琴", day=2)
+    evidence = actor.calls[-1][1]["evidence"]
+    assert any(item["scope"] == "轉述" and "我同桌" in item["content"]
+               and item["owner"] == "reported_statement" for item in evidence)
+    assert state(client)["relationship"]["trust"] == .75
+
+
+@pytest.mark.parametrize("chair,posture,together,dist", [
+    ("chair", "bed", 4, .6), ("bed", "walking", 6, .5),
+    ("bed", "bed", 1, .9), ("bed", "bed", 5, 2)])
+def test_affinity_requires_a_shared_seat(game, chair, posture, together, dist):
+    actor, client, play, _ = game
+    actor.read.update(feeling=feeling(closeness=9))
+    play("我坐一下", senses=dict(room=True, seat=chair, posture=posture, together=together, distance=dist))
+    assert state(client)["affinity"] == .5
+
+
+def test_shared_sitting_is_an_opportunity_not_a_fixed_reward(game):
+    actor, client, play, who = game
+    seats = dict(room=True, seat="bed", posture="bed", together=3, distance=.74)
+    actor.read.update(feeling=feeling(closeness=6))
+    actor.act.update(move="watch", speech="", movement="stay")
+    play("…", "ambient", senses=seats)
+    score = state(client)["affinity"]
+    assert score > .5
+    play("…", "ambient", senses=seats)
+    assert state(client)["affinity"] == score
+    tomorrow(client, who)
+    actor.read.update(feeling=feeling(closeness=-2))
+    play("…", "ambient", senses=seats, day=2)
+    assert .5 < state(client)["affinity"] < score
+    assert state(client)["relationship"]["trust"] == .75
+
+
+def test_movement_requires_a_valid_scene_and_verified_turn(game):
+    actor, client, play, _ = game
+    actor.act.update(movement="follow")
+    assert play("一起走嗎")["movement"] == "stay"
+    assert play("去窗邊看看", senses=dict(room=True))["movement"] == "follow"
+    actor.approval.update(authorize=False)
+    assert play("再往前走", senses=dict(room=True))["movement"] == "stay"
+
+
+@pytest.mark.parametrize("clause,accepted", [("", False), ("我承認", False), ("我故意失約了", True)])
+def test_scope_requires_both_model_confirmation_and_full_clause(game, clause, accepted):
+    actor, client, play, _ = game
+    actor.read.update(event="breach", feeling=feeling(sadness=6))
+    actor.clause = clause
+    play("我故意失約了，沒有事先通知你。")
+    assert any(c[0] == "Testimony" for c in actor.calls)
+    assert any(m["value"] == "breach" for m in memories(client)) == accepted
+
+
+@pytest.mark.parametrize("numbers", [
+    "[6,2,6,2,7,2,1,3]\n[1,-2,0,0,1,7,0]",
+    "[6,2,6,2,7,2,1,3],[1,-2,0,0,1,7,0,0]",
+    "[[6,2,6,2,7,2,1,3],[1,-2,0,0,1,7,0,0]]",
+])
+def test_batch_preserves_authorship_and_dimensions(game, numbers):
+    import asyncio
+    from yining_agent.acting import Reading
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    play("我同事參加了合唱團。")
+    packet = actor.calls[0][1]
+
+    async def unexpected(*args):
+        pytest.fail("unexpected sequential retry")
+
+    async def batch(jobs):
+        assert len(jobs) == 3
+        return ['[["other","none",0.97,"add","社團",false,"none","","none"]]',
+                numbers, '["","問曲目",""]']
+
+    unexpected.batch = batch
+    unexpected.batch_width = 3
+    result = asyncio.run(compact(Reading, "", packet, unexpected))
+    assert result.speaker == "other" and result.quote == packet["player"]
+    assert result.feeling.anger == -2 and result.feeling.persistence == 7
+    assert result.goal == "問曲目"
+
+
+@pytest.mark.parametrize("line", ["我沒有出軌。", "如果我出軌了呢？", "他說我出軌了。"])
+def test_falsely_classified_admission_does_not_damage_trust(game, line):
+    actor, client, play, _ = game
+    actor.read.update(event="betrayal", feeling=feeling(sadness=6))
+    actor.clause = "我出軌了"
+    play(line)
+    assert state(client)["relationship"]["trust"] == .75
+    assert not any(m["value"] == "betrayal" for m in memories(client))
+
+
+def test_attributed_clause_is_still_subject_to_review(game):
+    actor, client, play, _ = game
+    actor.read.update(event="breach", feeling=feeling(anger=7))
+    actor.clause = "我故意失約了"
+    actor.approval.update(authorize=False)
+    plan = play("我故意失約了，沒有事先通知你。")
+    assert plan["provider"] == "fallback:review_unwanted"
+    assert state(client)["relationship"]["trust"] == .75
+    assert state(client)["affect"]["anger"] == 0
+
+
+def test_return_observation_is_only_available_on_a_later_date(game):
+    actor, client, play, who = game
+    actor.read.update(feeling=feeling(joy=4))
+    actor.act.update(move="watch", speech="")
+    play("…", "ambient", senses=dict(arrival=True))
+    assert "arrival" not in actor.calls[-1][1]["scene"]["senses"]
+    tomorrow(client, who)
+    play("…", "ambient", day=2, senses=dict(arrival=True))
+    assert actor.calls[-1][1]["scene"]["senses"]["arrival"] is True
+
+
+def test_previous_visit_anchor_uses_model_impact_and_live_sources(game):
+    actor, client, play, who = game
+    actor.read.update(event="care", intensity=.9, feeling=feeling(joy=8))
+    play("你手冷嗎，我幫你拿手套")
+    actor.read.update(event="dismissal", intensity=.25, feeling=feeling(anger=1))
+    play("別煩我")
+    tomorrow(client, who)
+    actor.read.update(event="none", speaker="question")
+    play("你還記得嗎", day=2)
+    context = actor.calls[-1][1]
+    anchor = context["continuity"]["last_visit"]
+    assert anchor["day"] == 1 and anchor["impact"]["joy"] == 8
+    evidence = next(e for e in context["evidence"] if e["ref"] == anchor["ref"])
+    assert evidence["kind"] == "relationship" and anchor["fact"] == evidence["content"]
+
+
+@pytest.mark.parametrize("change", [-6, 0, 4])
+def test_batched_seat_evaluation_uses_the_model_choice(game, change):
+    import asyncio
+    from yining_agent.acting import Reading
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    actor.act.update(move="wait", speech="")
+    play("…", "ambient", senses=dict(room=True, seat="bed", posture="bed", together=3, distance=.75))
+
+    async def generate(*args):
+        pytest.fail("should share the same inference batch")
+
+    async def batch(jobs):
+        assert len(jobs) == 3
+        return [str(change), "[[6,2,6,2,7,2,1,3],[1,-2,0,0,1,7,0,0]]", '["","",""]']
+
+    generate.batch = batch
+    generate.batch_width = 3
+    result = asyncio.run(compact(Reading, "", actor.calls[0][1], generate))
+    assert result.speaker == "unclear" and result.feeling.closeness == change
+
+
+@pytest.mark.parametrize("remember,recall", [(False, True), (True, False), (True, True)])
+def test_anchor_quote_needs_consent_on_both_visits(game, remember, recall):
+    actor, client, play, who = game
+    actor.notes = remember
+    actor.read.update(event="care", feeling=feeling(joy=6))
+    line = "我幫你拿了一條毛巾"
+    play(line)
+    tomorrow(client, who)
+    actor.notes = recall
+    actor.read.update(event="none")
+    play("記得上回的事嗎", day=2)
+    context = actor.calls[-1][1]
+    assert (line in context["continuity"]["last_visit"]["fact"]) == (remember and recall)
+    assert (line in json.dumps(context, ensure_ascii=False)) == (remember and recall)

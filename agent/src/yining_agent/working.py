@@ -87,11 +87,14 @@ def reflection(db, store, req, decision, consent):
     if not mind:
         return
     if not consent:
-        mind = mind.model_copy(update=dict(belief="", goal="", open_question=""))
-    if not decision.event and not mind.intensity and mind.page_choice == "none" and not mind.goal and not mind.belief:
+        mind = mind.model_copy(update=dict(belief="", goal="", open_question="", excerpt=""))
+    if not mind.feeling and not decision.event and not mind.intensity and mind.page_choice == "none" and not mind.goal and not mind.belief:
         return
     now = store.now()
-    sources = [m.id for m in store.list(db, req.profile_id) if m.turn_id == req.turn_id]
+    parents = [m for m in store.list(db, req.profile_id) if m.turn_id == req.turn_id]
+    if not any(m.kind == "relationship" and m.value == decision.event for m in parents):
+        mind = mind.model_copy(update=dict(excerpt=""))
+    sources = [m.id for m in parents]
     # Deletion must invalidate both cited facts and the current source.
     sources.extend(decision.links)
     m = MemoryRecord(id=_id(), profile_id=req.profile_id, session_id=req.session_id,

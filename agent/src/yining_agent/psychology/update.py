@@ -33,7 +33,7 @@ class StateUpdater:
             base = self.config.relationship[name]
             relationship[name] = base + (relationship[name] - base) * exp(-dt / getattr(times, name))
         affect = {
-            name: base + (state.affect[name] - base) * exp(-dt / times.affect)
+            name: base + (state.affect[name] - base) * exp(-dt / (times.affect * (1 + 9 * state.persistence)))
             for name, base in self.config.affect.items()
         }
         return self._next(state, max(now, state.updated_at), relationship, affect)
@@ -42,6 +42,7 @@ class StateUpdater:
               affect: dict[str, float], event_id: str | None = None) -> PsychologicalState:
         updated = PsychologicalState(
             version=state.version, updated_at=now, traits=state.traits, relationship=relationship,
+            affinity=state.affinity, persistence=state.persistence, model_affect=state.model_affect,
             affect=affect, source_event_ids=state.source_event_ids + ([event_id] if event_id else []),
             active_emotion=state.active_emotion,
         )
@@ -57,11 +58,11 @@ class StateUpdater:
         trait = state.traits["attachment_anxiety"]
         if event.kind == "overnight":
             # One explicit chapter transition, independent of the real time spent offline.
-            k = DATES.recovery
+            k = DATES.recovery * (1 - state.persistence)
             affect = {name: v + k * (self.config.affect[name] - v) for name, v in state.affect.items()}
             for name in ("cognitive_jealousy", "emotional_jealousy"):
                 relation[name] += k * .5 * (self.config.relationship[name] - relation[name])
-            if relation["trust"] <= DATES.edge:
+            if not state.model_affect and relation["trust"] <= DATES.edge:
                 worry = .18 + .16 * trait
                 for name in ("anxiety", "negative_affect", "sadness"):
                     affect[name] = _clip(max(affect[name], state.affect[name]) + worry)
@@ -94,6 +95,26 @@ class StateUpdater:
         mix = threat * (g.direct_threat + (1 - g.direct_threat) * jc)
         je = _clip(relation["emotional_jealousy"] + g.emotional * mix - g.relief * repair)
         relation.update(cognitive_jealousy=jc, emotional_jealousy=je)
+        if event.feeling is not None:
+            # No event-to-emotion table. Two readings of the same event may
+            # even have opposite signs. Integrate bounded, replayable impulses.
+            feeling = event.feeling
+            affect = dict(state.affect)
+            step = g.max_affect_delta * event.intensity / 9
+            for axis in ("joy", "anger", "sadness", "anxiety", "calmness", "relief"):
+                affect[axis] = _clip(affect[axis] + step * getattr(feeling, axis))
+            affect["positive_affect"] = _clip(affect["positive_affect"] + step * feeling.joy)
+            distress = (feeling.anger + feeling.anxiety + feeling.sadness) / 3
+            affect["negative_affect"] = _clip(affect["negative_affect"] + step * distress)
+            updated = self._next(state, state.updated_at, relation, affect, event.event_id)
+            # One physically witnessed opportunity per visit, separate from trust.
+            affinity = state.affinity + (feeling.closeness / 180 if event.beside else 0)
+            return updated.model_copy(update=dict(affinity=_clip(affinity), model_affect=True,
+                persistence=max(feeling.persistence / 9, state.persistence * (1 - event.intensity))))
+        if state.model_affect:
+            # A later execution receipt can establish an objective fact,
+            # but it contains no new first-person emotional reading.
+            return self._next(state, state.updated_at, relation, dict(state.affect), event.event_id)
         uncertain_threat = threat if event.relation_threat == "uncertain" or (event.evaluated and not confirmed) else 0
         blame = event.perceived_responsibility if confirmed or event.kind == "impression" else 0
         control = event.coping_potential

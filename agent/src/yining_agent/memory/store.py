@@ -94,8 +94,8 @@ class MemoryStore(Database):
         # Remove free text conservatively. Preserve numeric replay and chosen page.
         for item in MemoryStore._all(db, profile_id):
             p = item.perspective
-            if p and (p.goal or p.belief or p.open_question):
-                clean = p.model_copy(update=dict(goal="", belief="", open_question=""))
+            if p and (p.goal or p.belief or p.open_question or p.excerpt):
+                clean = p.model_copy(update=dict(goal="", belief="", open_question="", excerpt=""))
                 revised = item.model_copy(update=dict(perspective=clean))
                 db.execute("UPDATE mem_records SET payload=? WHERE id=? AND profile_id=?",
                            (revised.model_dump_json(), item.id, profile_id))
@@ -181,9 +181,12 @@ class MemoryStore(Database):
             for item in active:
                 self._retire(db, item, "corrected" if op == "CORRECT" else "superseded",
                              session, turn, now)
+        reported = key.startswith("report_")
+        attribution = "玩家轉述" if reported else "玩家自述"
         record = MemoryRecord(id=_id(), profile_id=profile, session_id=session, turn_id=turn,
-                              kind="note", key=key, value=quote, content="玩家自述「" + quote + "」",
-                              source_kind="attributed_user_statement", source_ref=turn,
+                              kind="note", key=key, value=quote, content=f"{attribution}「{quote}」",
+                              source_kind="reported_statement" if reported else "attributed_user_statement",
+                              source_ref=turn,
                               created_at=now, updated_at=now, valid_from=now, confidence=.9, importance=.75)
         _write(db, record, op, session, turn)
         return op

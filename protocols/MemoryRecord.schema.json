@@ -2,6 +2,72 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:yining:1.0:MemoryRecord",
   "$defs": {
+    "Feeling": {
+      "additionalProperties": false,
+      "description": "Model-proposed changes, never direct writes to the player's save.",
+      "properties": {
+        "joy": {
+          "maximum": 9,
+          "minimum": -9,
+          "title": "Joy",
+          "type": "integer"
+        },
+        "anger": {
+          "maximum": 9,
+          "minimum": -9,
+          "title": "Anger",
+          "type": "integer"
+        },
+        "sadness": {
+          "maximum": 9,
+          "minimum": -9,
+          "title": "Sadness",
+          "type": "integer"
+        },
+        "anxiety": {
+          "maximum": 9,
+          "minimum": -9,
+          "title": "Anxiety",
+          "type": "integer"
+        },
+        "calmness": {
+          "maximum": 9,
+          "minimum": -9,
+          "title": "Calmness",
+          "type": "integer"
+        },
+        "persistence": {
+          "maximum": 9,
+          "minimum": 0,
+          "title": "Persistence",
+          "type": "integer"
+        },
+        "closeness": {
+          "maximum": 9,
+          "minimum": -9,
+          "title": "Closeness",
+          "type": "integer"
+        },
+        "relief": {
+          "default": 0,
+          "maximum": 9,
+          "minimum": -9,
+          "title": "Relief",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "joy",
+        "anger",
+        "sadness",
+        "anxiety",
+        "calmness",
+        "persistence",
+        "closeness"
+      ],
+      "title": "Feeling",
+      "type": "object"
+    },
     "ObservedEvent": {
       "additionalProperties": false,
       "properties": {
@@ -78,6 +144,28 @@
       "additionalProperties": false,
       "description": "Model appraisal, never testimony or permission to act.",
       "properties": {
+        "feeling": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Feeling"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "beside": {
+          "default": false,
+          "title": "Beside",
+          "type": "boolean"
+        },
+        "excerpt": {
+          "default": "",
+          "maxLength": 96,
+          "title": "Excerpt",
+          "type": "string"
+        },
         "relevance": {
           "maximum": 1,
           "minimum": 0,

@@ -73,6 +73,54 @@
           "default": false,
           "title": "Interrupted",
           "type": "boolean"
+        },
+        "room": {
+          "default": false,
+          "title": "Room",
+          "type": "boolean"
+        },
+        "arrival": {
+          "default": false,
+          "title": "Arrival",
+          "type": "boolean"
+        },
+        "seat": {
+          "default": "standing",
+          "enum": [
+            "standing",
+            "bed",
+            "chair"
+          ],
+          "title": "Seat",
+          "type": "string"
+        },
+        "posture": {
+          "default": "standing",
+          "enum": [
+            "standing",
+            "bed",
+            "walking"
+          ],
+          "title": "Posture",
+          "type": "string"
+        },
+        "together": {
+          "default": 0,
+          "maximum": 3600,
+          "minimum": 0,
+          "title": "Together",
+          "type": "number"
+        },
+        "travel": {
+          "default": "idle",
+          "enum": [
+            "idle",
+            "following",
+            "arrived",
+            "blocked"
+          ],
+          "title": "Travel",
+          "type": "string"
         }
       },
       "title": "Senses",

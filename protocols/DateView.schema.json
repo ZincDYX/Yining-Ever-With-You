@@ -3,6 +3,16 @@
   "$id": "urn:yining:1.0:DateView",
   "additionalProperties": false,
   "properties": {
+    "live_arrival": {
+      "default": false,
+      "title": "Live Arrival",
+      "type": "boolean"
+    },
+    "affinity": {
+      "default": 0.5,
+      "title": "Affinity",
+      "type": "number"
+    },
     "edition": {
       "default": "original",
       "enum": [

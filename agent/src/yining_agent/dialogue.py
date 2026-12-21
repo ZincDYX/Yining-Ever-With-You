@@ -291,6 +291,7 @@ class Dialogue:
                     trace["phase"] = "done"
             plan = present(req, proposal, expression, label)
             if not trace["error"] and decision.embodied:
+                plan.movement = trace.get("movement", "stay")
                 plan.initiative = trace.get("presented", "speak")
                 if trace.get("presented") in ("wait", "watch"):
                     plan.speech_before = ""

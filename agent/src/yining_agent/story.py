@@ -131,6 +131,8 @@ class DateCommand(Session):
 
 
 class DateView(Data):
+    live_arrival: bool = False
+    affinity: float = .5
     edition: Literal["original", "keep", "revise"] = "original"
     day: int
     phase: Literal["new", "playing", "ended", "finished"]

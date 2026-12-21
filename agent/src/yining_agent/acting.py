@@ -1,6 +1,7 @@
 """Deliberation for the sensor-enabled Unity client. The model owns appraisal and performance.
 Authority over facts, persistence, possible actions and their outcomes stays in the engine.
 """
+import re
 from time import perf_counter
 from typing import Literal
 
@@ -8,7 +9,7 @@ from pydantic import Field
 
 from . import dates, recall, semantic
 from .contracts import Data, Intent, Proposal, Unit
-from .memory.models import Perspective
+from .memory.models import Feeling, Perspective
 from .memory.retrieval import _tokens
 from .planning import allowed, validate
 from .providers import layers
@@ -17,6 +18,7 @@ from .working import intentions
 
 
 class Reading(Data):
+    feeling: Feeling | None = None
     speaker: Literal["self", "question", "other", "hypothetical", "unclear"]
     event: Literal["none", "care", "dismissal", "surprise", "apology", "attraction", "betrayal",
                    "denial", "promise", "breach", "clarification", "uncertainty", "recall", "forgot", "mistake"]
@@ -46,6 +48,7 @@ class Reading(Data):
 
 
 class Performance(Data):
+    movement: Literal["stay", "follow", "approach", "bed"] = "stay"
     move: Literal["speak", "wait", "watch", "offer"]
     speech: str
     refs: list[str]
@@ -54,6 +57,11 @@ class Performance(Data):
     tone: Literal["gentle", "fond", "soft", "bright", "questioning", "relieved", "clinging", "still", "serious"]
     face: Literal["neutral", "happy", "angry", "sad", "relaxed", "surprised"]
     strength: Unit
+
+
+class Testimony(Data):
+    affirmed: bool
+    clause: str
 
 
 class Review(Data):
@@ -79,11 +87,15 @@ valence 是事情對當下目標的利弊，範圍 -1 至 1。其餘強度 0 到
 agency 對方責任，coping 自己應對能力，intensity 此刻波動，threat 關係威脅，reserve 想藏起情緒的程度。
 belief 是她尚未證實的理解，goal 是想做的下一件具體小事，open_question 是未解之處，均可空，每項不超過三十字。
 根據舊目標進度、對方的注意力與現況自主決定繼續、改變或放棄。不要只重複邀請。
+feeling 必須填寫。從上一次實際情緒接續，按當下理解決定喜悅、憤怒、悲傷、焦慮、平靜、釋然的增減量及靠近感 closeness，各為 -9 到 9 的整數。
+persistence 是還會在意多久的程度，0 到 9。即使換話題也要考慮上回未了的事，觀察到坐在身旁時自己判斷是否覺得親近。
 page_choice 只有玩家明確建議畫稿的留白要保留或另畫時才選 keep 或 revise，其他一律 none。"""
 
 ACT = BOUNDARY + """
 以沈以寧第一人稱自然接話。繁體中文，台灣大學生私下的口氣，直接回答、接玩笑、適時沉默。
 結合自己的目標和最新感受，自主選擇動作、目光、外顯情緒與聲音。可以藏起情緒，保留語意和表情的反差。
+movement 自選 stay 留在原地、follow 陪在附近、approach 走向注視物、bed 回床坐下。不能把意願當成已完成的動作。
+上次約會未決的事會影響你本次的態度。依事情是否真的有進展，自己決定延續、收斂或改變表現，不必強行說出口。
 不要朗讀分析、括號、指令或心理詞。不講客服話，不重述問題，不威脅。整句冷下來時語尾收短，不拖長撒嬌。
 引用只能是 evidence 內的 m 編號。沒用時 refs 留空，切勿填入人物或物品名。
 只答本輪。回憶時直接講答案，省略責怪、評論記性與重複問答。問身份只答自己。
@@ -96,6 +108,11 @@ ACT = BOUNDARY + """
 共同經歷或玩家偏好須引用對應 evidence 的 ref，固定人設、前史、上一段交談和現場資料不需要編號。refs 不可捏造。
 已決定的 action 還沒執行，不要聲稱完成。建議和約定不能當作已發生的事。資料缺失時保留不確定性，也可以自然地問一句。
 推薦時從 options 選擇貼合的一項並引用它的 ref。優先回答本輪的問題。"""
+
+SCOPE = BOUNDARY + """
+獨立判讀玩家原話的否定範圍。只審對方本人是否肯定承認 event，betrayal 是瞞著伴侶另有戀情，breach 是故意違約。
+若否定的是事件本身，或是假設、引用、猜測、轉述、演戲、指代不明或說法有矛盾，affirmed=false，clause 留空。
+若原話確實承認，affirmed=true，clause 從 clauses 逐字選出一項足以證明此事件的玩家自述。不可增刪字句。"""
 
 CHECK = BOUNDARY + """
 獨立復核 draft 和擬寫入的內容。supported 表示台詞中每個可驗證的說法都有依據，核對誰說的、時間、現場、
@@ -153,7 +170,23 @@ def resolve(req, read, records, now, notes):
         if topic:
             decision.note, decision.quote = "topic_" + topic, quote
             decision.statement = semantic.Statement(operation=read.change.upper())
+    # A report by the player stays a report. A third party cannot change
+    # the player's preferences, promises or relationship evidence.
+    if (notes and not sensor and read.speaker == "other" and read.change == "add"
+            and read.event == "none" and read.confidence >= .85 and quote and quote in player
+            and len(player) <= 96 and not semantic.AMBIGUOUS.search(player) and not semantic.PRIVATE.search(player)):
+        topic = "".join(c for c in read.subject if c.isalnum())[:30]
+        if topic and safe_text(topic):
+            decision.note, decision.quote = "report_" + topic, player
+            decision.statement = semantic.Statement(operation="ADD")
+    if decision.note and len(player) <= 96:
+        # A short span may omit the owner or a negation. Retain the full assertion.
+        decision.quote = player
     values = read.model_dump(include=set(Perspective.model_fields))
+    values["beside"] = bool(req.date_number and visible.room and visible.posture == "bed"
+        and visible.seat == "bed" and visible.together >= 2 and 0 < visible.distance <= 1.25
+        and not any(m.perspective and m.perspective.beside and m.perspective.date == req.date_number
+                    for m in records))
     for key in ("belief", "goal", "open_question"):
         value = values[key]
         values[key] = value[:90] if safe_text(value) else ""
@@ -211,6 +244,8 @@ def grounded_in_context(line, shared):
     anchor before model review. Paraphrases without shared terms need a citation."""
     words = {w for w in _tokens(line) if len(w) > 1}
     sources = list(shared["character"]["past"]) + shared["earlier"]
+    if "last_visit" in shared["continuity"]:
+        sources.append(shared["continuity"]["last_visit"]["fact"])
     for row in shared["recent"]:
         sources.extend([row["player"], row["yining"]])
     if shared["scene"]["comic"]["earlier_feedback"] != "none":
@@ -233,6 +268,10 @@ async def draft(dialogue, req, trace, check):
     intent = intentions(rows, current, provider.notes)
     ambient = req.input.source == "ambient"
     scene["senses"] = req.world.senses.model_dump()
+    if not (ambient and req.date_number > 1 and req.world.senses.arrival):
+        scene["senses"].pop("arrival", None)
+    else:
+        scene["visit"] = "新的約會才剛開始。依上次留下的關係和感受決定是否招呼對方，別把上次當作剛才。"
     dates_by_turn = {m.turn_id: m.perspective.date for m in rows if m.perspective}
 
     def when(m):
@@ -253,19 +292,72 @@ async def draft(dialogue, req, trace, check):
     digest = [dict(kind=m.kind, time=when(m), text=m.content[:100])
               for m in rows if m.status == "active" and (m.kind in ("preference", "episode")
               or provider.notes and m.kind == "note")][:6]
-    shared = dict(digest=digest, character=card(), scene=scene, **history, plans_not_facts=intent,
+    # Retain the strongest *grounded* moment of the previous visit.
+    # The model supplies the magnitude, independent of the event name.
+    previous = {m.turn_id: m.perspective for m in rows if m.perspective and m.perspective.feeling
+                and m.perspective.date == req.date_number - 1}
+    moments = [m for m in rows if m.kind == "relationship" and m.source_kind != "date"
+               and m.turn_id in previous and m.status == "active"]
+
+    def salience(record):
+        mind = previous[record.turn_id]
+        return mind.intensity * max(abs(getattr(mind.feeling, name))
+                                    for name in ("joy", "anger", "sadness", "anxiety", "calmness", "relief"))
+
+    anchor = max(moments, key=salience, default=None)
+    # Carry unresolved feelings separately. Never use a thought as testimony.
+    continuity = dict(affinity=round(before.affinity, 3), persistence=round(before.persistence, 3),
+                      recent=[dict(day=m.perspective.date, change=m.perspective.feeling.model_dump(),
+                                   concern=m.perspective.open_question if provider.notes else "")
+                              for m in rows if m.perspective and m.perspective.feeling][:3],
+                      relationships=[dict(day=when(m), event=m.value, record=m.content) for m in rows
+                                     if m.kind == "relationship" and m.source_kind != "date"][:4])
+    shared = dict(continuity=continuity, digest=digest, character=card(), scene=scene, **history, plans_not_facts=intent,
                   state=layers(before), player=text)
     trace.update(phase="interpret", window=len(history["recent"]), embodied=True)
     reading = await provider.perform(Reading, READ, dict(shared, vocabulary=semantic.PREFERENCES))
     frame, decision = resolve(req, reading, rows, now, provider.notes)
+    testimony = reading.quote
+    if (decision.reason == "clarify_relationship" and reading.feeling is not None
+            and reading.event in ("betrayal", "breach") and reading.speaker == "self"
+            and reading.confidence >= .94 and reading.quote == text):
+        # A negation may qualify a different clause. Require a second reading
+        # AND a complete unnegated clause before sending it on to the verifier.
+        clauses = [s.strip() for s in re.split(r"[。？！；，,;!]", text) if s.strip()]
+        eligible = [s for s in clauses if "我" in s and not re.search("沒|並未|不|可能|也許|好像", s)]
+        if eligible:
+            scope = await provider.perform(Testimony, SCOPE, dict(player=text, event=reading.event, clauses=eligible))
+            if scope.affirmed and scope.clause in eligible:
+                testimony = scope.clause
+                decision.event = reading.event
+                decision.reason = ""
+    if (provider.notes and decision.event and decision.mind and reading.speaker == "self"
+            and testimony and len(text) <= 96 and reading.quote.strip() == text
+            and testimony in text and safe_text(text)):
+        decision.mind = decision.mind.model_copy(update=dict(excerpt=testimony))
     trace.update(interpret_ms=round((perf_counter() - began) * 1000), phase="retrieve")
     with core.store.transaction() as db:
         check(db, req)
         rows = core.store.list(db, req.profile_id, history=frame.historical)
         pool = recall.eligible(rows, frame, decision, core.store.now(), provider.notes)
     candidates = await recall.retrieve(provider, text, frame, decision, pool, trace, expanded=True)
+    def content(m):
+        if provider.notes and m.kind == "relationship" and m.turn_id in previous:
+            excerpt = previous[m.turn_id].excerpt
+            if excerpt:
+                return f"玩家原話「{excerpt}」"
+        return m.content
+
+    if anchor and anchor in pool and anchor not in candidates:
+        candidates = candidates[:9] + [anchor]
+    if anchor and not decision.replaces and anchor in candidates:
+        mind = previous[anchor.turn_id]
+        continuity["last_visit"] = dict(ref=f"m{candidates.index(anchor)}", fact=content(anchor),
+                                        impact=mind.feeling.model_dump(), day=mind.date)
     evidence = [dict(ref=f"m{i}", kind=m.kind, owner=m.source_kind, status=m.status,
-                     content=m.content, time=when(m),
+                     content=content(m), time=when(m),
+                     scope=("轉述" if m.key.startswith("report_") else
+                            "玩家本人" if m.kind == "preference" else "原句內人物" if m.kind == "note" else "共同經歷"),
                      temporary=bool(m.expires_at)) for i, m in enumerate(candidates)]
     options = recall.options(req, candidates) if decision.reason == "recommend" else []
     with core.store.transaction() as db:
@@ -289,7 +381,7 @@ async def draft(dialogue, req, trace, check):
                                 action=decision.action.model_dump() if decision.action else None,
                                 appraisal=decision.mind.model_dump() if decision.mind else None), player=text)
     if decision.event:
-        shared["proposal"]["testimony"] = dict(speaker=reading.speaker, quote=reading.quote)
+        shared["proposal"]["testimony"] = dict(speaker=reading.speaker, quote=testimony)
     trace.update(phase="respond", retrieval_ms=round((perf_counter() - began)*1000)-trace["interpret_ms"])
     correction = ""
     for attempt in range(2):
@@ -343,9 +435,14 @@ async def draft(dialogue, req, trace, check):
             targets = {o["id"] for o in scene["objects"]} | {"comic"}
             if p.gaze in targets:
                 trace["look"] = p.gaze
+            if (req.world.senses.room and not decision.action and decision.mind
+                    and (p.movement != "approach" or p.gaze in targets)):
+                trace["movement"] = p.movement
             trace.update(repairs=attempt, initiative=ambient, presented=p.move)
             return proposal, decision, candidates
         except ValueError as exc:
             if attempt or str(exc) == "review_unwanted":
                 raise
+            if str(exc) == "wrong_speaker":
+                correction = "只談對方。用你來稱呼玩家，禁止為自己增加喜好或經歷。"
             correction = correction or ("上一稿未通過 " + str(exc)[:60] + "。換個方式簡短回答，只用相關證據。")
