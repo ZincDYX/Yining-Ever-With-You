@@ -63,6 +63,7 @@ class NoteWrite:
 @dataclass
 class Decision:
     notes: tuple[NoteWrite, ...] = ()
+    additional: tuple[Statement, ...] = ()
     mind: Perspective | None = None
     direction: dict | None = None
     links: tuple[str, ...] = ()
@@ -80,7 +81,7 @@ class Decision:
     @property
     def replaces(self):
         return (self.statement.operation in ("UPDATE", "CORRECT") or self.event in ("denial", "clarification")
-                or any(n.operation in ("UPDATE", "CORRECT") for n in self.notes))
+                or any(n.operation in ("UPDATE", "CORRECT") for n in self.notes + self.additional))
 
 
 STORY_EVENTS = ("recall", "forgot", "mistake")
@@ -240,7 +241,8 @@ def reply(reaction, decision, records, player="", *, cited_canon=False):
         raise ValueError("unsupported_recollection")
     # An attribution token alone cannot establish that the reply actually used the fact.
     facts = {m.value for m in cited if m.kind == "preference"}
-    for value in facts | ({decision.statement.value} if decision.statement.value else set()):
+    new_values = {s.value for s in (decision.statement, *decision.additional) if s.value}
+    for value in facts | new_values:
         values = [value] + [k for k, v in POLICY.aliases.items() if v == value]
         choices = "|".join(re.escape(norm(v)) for v in values)
         # A first-person clause cannot own a cited player preference.

@@ -15,7 +15,7 @@ import uvicorn
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent/src"))
 from yining_agent.api import create_app
-from yining_agent.contracts import TurnRequest
+from yining_agent.contracts import Senses, TurnRequest
 from yining_agent.coordinator import Coordinator
 from yining_agent.memory import MemoryStore
 from yining_agent.providers import ChatProvider
@@ -90,6 +90,9 @@ async def probe(provider):
         req = TurnRequest.model_validate_json((ROOT / "protocols/turn.json").read_bytes())
         req.request_id, req.turn_id = uuid4().hex, uuid4().hex
         req.input.text = "照我平时的口味，你会建议我喝哪一杯？先说说看，不用动手。"
+        if getattr(provider, "output", "") == "live":
+            req.world.senses = Senses(room=True, posture="bed", seat="standing", distance=1.9)
+            req.input.text = "还记得我最喜欢喝什么吗？"
         with store.transaction() as db:
             store.learn(db, req.profile_id, "previous", "taste", "我喜歡烏龍茶")
         plan = await core.turn(req)
@@ -100,7 +103,8 @@ async def probe(provider):
         recalled = plan.memory_refs and ("烏龍" in plan.speech_before or "乌龙" in plan.speech_before)
         status = "正确引用了上次的乌龙茶偏好" if recalled else "未核实乌龙茶记忆引用"
         calls = 4 if trace.get("local_revision") else 3
-        return bool(recalled and not plan.actions), f"{calls} 次调用成功 · {trace['elapsed_ms']/1000:.1f} 秒 · {status}\n以寧　{plan.speech_before}"
+        label = "流式对话已响应" if getattr(provider, "output", "") == "live" else f"{calls} 次调用成功"
+        return bool(recalled and not plan.actions), f"{label} · {trace['elapsed_ms']/1000:.1f} 秒 · {status}\n以寧　{plan.speech_before}"
     finally:
         store.close()
         ACTIVE.reset(token)

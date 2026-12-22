@@ -125,9 +125,11 @@ class MemoryStore(Database):
         return m
 
     def learn(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
-              text: str, *, statement: Statement | None = None) -> str:
+              text: str, *, statement: Statement | None = None, additional=False) -> str:
         """Resolve a validated semantic candidate or use the offline parser."""
-        ref = json.dumps([session_id, turn_id])
+        # Keep old receipts readable. Extra categories in an atomic turn
+        # have distinct receipts but share the original source turn ID.
+        ref = json.dumps([session_id, turn_id, statement.key] if additional else [session_id, turn_id])
         seen = _receipt(db, profile_id, "learn", ref)
         if seen:
             return seen

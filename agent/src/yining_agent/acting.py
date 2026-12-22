@@ -353,8 +353,27 @@ async def draft(dialogue, req, trace, check):
     shared = dict(continuity=continuity, digest=digest, character=card(), scene=scene, **history, plans_not_facts=intent,
                   state=layers(before), player=text)
     trace.update(phase="interpret", window=len(history["recent"]), embodied=True)
-    reading = await provider.perform(Reading, READ, dict(shared, vocabulary=semantic.PREFERENCES,
-                                                       clauses=attribution.clauses(text)))
+    draft = None
+    packet = dict(shared, vocabulary=semantic.PREFERENCES, clauses=attribution.clauses(text))
+    if getattr(provider, "output", "") == "live" and text and safe_text(text):
+        from . import live
+        scope = recall.current(rows, now, provider.notes)
+        reader = provider.reader or provider
+        async def understand():
+            try:
+                return await reader.perform(Reading, READ, packet)
+            except (ValueError, TypeError, KeyError):
+                if reader is provider:
+                    raise
+                # A malformed auxiliary assessment has no authority. Retry the
+                # original observation with the main model and the full schema.
+                trace["reader_retry"] = True
+                return await provider.perform(Reading, READ, packet)
+
+        reading, draft = await live.prepare(provider, shared, scope, when, understand())
+        trace["joint_rejected"] = draft is None
+    else:
+        reading = await provider.perform(Reading, READ, packet)
     frame, decision = resolve(req, reading, rows, now, provider.notes)
     testimony = reading.quote
     if (decision.reason == "clarify_relationship" and reading.feeling is not None
@@ -375,7 +394,8 @@ async def draft(dialogue, req, trace, check):
             and testimony in text and safe_text(text)):
         decision.mind = decision.mind.model_copy(update=dict(excerpt=testimony))
     trace.update(interpret_ms=round((perf_counter() - began) * 1000), phase="retrieve")
-    question = frame.speaker == "question" and not decision.action and not decision.event
+    question = (frame.speaker == "question" or bool(draft and draft.line.refs and not reading.claims))
+    question = question and not decision.action and not decision.event
     with core.store.transaction() as db:
         check(db, req)
         rows = [] if blind else core.store.list(db, req.profile_id, history=frame.historical or question)
@@ -385,8 +405,7 @@ async def draft(dialogue, req, trace, check):
                  and (m.kind == "preference" or provider.notes and m.report)}
     window = "both" if frame.historical else "current"
     if question and versioned and not decision.replaces:
-        period = await provider.perform(TimeScope, TIME_SCOPE, dict(player=text))
-        window = period.window
+        window = (await provider.perform(TimeScope, TIME_SCOPE, dict(player=text))).window
         frame.historical = window != "current"
     pool = recall.eligible(rows, frame, decision, core.store.now(), provider.notes)
     if window == "former":
@@ -443,7 +462,7 @@ async def draft(dialogue, req, trace, check):
                                 fact=decision.statement.value, note=decision.quote,
                                 action=decision.action.model_dump() if decision.action else None,
                                 appraisal=decision.mind.model_dump() if decision.mind else None), player=text)
-    if (frame.speaker == "question" and not decision.event and not decision.action and not decision.detail
+    if (question and not decision.detail
             and not options and not decision.notes and not decision.statement.value and not decision.note):
         shared["question"] = frame.search or text
         scores = trace.get("scores", [])
@@ -454,6 +473,9 @@ async def draft(dialogue, req, trace, check):
         for n in decision.notes:
             if n.report and n.report.preference:
                 updates.append(f"{attribution.addressee(n.report.owner)}的偏好是{n.report.preference}")
+        if decision.additional:
+            updates.extend(f"你的偏好是{s.value}" for s in decision.additional)
+            shared["proposal"]["additional"] = [s.value for s in decision.additional]
         if updates:
             shared["proposal"]["new_facts"] = updates
     if decision.notes:
@@ -475,7 +497,15 @@ async def draft(dialogue, req, trace, check):
             packet["player"] = YEAR.sub("〔年份未確認〕", text)
         if attempt and rejected == "unused_preference" and not options and not decision.action:
             packet["evidence"] = [e for e in evidence if e["kind"] != "preference"]
-        p = await provider.perform(Performance, ACT, packet)
+        p = live.bind(draft, candidates, decision, frame.historical) if draft and not attempt else None
+        joint = p is not None
+        if (not joint and draft and packet.get("question") and packet["evidence"]
+                and (packet.get("historical") or rejected in ("wrong_speaker", "contradicted_preference"))
+                and all(e["kind"] in ("note", "preference") for e in packet["evidence"])):
+            p = await live.recollect(provider, draft, packet)
+        elif not joint:
+            p = await provider.perform(Performance, ACT, packet)
+        trace["joint"] = joint
         trace.update(response_ms=round((perf_counter() - started)*1000), phase="verify")
         refs = list(dict.fromkeys(p.refs))
         try:
@@ -501,9 +531,17 @@ async def draft(dialogue, req, trace, check):
                        for m in candidates):
                     raise ValueError("wrong_speaker")
                 if not options:
+                    # A discarded citation must not leave an unsupported alternative
+                    # value in the spoken line. Check before trimming unused refs.
+                    if draft and question and refs:
+                        attribution.verify_values(p.speech, refs, candidates)
                     refs = narrow_citations(p.speech, refs, candidates)
                     p = p.model_copy(update={"refs": refs})
                 check_years(p.speech, shared, refs)
+                if (draft and question and not refs and not decision.detail
+                        and re.search(r"那(?:一次|次|一趟|趟|一天|天|一晚|晚)", p.speech)
+                        and not grounded_in_context(p.speech, shared)):
+                    raise ValueError("unsupported_premise")
                 if (not refs and not decision.detail and not grounded_in_context(p.speech, shared)
                         and re.search(r"(?:只|還|就|一直|都)?記得(?:那天|當時|那晚|那次|你曾)|那天.{0,12}(?:我們|你還|咱倆)", p.speech)):
                     raise ValueError("unsupported_recollection")
@@ -524,6 +562,12 @@ async def draft(dialogue, req, trace, check):
                 raise ValueError("review_unwanted")
             if not review.supported or not review.in_character:
                 correction = "事實或角色不符。只依確定的事實接話，拿不準就澄清。"
+                if review.issue in ("missing", "unsupported", "owner"):
+                    correction = {
+                        "missing": "根據相應主詞逐一回答，對應編號放 refs。不重複問題。",
+                        "unsupported": "刪除所有無法確認的細節。若無記錄，只說自己不記得，別肯定也別否定。",
+                        "owner": "按 address 核對人物、前後版本，提問的我就是你要回答的你。",
+                    }[review.issue]
                 raise ValueError("review_unsupported")
             decision.direction = direct(p, decision.mind)
             decision.links = tuple(proposal.memory_refs)
@@ -534,13 +578,20 @@ async def draft(dialogue, req, trace, check):
                     and (p.movement != "approach" or p.gaze in targets)):
                 trace["movement"] = p.movement
             trace.update(repairs=attempt, initiative=ambient, presented=p.move)
+            if (joint and draft.more and not proposal.actions and not decision.event and not decision.replaces
+                    and not decision.notes and not decision.statement.value and not decision.note and not p.refs):
+                live.offer(shared, p)
             return proposal, decision, candidates
         except ValueError as exc:
             if attempt or str(exc) == "review_unwanted":
                 raise
             rejected = str(exc)
+            if rejected == "unsupported_premise":
+                correction = "不能把問題預設視為真的。只說對整件事沒有印象，不提地點、人名或任何細節。"
             if rejected == "unsupported_recollection" and evidence:
                 correction = "需要引用編號。先核對相應人物、選出正確編號填 refs，再說出該筆的具體內容。"
+            if rejected == "contradicted_preference":
+                correction = "依照每個編號的 address 說明對應人物及具體值，不可替換成其他偏好。"
             if rejected == "unused_preference":
                 correction = "不要引用沒有用到的偏好。若在回答自己的事，只根據角色設定，refs 留空。"
             if rejected == "unsupported_year":

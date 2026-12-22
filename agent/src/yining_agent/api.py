@@ -201,7 +201,15 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         return body
 
     @app.post("/v1/turns")
-    async def turn(body: TurnRequest) -> TurnPlan:
+    async def turn(body: TurnRequest, request: Request) -> TurnPlan:
+        if (request.headers.get("accept") == "application/x-ndjson" and getattr(selected, "output", "") == "live"
+                and mode == "FullSystem" and body.world.senses is not None and body.input.source in ("text", "asr")):
+            from .live import delivery
+            plan, frames = await delivery(core, body)
+            if frames is not None:
+                return StreamingResponse(frames, media_type="application/x-ndjson",
+                                         headers={"Cache-Control": "no-store"})
+            return plan
         return await core.turn(body)
 
     @app.post("/v1/turns/{turn_id}/cancel")

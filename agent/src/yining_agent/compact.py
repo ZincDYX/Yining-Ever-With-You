@@ -287,6 +287,7 @@ claims 中主詞為原話中的人，「我」指玩家；address 是台詞的�
                        for c in proposed.get("claims", [])]
             if proposed.get("fact"):
                 effects.append(dict(主詞="我", 選擇=proposed["fact"]))
+                effects.extend(dict(主詞="我", 選擇=v) for v in proposed.get("additional", []))
             check_scope = dict(玩家原文=player, 待核對=effects)
             if len(effects) == 1 and not proposed.get("fact"):
                 # There is no first-person write to authorize. The owner is

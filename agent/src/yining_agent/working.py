@@ -45,6 +45,18 @@ class WorkingSet:
             if len(self.profiles) > 32:
                 self.profiles.popitem(last=False)
 
+    def extend(self, req, tail):
+        """A late extension cannot follow a cut, profile reset or newer turn."""
+        with self.lock:
+            entry = self.profiles.get(req.profile_id)
+            if not entry or entry[0][:2] != (req.session_id, req.date_number) or not entry[2]:
+                return False
+            row = entry[2][-1]
+            if row["id"] != req.turn_id or not row["pending"]:
+                return False
+            row["proposed"] += tail
+            return True
+
     def present(self, receipt):
         with self.lock:
             entry = self.profiles.get(receipt.profile_id)

@@ -996,3 +996,30 @@ def test_bad_flat_affect_retries_as_two_complete_vectors(game):
     generate.batch_width = 3
     result = asyncio.run(compact(Reading, "", actor.calls[0][1], generate))
     assert result.feeling.joy == 2 and result.speaker == "question"
+
+
+@pytest.mark.parametrize("separator", ["，", ""])
+def test_review_all_distinct_personal_categories_even_without_asr_punctuation(game, separator):
+    actor, client, play, _ = game
+    actor.read.update(claims=[claim(0, "我", "綠茶"), claim(1, "我", "古典樂", topic="音樂")])
+    play("我愛喝綠茶" + separator + "我愛聽古典樂", source="asr")
+    assert sorted(m["value"] for m in memories(client) if m["kind"] == "preference") == sorted(["綠茶", "古典樂"])
+    proposal = actor.calls[-1][1]["proposal"]
+    assert proposal["fact"] == "綠茶" and proposal["additional"] == ["古典樂"]
+
+
+def test_two_roommates_remain_distinct_and_ambiguous_subject_does_not_overwrite(game):
+    actor, client, play, _ = game
+    actor.read.update(speaker="other", claims=[claim(0, "我室友小許", "水"), claim(1, "我室友小陳", "咖啡")])
+    play("我室友小許愛喝水我室友小陳愛喝咖啡", source="asr")
+    actor.read.update(claims=[claim(0, "她", "奶茶", "update")])
+    play("她現在改喝奶茶了")
+    assert {m["report"]["owner"]: m["report"]["preference"]
+            for m in memories(client) if m.get("report")} == {"我室友小許": "水", "我室友小陳": "咖啡"}
+
+
+def test_conflicting_values_in_one_bundle_do_not_write_half_a_fact(game):
+    actor, client, play, _ = game
+    actor.read.update(claims=[claim(0, "我", "水"), claim(1, "我", "奶茶")])
+    play("我愛喝水，我愛喝奶茶。")
+    assert not any(m["kind"] == "preference" for m in memories(client))

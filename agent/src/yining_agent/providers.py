@@ -129,10 +129,14 @@ class ChatProvider:
     local_revision = False
     budget = 42
 
-    def __init__(self, url, model, key="", *, output="json_object", notes=False, legacy_limit=False):
+    def __init__(self, url, model, key="", *, output="json_object", notes=False, legacy_limit=False,
+                 effort="", reviewer=None, reader=None):
         if not re.fullmatch(r"[\w./:+-]{1,128}", model) or model.startswith(("sk-", "ghp_")):
             raise ValueError("Invalid model ID")
-        if output not in ("json_object", "json_schema", "text"):
+        if effort not in ("", "none", "disabled"):
+            raise ValueError("Unknown inference setting")
+        self.effort, self.reviewer, self.reader = effort, reviewer, reader
+        if output not in ("json_object", "json_schema", "text", "live"):
             raise ValueError("Unknown output mode")
         if key and (not key.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in key)):
             raise ValueError("Invalid key format")
@@ -167,11 +171,16 @@ class ChatProvider:
         payload = {"model": self.model, self.limit_field: 1024}
         if self.loopback:
             payload["temperature"] = 0
+        if self.output == "live":
+            if self.effort == "disabled":
+                payload["thinking"] = {"type": "disabled"}
+            elif self.effort:
+                payload["reasoning_effort"] = self.effort
         if self.output == "json_schema":
             payload["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": schema.__name__, "strict": True, "schema": spec}}
         else:
-            if self.output == "json_object":
+            if self.output in ("json_object", "live"):
                 payload["response_format"] = {"type": "json_object"}
             system += "\nJSON Schema\n" + encode(spec)
         payload["messages"] = chat_messages(schema, system, data)
@@ -203,7 +212,26 @@ class ChatProvider:
                 content = re.sub(r"\A```(?:json)?\s*(.*?)\s*```\Z", r"\1", content.strip(), flags=re.S)
             return content
 
+    async def events(self, payload):
+        """Consume only public content from bounded Chat Completions SSE."""
+        headers = {"Authorization": "Bearer " + self.key} if self.key else {}
+        headers["Accept"] = "text/event-stream"
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.budget) as client:
+            async with client.stream("POST", self.url, json=dict(payload, stream=True), headers=headers) as res:
+                res.raise_for_status()
+                async for piece in streamed_text(res):
+                    yield piece
+
     async def perform(self, schema, instruction, packet):
+        if self.output == "live" and schema.__name__ == "TimeScope":
+            from .live import payload
+            judge = self.reviewer or self
+            job = payload(judge, instruction + "\n只輸出 current、former 或 both 一個單詞。", packet, 32)
+            response = await judge._complete(job)
+            return schema(window=response.strip(' ."。\n').lower())
+        if self.output == "live" and schema.__name__ == "Review":
+            from .live import verify
+            return await verify(self, packet)
         if self.output == "text" and os.getenv("YINING_COMPACT") == "1":
             from .compact import compact
 
@@ -313,4 +341,39 @@ def configured_provider():
                         os.getenv("YINING_MODEL", ""), os.getenv("YINING_API_KEY", ""),
                         output=os.getenv("YINING_OUTPUT", "json_object"),
                         notes=os.getenv("YINING_NOTES") == "1",
-                        legacy_limit=os.getenv("YINING_LEGACY_LIMIT") == "1")
+                        legacy_limit=os.getenv("YINING_LEGACY_LIMIT") == "1",
+                        effort=os.getenv("YINING_EFFORT", ""))
+
+
+async def streamed_text(response):
+    size = 0
+    async for line in response.aiter_lines():
+        size += len(line) + 1
+        if size > 512_000:
+            raise ValueError("oversized_response")
+        if not line.startswith("data:"):
+            continue
+        value = line[5:].strip()
+        if value == "[DONE]":
+            break
+        data = json.loads(value)
+        if not isinstance(data, dict) or "error" in data:
+            raise ValueError("invalid_content")
+        choices = data.get("choices")
+        if not choices:
+            continue
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+            raise ValueError("invalid_content")
+        choice = choices[0]
+        delta, end = choice.get("delta"), choice.get("finish_reason")
+        if (not isinstance(delta, dict) or delta.get("refusal") or delta.get("tool_calls")
+                or choice.get("index", 0) != 0 or end not in (None, "stop")):
+            raise ValueError("incomplete_response")
+        text = delta.get("content")
+        if text is not None and not isinstance(text, str):
+            raise ValueError("invalid_content")
+        if text:
+            yield text
+        if end == "stop":
+            return
+    raise ValueError("incomplete_response")

@@ -22,6 +22,27 @@ def clauses(line):
     return [s.strip() for s in re.split(r"[，,。；;！!\n]", line) if s.strip()]
 
 
+def source_parts(line, claims):
+    """Locate model-selected boundaries in a transcript without punctuation.
+
+    Only accept distinct, ordered subjects anchored in the original string.
+    Keep every character, including negation and qualifiers, in the source.
+    """
+    parts = clauses(line)
+    if len(parts) != 1 or len(claims) < 2 or not parts[0].startswith(claims[0].owner):
+        return parts
+    if [c.index for c in claims] != list(range(len(claims))):
+        return parts
+    raw = parts[0]
+    starts = [0]
+    for previous, claim in zip(claims, claims[1:]):
+        offset = starts[-1] + len(previous.owner)
+        if raw.count(claim.owner, offset) != 1:
+            return parts
+        starts.append(raw.index(claim.owner, offset))
+    return [raw[start:end] for start, end in zip(starts, starts[1:] + [len(raw)])]
+
+
 def addressee(owner):
     """Translate the address label for the actor. Stored quotes remain untouched."""
     return "你" + owner[1:] if owner.startswith("我") else owner
@@ -36,7 +57,7 @@ def resolve(read, req, frame, now, consent):
     Claims have no authority to issue actions, promises, or relationship events.
     """
     line = req.input.text.strip()
-    parts = clauses(line)
+    parts = source_parts(line, read.claims)
     result = semantic.Decision()
     if (read.speaker not in ("self", "other") or read.confidence < .88
             or read.event != "none" or read.action != "none" or read.page_choice != "none"
@@ -78,10 +99,11 @@ def resolve(read, req, frame, now, consent):
             return semantic.Decision(reason="ambiguous_owners")
         seen.add(slot)
         if own and c.preference:
-            # The game supports one primary preference mutation per turn.
+            # A duplicate owner/category has already been rejected above.
             if result.statement.value:
-                return semantic.Decision(reason="multiple_preferences")
-            result.statement = statement
+                result.additional += (statement,)
+            else:
+                result.statement = statement
             continue
         if not consent or c.operation == "temporary" or len(clause) > 96:
             continue
@@ -128,8 +150,25 @@ def verify_owners(speech, candidates, decision):
         personal = {m.value for m in candidates if m.kind == "preference" and m.status == "active"}
         if decision.statement.value:
             personal.add(decision.statement.value)
+            personal.update(s.value for s in decision.additional)
         for part in clauses(speech):
             text = norm(part)
             if relative in text and "和你" not in text and "跟你" not in text:
                 if report.preference not in text and any(v in text for v in personal - {report.preference}):
                     raise ValueError("wrong_speaker")
+
+
+def verify_values(speech, refs, candidates):
+    """Reject a recalled value from the wrong version, even with extra valid citations."""
+    selected = [candidates[int(ref[1:])] for ref in refs]
+    aliases = semantic.POLICY.aliases
+    values = {m.value for m in selected if m.kind == "preference"}
+    values.update(m.report.preference for m in selected if m.report and m.report.preference)
+    if not values:
+        return
+    text = norm(speech)
+    present = {v for v in semantic.PREFERENCES if norm(v) in text}
+    present.update(value for alias, value in aliases.items() if norm(alias) in text)
+    for category in semantic.POLICY.values.values():
+        if values.intersection(category) and (present - values).intersection(category):
+            raise ValueError("contradicted_preference")

@@ -97,11 +97,13 @@ class Coordinator:
                                               decision.statement.operation)
             else:
                 op = self.store.learn(*args, statement=decision.statement)
-            if decision.notes and self.mode == "FullSystem" and self.provider.notes:
+            if self.mode == "FullSystem" and (decision.additional or decision.notes and self.provider.notes):
                 # The enclosing transaction (including preview/rollback) covers
                 # all owners. A replayed request never reapplies the bundle.
                 ops = [op]
-                for n in decision.notes:
+                for statement in decision.additional:
+                    ops.append(self.store.learn(*args, statement=statement, additional=True))
+                for n in decision.notes if self.provider.notes else ():
                     ops.append(self.store.remember_note(*args[:4], n.key, n.quote, n.operation, report=n.report))
                 op = next(code for code in ("CORRECT", "UPDATE", "CLARIFY", "ADD", "NO_OP") if code in ops)
         if op in ("DELETE", "CORRECT") or kind in ("clarification", "denial"):

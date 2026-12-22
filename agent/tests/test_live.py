@@ -1,0 +1,243 @@
+"""Exercise production SSE decoding, commit, continuation, and interruption without paid calls."""
+import asyncio
+import json
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+import httpx
+import pytest
+
+from yining_agent import live
+from yining_agent.api import create_app
+from yining_agent.contracts import ROOT, TurnRequest
+from yining_agent.providers import ChatProvider, streamed_text
+
+
+def body():
+    req = json.loads((ROOT / "protocols/turn.json").read_bytes())
+    req.update(profile_id="case", session_id="session", turn_id=uuid4().hex, request_id=uuid4().hex)
+    req["input"] = dict(source="text", text="說說你喜歡聽什麼。")
+    req["world"]["senses"] = dict(room=True, posture="bed", seat="standing", distance=2)
+    return req
+
+
+class Writer(ChatProvider):
+    def __init__(self):
+        super().__init__("http://127.0.0.1/v1", "test", output="live", notes=True)
+        self.choice = ["question", "none", "none", "", "none", "current", "音樂", .96, []]
+        self.opening = ["我喜歡電子樂。", [], "fond", "happy", "nod", "player", "stay", True]
+        self.tail = "會想跟著打拍子。"
+        self.approvals = ["ok", "ok"]
+        self.checked = []
+        self.calls = 0
+
+    async def events(self, payload):
+        self.calls += 1
+        fields = dict(zip(live.Utterance.model_fields, self.opening))
+        line = self.tail if self.calls > 1 else json.dumps(fields, ensure_ascii=False)
+        for start in range(0, len(line), 4):
+            yield line[start:start+4]
+
+    async def perform(self, schema, instruction, packet):
+        if schema.__name__ != "Reading":
+            return await super().perform(schema, instruction, packet)
+        speaker, event, action, target, page, period, search, confidence, claims = self.choice
+        return schema(speaker=speaker, event=event, action=action, target=target, page_choice=page,
+                      historical=period == "former", search=search, confidence=confidence, quote=packet["player"],
+                      claims=[dict(index=i, owner=o, preference=p, topic=t, operation=op)
+                              for i, o, p, t, op in claims],
+                      change="none", subject="", fact="", relevance=.6, valence=.3, certainty=.6,
+                      agency=.2, coping=.5, intensity=.2, threat=0, reserve=.2, belief="", goal="", open_question="")
+
+    async def _complete(self, payload):
+        self.checked.append(json.loads(payload["messages"][-1]["content"]))
+        return self.approvals.pop(0)
+
+
+HEADERS = {"Accept": "application/x-ndjson"}
+
+
+def test_only_verified_append_is_committed_and_replayed(tmp_path):
+    model = Writer()
+    app = create_app(tmp_path / "case.db", provider=model)
+    req = body()
+    with TestClient(app) as cli:
+        response = cli.post("/v1/turns", json=req, headers=HEADERS)
+        assert response.headers["content-type"].startswith("application/x-ndjson")
+        one, final = map(json.loads, response.text.splitlines())
+        assert one["speech_before"] == model.opening[0]
+        assert final == dict(one, speech_before=one["speech_before"] + model.tail)
+        assert model.checked[-1]["draft"]["speech"] == final["speech_before"]
+        assert cli.post("/v1/turns", json=req, headers=HEADERS).json() == final
+        assert model.calls == 2
+        who = {key: req[key] for key in ("turn_id", "session_id", "profile_id")}
+        status = cli.post("/v1/presentation", json=dict(who, characters=len(one["speech_before"]), complete=False))
+        assert status.json()["accepted"]
+        recorded = app.state.core.dialogue.working.view(TurnRequest(**req))[0]["recent"][-1]
+        assert recorded["cut"] and recorded["yining"] == one["speech_before"]
+
+
+def test_opening_precedes_tail_generation_and_disconnect_keeps_prefix(tmp_path):
+    model = Writer()
+    app = create_app(tmp_path / "case.db", provider=model)
+
+    async def stream():
+        req = TurnRequest(**body())
+        one, frames = await live.delivery(app.state.core, req)
+        assert json.loads(await anext(frames))["speech_before"] == model.opening[0]
+        assert model.calls == 1 and len(model.checked) == 1
+        await frames.aclose()
+        assert (await app.state.core.turn(req)) == one
+        assert model.calls == 1
+
+    asyncio.run(stream())
+
+
+@pytest.mark.parametrize("error", ["owner", "unsupported", "ooc", "unauthorized", "unexpected"])
+def test_rejected_tail_never_leaves_service(tmp_path, error):
+    model = Writer()
+    model.approvals[1] = error
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        response = cli.post("/v1/turns", json=body(), headers=HEADERS)
+        first, last = map(json.loads, response.text.splitlines())
+        assert first == last and model.tail not in response.text
+
+
+def test_json_client_does_not_request_or_receive_a_tail(tmp_path):
+    model = Writer()
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        x = cli.post("/v1/turns", json=body()).json()
+        assert x["speech_before"] == model.opening[0] and model.calls == 1
+
+
+def test_joint_write_requires_authority_and_does_not_stream(tmp_path):
+    model = Writer()
+    model.choice = ["self", "none", "none", "", "none", "current", "飲品", .97,
+                    [[0, "我", "綠茶", "飲品", "add"]]]
+    model.opening[0] = "原來是綠茶喔。"
+    model.approvals = ["unauthorized"]
+    req = body()
+    req["input"]["text"] = "我最愛喝綠茶。"
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req, headers=HEADERS).json()
+        assert result["provider"] == "fallback:review_unwanted"
+        assert model.checked[0]["changes"]["fact"] == "綠茶"
+        assert not cli.get("/v1/memories", params=dict(profile_id="case")).json()["items"]
+
+
+@pytest.mark.parametrize("end", ["stop", "length", "content_filter", None])
+def test_only_public_complete_sse_text_is_accepted(end):
+    frames = [{"reasoning_content": "hidden"}, {"content": "妳"}, {"content": "好"}]
+    lines = ["data: " + json.dumps({"choices": [dict(delta=delta, finish_reason=end if i == 2 else None)]})
+             for i, delta in enumerate(frames)]
+    res = httpx.Response(200, text="\n\n".join(lines + ["data: [DONE]"]))
+
+    async def collect():
+        return "".join([chunk async for chunk in streamed_text(res)])
+
+    if end == "stop":
+        assert asyncio.run(collect()) == "妳好"
+    else:
+        with pytest.raises(ValueError):
+            asyncio.run(collect())
+
+
+def test_cached_opening_cannot_grow_after_receipt(tmp_path):
+    model = Writer()
+    app = create_app(tmp_path / "case.db", provider=model)
+
+    async def stream():
+        from yining_agent.contracts import Presentation
+        req = TurnRequest(**body())
+        plan, frames = await live.delivery(app.state.core, req)
+        opening = await anext(frames)
+        cut = Presentation(profile_id=req.profile_id, turn_id=req.turn_id, session_id=req.session_id,
+                           complete=False, characters=0)
+        assert app.state.core.dialogue.working.present(cut)
+        assert await anext(frames) == opening
+        assert (await app.state.core.turn(req)) == plan
+        await frames.aclose()
+
+    asyncio.run(stream())
+
+
+def test_uncertainty_recheck_cannot_override_a_fact_denial(tmp_path):
+    model = Writer()
+    model.opening[0] = "我沒印象耶。"
+    model.opening[-1] = False
+    model.approvals = ["unsupported", "unsure"]
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        response = cli.post("/v1/turns", json=body())
+        assert response.json()["speech_before"] == model.opening[0]
+        assert len(model.checked) == 2
+        assert "changes" not in model.checked[0]
+
+
+def test_fact_guard_does_not_allow_an_old_preference_to_hide_behind_a_roommate():
+    from types import SimpleNamespace
+    from yining_agent.attribution import verify_values
+    other = SimpleNamespace(report=SimpleNamespace(preference="咖啡"), kind="note")
+    own = SimpleNamespace(report=None, kind="preference", value="奶茶")
+    verify_values("你室友喝咖啡，你愛奶茶。", ["m0", "m1"], [other, own])
+    with pytest.raises(ValueError, match="contradicted_preference"):
+        verify_values("你室友喝咖啡，你愛綠茶。", ["m0", "m1"], [other, own])
+
+
+def test_bad_auxiliary_read_falls_back_without_losing_parallel_draft(tmp_path):
+    class BadReader:
+        async def perform(self, schema, instruction, packet):
+            assert schema.__name__ == "Reading"
+            raise ValueError("invalid_axes")
+
+    model = Writer()
+    model.reader = BadReader()
+    req = body()
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        response = cli.post("/v1/turns", json=req)
+        assert response.json()["speech_before"] == model.opening[0]
+        trace = cli.get("/v1/trace/" + req["turn_id"], params={"profile_id": req["profile_id"]}).json()
+        assert trace["reader_retry"] and model.calls == 1
+
+
+def test_writer_and_reader_run_concurrently_and_share_no_write_authority(tmp_path):
+    class Parallel(Writer):
+        async def events(self, payload):
+            self.started.set()
+            await self.reading.wait()
+            async for chunk in super().events(payload):
+                yield chunk
+
+        async def perform(self, schema, instruction, packet):
+            if schema.__name__ == "Reading":
+                self.reading.set()
+                await self.started.wait()
+            return await super().perform(schema, instruction, packet)
+
+    async def run():
+        model = Parallel()
+        model.started, model.reading = asyncio.Event(), asyncio.Event()
+        core = create_app(tmp_path / "test.db", provider=model).state.core
+        plan = await asyncio.wait_for(core.turn(TurnRequest(**body())), timeout=4)
+        assert plan.provider == "chat:test" and model.calls == 1 and not plan.actions
+
+    asyncio.run(run())
+
+
+def test_temporal_redraft_uses_only_filtered_evidence_not_room_props():
+    from yining_agent.acting import Performance
+
+    class Recorder(Writer):
+        async def events(self, payload):
+            data = json.loads(payload["messages"][-1]["content"])
+            assert "scene" not in data and "recent" not in data and "character" not in data
+            assert data["period"] == "former" and list(data["records"]) == ["m3"]
+            assert "烏龍" not in str(data)
+            yield '{"speech":"你以前喝綠茶。","refs":["m3"]}'
+
+    line = Performance(speech="你喝烏龍。", refs=[], tone="soft", gesture="nod", face="happy",
+                       strength=.5, move="speak", gaze="player")
+    packet = dict(window="former", character={"likes": "烏龍"}, revision="", player="我以前喝什麼？",
+                  recent=[{"player": "我愛烏龍"}], scene={"drink": "烏龍"},
+                  evidence=[dict(ref="m3", time="第1次約會", status="superseded", address="你喝綠茶")])
+    answer = asyncio.run(live.recollect(Recorder(), live.Draft(line, False, {}), packet))
+    assert answer.speech == "你以前喝綠茶。" and answer.refs == ["m3"] and answer.tone == line.tone

@@ -16,7 +16,7 @@ WINE = "#893c52"
 MUTED = "#735f65"
 GREEN = "#236459"
 FONT = "Microsoft YaHei UI"
-OUTPUT = {"JSON 对象": "json_object", "严格 JSON Schema": "json_schema", "纯文本 JSON": "text"}
+OUTPUT = {"JSON 对象": "json_object", "流式对话 SSE": "live", "严格 JSON Schema": "json_schema", "纯文本 JSON": "text"}
 
 
 class Window:
@@ -45,6 +45,7 @@ class Window:
         self.notes = tk.BooleanVar()
         self.old = tk.BooleanVar()
         self.legacy = tk.BooleanVar()
+        self.effort = tk.StringVar(value="")
         self.fields = []
         self.status = tk.StringVar(value="尚未连接。测试使用虚构玩家与示例记忆，通常调用三次模型。")
         self.label("EVER  WITH  YOU     /     沈以寧", 9, WINE, True)
@@ -62,6 +63,13 @@ class Window:
         menu.pack(side="left", ipady=3)
         self.fields.append(menu)
         self.checkbox(row, "旧版 max_tokens", self.legacy).pack(side="right")
+        row = self.row()
+        self.caption(row, "流式推理参数")
+        effort = ttk.Combobox(row, textvariable=self.effort, values=("", "none", "disabled"),
+                              width=11, state="readonly", font=(FONT, 10))
+        effort.pack(side="left")
+        self.fields.append(effort)
+        self.label("空白沿用服务默认值。none 用于 reasoning_effort，disabled 用于 thinking.type。", 9, MUTED)
         self.checkbox(self.form, "用 Windows 当前账户加密保存连接资料（含密钥）", self.save).pack(anchor="w", pady=(7, 0))
         self.clear_btn = self.button(self.form, "清除本机连接资料", self.clear, quiet=True)
         self.clear_btn.pack(anchor="w", pady=(3, 0))
@@ -72,7 +80,7 @@ class Window:
         self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
         self.checkbox(self.form, "允许跨约会保存生活原话摘录和角色对它的推测、打算", self.notes).pack(anchor="w")
-        self.label("游玩时，所选服务会收到玩家本轮输入、最近至多四轮对话、相关记忆、\n角色定稿、场景与心理状态。通常三次调用，本机纠错可多一次。远端可能计费。", 9, MUTED).pack_configure(pady=(8, 10))
+        self.label("游玩时，所选服务会收到玩家本轮输入、近期对话与记忆、\n角色定稿、场景与心理状态。流式模式分句核验，续句和纠错会额外调用，远端可能计费。", 9, MUTED).pack_configure(pady=(8, 10))
         area = tk.Label(self.form, bg="#f1e8e5", fg=INK, textvariable=self.status,
                         anchor="w", justify="left", padx=13, pady=9, height=3, width=58,
                         wraplength=500, font=(FONT, 10))
@@ -94,6 +102,7 @@ class Window:
                 self.model.set(cfg["model"])
                 self.output.set(next(k for k, v in OUTPUT.items() if v == cfg["output"]))
                 self.legacy.set(cfg["legacy_limit"])
+                self.effort.set(cfg.get("effort", ""))
                 self.key.set(cfg["key"])
                 self.save.set(saved)
                 if self.model.get():
@@ -168,7 +177,7 @@ class Window:
 
     def configure(self):
         cfg = dict(url=self.base.get().strip(), model=self.model.get().strip(), key=self.key.get().strip(),
-                   output=OUTPUT[self.output.get()], legacy_limit=self.legacy.get())
+                   output=OUTPUT[self.output.get()], legacy_limit=self.legacy.get(), effort=self.effort.get())
         try:
             provider = local.ChatProvider(**cfg, notes=self.notes.get())
         except ValueError:

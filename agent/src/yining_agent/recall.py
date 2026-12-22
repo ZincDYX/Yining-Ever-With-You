@@ -13,11 +13,15 @@ CONTEXT_LIMIT = 6
 
 def eligible(records, frame, decision, now, notes):
     """Apply provenance and time boundaries before any text leaves the store."""
+    return current(records, now, notes, include_old=frame.historical and not decision.replaces)
+
+
+def current(records, now, notes, *, include_old=False):
     return [m for m in semantic.valid_records(records)
             if (notes or m.kind != "note") and m.valid_from <= now
             and (not m.expires_at or m.expires_at > now)
             and (m.status == "active" or (
-                frame.historical and not decision.replaces and (m.kind == "preference" or m.report is not None)
+                include_old and (m.kind == "preference" or m.report is not None)
                 and m.status == "superseded" and m.expires_at is None))]
 
 
