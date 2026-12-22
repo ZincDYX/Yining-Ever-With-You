@@ -157,7 +157,8 @@ def resolve(req, read, records, now, notes):
     if sensor:
         decision = semantic.Decision()
         target = semantic.reference(req, now)
-        if target and req.input.source in ("point", "gaze") and read.action in ("inspect", "look_at", "point_at"):
+        if (target and req.input.source in ("point", "gaze") and read.target in ("", target)
+                and read.action in ("inspect", "look_at", "point_at")):
             action = Intent(type=read.action, target_id=target)
             if allowed(req, action):
                 decision.action = action
@@ -357,6 +358,7 @@ async def draft(dialogue, req, trace, check):
                   state=layers(before), player=text)
     trace.update(phase="interpret", window=len(history["recent"]), embodied=True)
     draft = period = None
+    deferred_recall = False
     packet = dict(shared, vocabulary=semantic.PREFERENCES, clauses=attribution.clauses(text))
     if getattr(provider, "output", "") == "live" and text and safe_text(text):
         from . import live
@@ -374,9 +376,28 @@ async def draft(dialogue, req, trace, check):
                 return await provider.perform(Reading, READ, packet)
 
         reading, draft, period = await live.prepare(provider, shared, scope, when, understand, packet, trace)
+        deferred_recall = draft is None and period is not None and period.window != "current"
         trace["joint_rejected"] = draft is None
     else:
-        reading = await provider.perform(Reading, READ, packet)
+        instruction = READ
+        if req.input.source in ("gaze", "point") and scene["pointing"]:
+            # Silent attention is intentional input but never permission to
+            # change the room. The target still needs normal validation.
+            instruction += """
+這次 scene.pointing 是已經停留的注視或手勢，並非一般的待機。不要等待語音才回應。
+看看目標的可用 actions 和 told。對方首次好奇、你願意介紹且可 inspect 時，優先提出 inspect，
+target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜陪伴。不可切換物品或推測偏好。"""
+        reading = None
+        if (getattr(provider, "turn_batch", None) and getattr(provider, "output", "") == "live"
+                and req.input.source in ("point", "gaze") and scene["pointing"]):
+            from . import joint as attention_batch, live
+            try:
+                reading, draft, _ = await attention_batch.prepare(provider, packet, [], when)
+                trace["attention_candidate"] = draft is not None
+            except (ValueError, TypeError, KeyError, OSError):
+                trace["attention_retry"] = True
+        if reading is None:
+            reading = await provider.perform(Reading, instruction, packet)
     frame, decision = resolve(req, reading, rows, now, provider.notes)
     testimony = reading.quote
     if (decision.reason == "clarify_relationship" and reading.feeling is not None
@@ -493,7 +514,10 @@ async def draft(dialogue, req, trace, check):
         shared["proposal"]["testimony"] = dict(speaker=reading.speaker, quote=testimony)
     trace.update(phase="respond", retrieval_ms=round((perf_counter() - began)*1000)-trace["interpret_ms"])
     correction = rejected = ""
-    for attempt in range(2):
+    # A disputed, read-only creative answer gets one small revision before
+    # the normal full actor retry. Never use it for writes or factual recall.
+    retry_idea = False
+    for attempt in range(3):
         with core.store.transaction() as db:
             check(db, req)
         started = perf_counter()
@@ -505,13 +529,21 @@ async def draft(dialogue, req, trace, check):
         if attempt and rejected == "unused_preference" and not options and not decision.action:
             packet["evidence"] = [e for e in evidence if e["kind"] != "preference"]
         p = live.bind(draft, candidates, decision, frame.historical) if draft and not attempt else None
+        if attempt == 1 and retry_idea:
+            p = await live.rewrite_idea(provider, packet, draft.line)
+            trace["idea_revision"] = p is not None
+            retry_idea = p is not None
         joint = p is not None
-        if (not joint and (draft or period and period.window != "current")
+        if (not joint and (draft or deferred_recall)
                 and packet.get("question") and packet["evidence"]
                 and (packet.get("historical") or rejected in (
                     "wrong_speaker", "contradicted_preference", "ambiguous_attribution"))
-                and all(e["kind"] in ("note", "preference") for e in packet["evidence"])):
-            p = await live.recollect(provider, draft, packet)
+                and (all(e["kind"] in ("note", "preference") for e in packet["evidence"])
+                     or packet.get("historical") and any(e["status"] == "superseded" for e in packet["evidence"]))):
+            # Incidental episodes must not disable version selection. Keep
+            # the original m-handles even when other kinds are omitted.
+            facts = [e for e in packet["evidence"] if e["kind"] in ("note", "preference")]
+            p = await live.recollect(provider, draft, dict(packet, evidence=facts))
         elif not joint:
             p = await provider.perform(Performance, ACT, packet)
         trace["joint"] = joint
@@ -596,9 +628,14 @@ async def draft(dialogue, req, trace, check):
                 live.offer(shared, p)
             return proposal, decision, candidates
         except ValueError as exc:
-            if attempt or str(exc) == "review_unwanted":
+            if attempt >= (2 if retry_idea else 1) or str(exc) == "review_unwanted":
                 raise
             rejected = str(exc)
+            if not attempt:
+                retry_idea = bool(joint and draft.purpose == "share_complete"
+                                  and rejected == "review_unsupported" and not p.refs
+                                  and not decision.event and not decision.action and not decision.note
+                                  and not decision.notes and not decision.statement.value)
             if rejected == "unsupported_premise":
                 correction = "不能把問題預設視為真的。只說對整件事沒有印象，不提地點、人名或任何細節。"
             if rejected == "unsupported_recollection" and evidence:

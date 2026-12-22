@@ -1023,3 +1023,20 @@ def test_conflicting_values_in_one_bundle_do_not_write_half_a_fact(game):
     actor.read.update(claims=[claim(0, "我", "水"), claim(1, "我", "奶茶")])
     play("我愛喝水，我愛喝奶茶。")
     assert not any(m["kind"] == "preference" for m in memories(client))
+
+
+@pytest.mark.parametrize("target,expected", [("book_01", True), ("book_02", False), ("", True)])
+def test_silent_attention_cannot_redirect_a_different_target(game, target, expected):
+    from datetime import datetime, timezone
+    actor, client, _, who = game
+    actor.read.update(action="inspect", target=target)
+    req = json.loads((ROOT / "protocols/turn.json").read_bytes())
+    req.update(who, turn_id=uuid4().hex, request_id=uuid4().hex, date_number=1)
+    req["input"] = dict(source="gaze", text="這段文字不是玩家說的")
+    req["world"].update(senses={}, pointed_object_id="book_01", pointed_at=datetime.now(timezone.utc).isoformat())
+    plan = client.post("/v1/turns", json=req).json()
+    assert actor.calls[0][1]["player"] == ""
+    assert actor.calls[0][1]["scene"]["pointing"] == "book_01"
+    assert bool(plan["actions"]) is expected
+    if expected:
+        assert plan["actions"][0]["target_id"] == "book_01"
