@@ -95,6 +95,7 @@ ACT = BOUNDARY + """
 以沈以寧第一人稱自然接話。繁體中文，台灣大學生私下的口氣，直接回答、接玩笑、適時沉默。
 結合自己的目標和最新感受，自主選擇動作、目光、外顯情緒與聲音。可以藏起情緒，保留語意和表情的反差。
 movement 自選 stay 留在原地、follow 陪在附近、approach 走向注視物、bed 回床坐下。不能把意願當成已完成的動作。
+稱呼、日常習慣與弱點是以寧自己的設定，不可當成玩家的習慣、承諾或共同經歷。
 上次約會未決的事會影響你本次的態度。依事情是否真的有進展，自己決定延續、收斂或改變表現，不必強行說出口。
 不要朗讀分析、括號、指令或心理詞。不講客服話，不重述問題，不威脅。整句冷下來時語尾收短，不拖長撒嬌。
 引用只能是 evidence 內的 m 編號。沒用時 refs 留空，切勿填入人物或物品名。
@@ -213,8 +214,12 @@ def direct(performance, mind):
 
 def card():
     book, hero, scenario, _ = ACTIVE.get()
-    return dict(identity=hero.identity.model_dump(), interests=hero.interests[:5],
-                limits=hero.boundaries, voice=hero.language.style[:320],
+    return dict(identity=hero.identity.model_dump(), interests=hero.interests[:8],
+                limits=hero.boundaries, voice=hero.language.style[:480],
+                # Authored character details are never proof of a player action.
+                routine=book.finals.get("routine", "")[:240], address=book.finals.get("names", "")[:100],
+                vulnerability=book.finals.get("flaw", "")[:220], delivery=book.finals.get("voice", "")[:160],
+                aspiration=book.finals.get("goals", "")[:250],
                 bio=book.finals.get("bio", "")[:240], past=scenario.canonical_backstory,
                 motive=book.finals.get("invite", "")[:200], anchor=book.finals.get("anchors", "")[:200])
 
@@ -223,7 +228,7 @@ def narrow_citations(speech, refs, candidates):
     """Do not credit unsolicited evidence. Only discard superfluous references.
     A single cited preference and action-bearing recommendations remain strict.
     Never invent a reference that the model did not supply."""
-    if len(refs) < 2:
+    if len(refs) < 2 and (not refs or candidates[int(refs[0][1:])].kind != "note"):
         return refs
     words = {w for w in _tokens(speech) if len(w) > 1}
     result = []
@@ -237,6 +242,24 @@ def narrow_citations(speech, refs, candidates):
             continue
         result.append(ref)
     return result
+
+
+# The verifier sometimes treats a hedged invented year as harmless speculation.
+# A concrete year needs a dated source even if the sentence sounds uncertain.
+YEAR = re.compile(r"(?<![0-9])(?:[12][0-9]{3}|[一二][零〇一二三四五六七八九]{3})年|前年|去年")
+
+
+def check_years(line, shared, refs):
+    years = set(YEAR.findall(line))
+    if not years:
+        return
+    card = shared["character"]
+    sources = [card["bio"], card["routine"], *card["past"], shared["detail"] or ""]
+    sources.extend(e["content"] for e in shared["evidence"] if e["ref"] in refs)
+    # Player questions, assistant conjectures and discarded drafts cannot
+    # substantiate a date. They may contain the very assumption under test.
+    if years.difference(YEAR.findall("\n".join(sources))):
+        raise ValueError("unsupported_year")
 
 
 def grounded_in_context(line, shared):
@@ -383,12 +406,19 @@ async def draft(dialogue, req, trace, check):
     if decision.event:
         shared["proposal"]["testimony"] = dict(speaker=reading.speaker, quote=testimony)
     trace.update(phase="respond", retrieval_ms=round((perf_counter() - began)*1000)-trace["interpret_ms"])
-    correction = ""
+    correction = rejected = ""
     for attempt in range(2):
         with core.store.transaction() as db:
             check(db, req)
         started = perf_counter()
-        p = await provider.perform(Performance, ACT, dict(shared, revision=correction))
+        packet = dict(shared, revision=correction)
+        # Never prime the retry with the same rejected assumption. Only the
+        # writer gets a narrower view. Review retains the unmodified question.
+        if attempt and rejected == "unsupported_year":
+            packet["player"] = YEAR.sub("〔年份未確認〕", text)
+        if attempt and rejected == "unused_preference" and not options and not decision.action:
+            packet["evidence"] = [e for e in evidence if e["kind"] != "preference"]
+        p = await provider.perform(Performance, ACT, packet)
         trace.update(response_ms=round((perf_counter() - started)*1000), phase="verify")
         refs = list(dict.fromkeys(p.refs))
         try:
@@ -396,7 +426,7 @@ async def draft(dialogue, req, trace, check):
                                 or (len(row["yining"]) >= 10 and row["yining"] in p.speech)
                                 for row in history["recent"][-4:] if row["yining"]):
                 raise ValueError("echoed_input")
-            if not set(refs) <= {m["ref"] for m in evidence} or len(refs) > 6:
+            if not set(refs) <= {m["ref"] for m in packet["evidence"]} or len(refs) > 6:
                 raise ValueError("unknown_memory")
             if not sensor and p.move != "speak":
                 raise ValueError("untrusted_speech")
@@ -409,9 +439,13 @@ async def draft(dialogue, req, trace, check):
                     raise ValueError("untrusted_speech")
                 if not safe_text(p.speech) or len(p.speech) > 90 or not p.speech.strip():
                     raise ValueError("untrusted_speech")
+                if any(m.kind == "note" and "我" in m.value and semantic.echoes_player(p.speech, m.value)
+                       for m in candidates):
+                    raise ValueError("wrong_speaker")
                 if not options:
                     refs = narrow_citations(p.speech, refs, candidates)
                     p = p.model_copy(update={"refs": refs})
+                check_years(p.speech, shared, refs)
                 reaction = semantic.Reaction(accept=True, speech=p.speech, refs=refs)
                 # Recent speech and authored history are legitimate sources, never write permissions.
                 decision, proposal = semantic.reply(reaction, decision, candidates, text,
@@ -443,6 +477,11 @@ async def draft(dialogue, req, trace, check):
         except ValueError as exc:
             if attempt or str(exc) == "review_unwanted":
                 raise
+            rejected = str(exc)
+            if rejected == "unused_preference":
+                correction = "不要引用沒有用到的偏好。若在回答自己的事，只根據角色設定，refs 留空。"
+            if rejected == "unsupported_year":
+                correction = "沒有可核對的年份。不要重述任何時間詞。只表達你對這個細節不清楚。"
             if str(exc) == "wrong_speaker":
                 correction = "只談對方。用你來稱呼玩家，禁止為自己增加喜好或經歷。"
             correction = correction or ("上一稿未通過 " + str(exc)[:60] + "。換個方式簡短回答，只用相關證據。")

@@ -232,8 +232,9 @@ def reply(reaction, decision, records, player="", *, cited_canon=False):
     facts = {m.value for m in cited if m.kind == "preference"}
     for value in facts | ({decision.statement.value} if decision.statement.value else set()):
         values = [value] + [k for k, v in POLICY.aliases.items() if v == value]
-        if re.search(r"我(?:最|很|也|比較|平常|平時|一直)?(?:喜歡|偏愛|愛喝|愛吃|愛看|愛聽)"
-                     r"[^，。？！你]{0,10}(?:" + "|".join(re.escape(norm(v)) for v in values) + ")", norm(line)):
+        choices = "|".join(re.escape(norm(v)) for v in values)
+        if re.search(r"我(?:最|很|也|比較|平常|平時|一直|本來就|自己)?"
+                     r"(?:(?:喜歡|偏愛|愛喝|愛吃|愛看|愛聽|愛)[^，。？！你]{0,10}|喝)(?:" + choices + ")", norm(line)):
             raise ValueError("wrong_speaker")
         if value in facts and not any(norm(v) in norm(line) for v in values):
             raise ValueError("unused_preference")

@@ -307,6 +307,7 @@ def test_a_copied_list_of_candidates_is_not_a_list_of_sources():
     assert narrow_citations("那我們去看海吧", ["m0", "m1"], rows) == ["m1"]
     assert narrow_citations("我也在等", ["m0", "m1"], rows) == []
     assert narrow_citations("我也在等", ["m0"], rows) == ["m0"]
+    assert narrow_citations("我也在等", ["m1"], rows) == []
 
 
 @pytest.mark.parametrize("event,topic", [("betrayal", "感情"), ("none", "none")])
@@ -420,7 +421,7 @@ def test_batch_preserves_authorship_and_dimensions(game, numbers):
 
     async def batch(jobs):
         assert len(jobs) == 3
-        return ['[["other","none",0.97,"add","社團",false,"none","","none"]]',
+        return ['[["other","none",0.97,"add","",false,"none","","none","社團"]]',
                 numbers, '["","問曲目",""]']
 
     unexpected.batch = batch
@@ -516,3 +517,148 @@ def test_anchor_quote_needs_consent_on_both_visits(game, remember, recall):
     context = actor.calls[-1][1]
     assert (line in context["continuity"]["last_visit"]["fact"]) == (remember and recall)
     assert (line in json.dumps(context, ensure_ascii=False)) == (remember and recall)
+
+
+def test_compact_actor_uses_authored_details_not_draft_lines(game):
+    import asyncio
+    from yining_agent.acting import Performance
+    from yining_agent.compact import compact
+    from yining_agent.story import BOOK
+
+    actor, _, play, _ = game
+    play("你平常都做什麼？")
+    packet = actor.calls[1][1]
+
+    async def generate(message, body, limit):
+        for field, key in [("routine", "routine"), ("address", "names"), ("vulnerability", "flaw")]:
+            assert body["以寧"][field] == BOOK.finals[key]
+        assert "lines" not in body["以寧"] and "scene" not in body["以寧"]
+        return '["speak","我在趕社刊。",[],"player","none","soft","neutral",0.5]'
+
+    asyncio.run(compact(Performance, "", packet, generate))
+
+
+def test_year_cannot_come_from_a_question_or_a_discarded_draft(game):
+    actor, client, play, _ = game
+    actor.act.update(speech="好像是前年出的吧？")
+    result = play("那本書是前年出版的嗎？")
+    assert result["provider"].startswith("fallback:")
+    assert "沒有可核對的年份" in actor.calls[-1][1]["revision"]
+    assert "前年" not in actor.calls[-1][1]["player"]
+    assert not memories(client)
+
+
+def test_specific_year_requires_cited_source():
+    from yining_agent.acting import card, check_years
+    shared = dict(character=card(), detail="", evidence=[dict(ref="m0", content="玩家自述「我買的書是2019年版」")])
+    check_years("你買的是2019年版。", shared, ["m0"])
+    with pytest.raises(ValueError, match="unsupported_year"):
+        check_years("我想是2019年吧。", shared, [])
+    with pytest.raises(ValueError, match="unsupported_year"):
+        check_years("你買的是二〇二〇年版。", shared, ["m0"])
+
+
+@pytest.mark.parametrize("preference,expected", [("", ""), ("詩集", "詩集")])
+def test_compact_topic_is_not_a_preference(game, preference, expected):
+    import asyncio
+    from yining_agent.acting import Reading
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    play("我最愛讀詩集。" if preference else "我借了一本詩集。")
+    packet = actor.calls[0][1]
+
+    async def generate(*args):
+        pytest.fail("batch should be sufficient")
+
+    async def batch(jobs):
+        return [json.dumps(["self", "none", .98, "add", preference, False, "none", "", "none", "詩集"]),
+                "[[5,0,8,3,6,1,0,0],[0,0,0,0,0,0,0,0]]", '["","",""]']
+
+    generate.batch = batch
+    generate.batch_width = 3
+    result = asyncio.run(compact(Reading, "", packet, generate))
+    assert result.fact == expected and result.search == "詩集"
+
+
+def test_compact_evidence_preserves_refs_and_status_on_retry(game):
+    import asyncio
+    from yining_agent.acting import Performance
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    play("以前我喜歡喝什麼？")
+    packet = actor.calls[1][1]
+    packet.update(revision="重試", evidence=[
+        dict(ref=f"m{i}", scope="玩家本人", kind="preference", status="superseded" if not i else "active",
+             time="過往", temporary=i == 1, content=name) for i, name in enumerate(("紅茶", "水", "其他"))])
+
+    async def generate(message, body, limit):
+        facts = body["可核對的事實（編號對照）"]
+        assert list(facts) == ["m0", "m1"]
+        assert "已被取代" in facts["m0"] and "僅此時有效" in facts["m1"]
+        return '["speak",["m0"],"你以前說過紅茶。","player","none","soft","neutral",0.5]'
+
+    assert asyncio.run(compact(Performance, "", packet, generate)).refs == ["m0"]
+
+
+def test_first_person_note_cannot_be_recited_as_the_actor(game):
+    actor, client, play, _ = game
+    text = "我妹妹會修理單車。"
+    actor.read.update(subject="家人", change="add")
+    play(text)
+    assert any(m["kind"] == "note" and m["value"] == text for m in memories(client))
+    actor.read.update(speaker="question", subject="家人", change="none")
+    actor.act.update(speech=text, refs=["m0"])
+    assert play("誰會修單車？")["provider"].startswith("fallback:")
+    assert "只談對方" in actor.calls[-1][1]["revision"]
+
+
+def test_empty_placeholder_before_search_does_not_become_an_action(game):
+    import asyncio
+    from yining_agent.acting import Reading
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    play("我喜歡哪種茶？")
+
+    async def generate(*args):
+        pytest.fail("unexpected retry")
+
+    async def batch(jobs):
+        return ['[["self","question",0.95,"none","",false,"none","","none","none","茶"]]',
+                "[[5,0,8,3,6,1,0,0],[0,0,0,0,0,0,0,0]]", '["","",""]']
+
+    generate.batch = batch
+    generate.batch_width = 3
+    result = asyncio.run(compact(Reading, "", actor.calls[0][1], generate))
+    assert result.search == "茶" and result.speaker == "question"
+    assert result.change == result.action == result.page_choice == "none"
+
+
+def test_unused_preference_retry_keeps_original_question_for_review(game):
+    actor, _, play, _ = game
+    actor.read.update(fact="紅茶", change="add")
+    play("我喜歡喝紅茶。")
+    actor.read.update(speaker="question", change="none", fact="")
+    actor.act.update(refs=["m0"], speech="我還在畫。")
+    play("你有在畫嗎？")
+    packet = actor.calls[-1][1]
+    assert "沒有用到的偏好" in packet["revision"]
+    assert not packet["evidence"] and packet["player"] == "你有在畫嗎？"
+
+
+def test_year_repair_keeps_unmodified_input_for_independent_review(game):
+    actor, _, play, _ = game
+    perform = actor.perform
+
+    async def once(schema, instruction, packet):
+        if schema.__name__ == "Performance":
+            actor.act["speech"] = "這點我不確定。" if packet["revision"] else "是前年。"
+        return await perform(schema, instruction, packet)
+
+    actor.perform = once
+    play("是前年出版的嗎？")
+    assert actor.calls[-1][0] == "Review"
+    assert actor.calls[-1][1]["player"] == "是前年出版的嗎？"
+    assert "前年" not in actor.calls[-2][1]["player"]
