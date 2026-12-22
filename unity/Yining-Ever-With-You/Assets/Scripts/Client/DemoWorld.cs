@@ -26,7 +26,7 @@ namespace Yining
         string voiceLocked = "";
         DateTime voicePointedAt;
         DateTime voiceLockExpiresAt;
-        bool voiceContextPending;
+        bool voiceContextPending, recordingSelection;
 
         bool executing;
         bool facePlayerAfterAction;
@@ -52,7 +52,7 @@ namespace Yining
 
         // 普通指向：8 秒有效
         public string Selected =>
-            (DateTime.UtcNow - timestamp).TotalSeconds <= SelectionLifetimeSeconds
+            recordingSelection || (DateTime.UtcNow - timestamp).TotalSeconds <= SelectionLifetimeSeconds
                 ? selected : "";
 
         // 当前是否处于语音目标上下文
@@ -74,12 +74,24 @@ namespace Yining
             }
         }
 
+        public bool VoiceTargetLost => voiceContextPending && voiceLocked != "" && VoiceLockedTarget == "";
+
+        // Carry only a still-valid selection into the recording. Explicit
+        // selections may replace or clear it until the user releases the mic.
+        public void BeginVoiceSelection()
+        {
+            ClearVoiceContext();
+            selected = Selected;
+            recordingSelection = true;
+        }
+
         // 在语音结束时锁定当前指向
         public void LockSelectedTargetForVoice()
         {
             voiceContextPending = true;
 
             string candidate = Selected;
+            recordingSelection = false;
             RoomItem item = Find(candidate);
 
             if (item && item.Available)
@@ -100,7 +112,7 @@ namespace Yining
         // 清除语音目标上下文
         public void ClearVoiceContext()
         {
-            voiceContextPending = false;
+            recordingSelection = voiceContextPending = false;
             voiceLocked = "";
             voicePointedAt = default;
             voiceLockExpiresAt = default;

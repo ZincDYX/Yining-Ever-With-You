@@ -503,9 +503,9 @@ namespace Yining
             RoomItem item = world.Find(reviewing ? world.VoiceLockedTarget : world.Selected);
             bool valid = item && item.Available;
             displayedTarget = reviewing && valid ? item.Id : "";
-            target.transform.parent.gameObject.SetActive(valid);
+            target.transform.parent.gameObject.SetActive(valid || (reviewing && world.VoiceTargetLost));
             if (reviewing)
-                target.text = valid ? "送出確認：" + item.Label : "";
+                target.text = valid ? "送出確認：" + item.Label : "物品已失效，僅送文字";
             else if (valid) target.text = "已指向   " + item.Label;
             var date = client.Date;
             finish.interactable = date?.phase == "playing" && !client.Busy && !Modal;

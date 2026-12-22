@@ -28,6 +28,72 @@ namespace Yining.Tests
             Assert.That(Camera.main.WorldToViewportPoint(person.GetBoneTransform(HumanBodyBones.Head).position).y, Is.InRange(.1f,.98f));
         }
 
+        static MonoBehaviour ComponentNamed(string name)
+        {
+            var script = System.Array.Find(Object.FindObjectsByType<MonoBehaviour>(),
+                item => item && item.GetType().Name == name);
+            Assert.That(script, Is.Not.Null, name);
+            return script;
+        }
+
+        [UnityTest]
+        public IEnumerator VoicePickSurvivesLongUtteranceButCannotRebindDuringReview()
+        {
+            yield return SceneManager.LoadSceneAsync("YiningDemo");
+            yield return null;
+            var world = ComponentNamed("DemoWorld");
+            var type = world.GetType();
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            void Pick(string id) => type.GetMethod("SelectTarget").Invoke(world, new object[] {id});
+            void Call(string method) => type.GetMethod(method).Invoke(world, null);
+            void Expire(string field) => type.GetField(field, flags).SetValue(world, System.DateTime.UtcNow.AddMinutes(-1));
+            string Target()
+            {
+                var snapshot = type.GetMethod("Capture").Invoke(world, null);
+                return (string)snapshot.GetType().GetField("pointed_object_id").GetValue(snapshot);
+            }
+            Pick("book_01");
+            Call("BeginVoiceSelection");
+            Expire("timestamp");
+            Call("LockSelectedTargetForVoice");
+            Pick("book_02");
+            Assert.That(Target(), Is.EqualTo("book_01"));
+            Expire("voiceLockExpiresAt");
+            Assert.That(Target(), Is.Empty, "a new live pick cannot replace an expired review target");
+            Assert.That(type.GetProperty("VoiceTargetLost").GetValue(world), Is.True);
+            Call("ClearVoiceContext");
+            Assert.That(Target(), Is.EqualTo("book_02"));
+            Expire("timestamp");
+            Call("BeginVoiceSelection");
+            Call("LockSelectedTargetForVoice");
+            Assert.That(Target(), Is.Empty, "starting the mic cannot revive stale picks");
+            Call("BeginVoiceSelection");
+            Pick("book_02");
+            Pick("book_01");
+            Call("LockSelectedTargetForVoice");
+            Assert.That(Target(), Is.EqualTo("book_01"));
+        }
+
+        [UnityTest]
+        public IEnumerator LostHeadTrackingSuspendsPointAndVoice()
+        {
+            yield return SceneManager.LoadSceneAsync("YiningDemo");
+            yield return null;
+            var player = ComponentNamed("YiningPlayer");
+            var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+            var type = player.GetType();
+            type.GetField("hardware", flags).SetValue(player, true);
+            type.GetField("grip", flags).SetValue(player, true);
+            try
+            {
+                type.GetMethod("SuspendPointer", flags).Invoke(player, null);
+                Assert.That(type.GetField("grip", flags).GetValue(player), Is.False);
+                Assert.That(type.GetField("awaitRelease", flags).GetValue(player), Is.True);
+                Assert.That(type.GetProperty("PoseReady").GetValue(player), Is.False);
+            }
+            finally { type.GetField("hardware", flags).SetValue(player, false); }
+        }
+
         [UnityTest]
         public IEnumerator ColdLookDoesNotSmileAndClearsOnInterruption()
         {

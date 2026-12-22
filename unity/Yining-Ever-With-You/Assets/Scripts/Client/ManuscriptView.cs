@@ -170,7 +170,7 @@ namespace Yining
                 }
             }
             if (client.Ambient && input.isFocused) client.CancelTurn();
-            if (probe || client.Busy || !CanAttend || client.State != DialogueState.Idle)
+            if (probe || !controls.PoseReady || client.Busy || !CanAttend || client.State != DialogueState.Idle)
             {
                 activeAt = now;
                 nextThought = now + 15;

@@ -241,6 +241,7 @@ namespace Yining
         void Update()
         {
             if (!client || !player || !actor || client.Date?.phase != "playing") return;
+            if (!player.PoseReady) { together = 0; return; }
             if (client.State == DialogueState.Acting) return;
             if (walking && !nav.IsMoving)
             {

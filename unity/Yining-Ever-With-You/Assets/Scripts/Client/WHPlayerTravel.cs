@@ -34,7 +34,7 @@ namespace Yining
 
         void LateUpdate()
         {
-            if (!player || player.Seated || !player.isActiveAndEnabled || !eye || !actor || !ui || !ui.Ready ||
+            if (!player || !player.PoseReady || player.Seated || !player.isActiveAndEnabled || !eye || !actor || !ui || !ui.Ready ||
                 ui.BlocksMovement || !client || client.State == DialogueState.Review) return;
             float axis;
             if (player.Hardware)
@@ -65,7 +65,8 @@ namespace Yining
                 Vector3.ProjectOnPlane(a.position - from, Vector3.up).sqrMagnitude > .000004f ||
                 Vector3.ProjectOnPlane(b.position - from - step, Vector3.up).sqrMagnitude > .000004f ||
                 NavMesh.Raycast(a.position, b.position, out _, filter)) return;
-            Vector3 separation = Vector3.ProjectOnPlane(from - actor.transform.position, Vector3.up);
+            Vector3 person = client.Room && client.Room.enabled ? client.Room.Position : actor.transform.position;
+            Vector3 separation = Vector3.ProjectOnPlane(from - person, Vector3.up);
             if ((separation + step).sqrMagnitude < .36f &&
                 (separation + step).sqrMagnitude < separation.sqrMagnitude) return;
             if (!player.Hardware) { body.Move(step); return; }

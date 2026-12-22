@@ -73,6 +73,8 @@ namespace Yining
         public float Attention { get; private set; }
         public string Mode => hardware ? "PCVR" : sim ? "XR 模擬" : "PC";
         public bool Hardware => hardware;
+        public bool PoseReady => !hardware || trackedHead;
+        bool trackedHead;
         public string Notice { get; private set; } = "";
 
         public void Initialize(YiningClient coordinator, Camera camera, DialogueView overlay)
@@ -181,7 +183,8 @@ namespace Yining
             if (!body || !ui || !ui.Ready) return;
             if (hardware)
             {
-                if (TrackDevice()) Dwell();
+                trackedHead = TrackDevice();
+                if (trackedHead) Dwell();
                 else
                 {
                     // Never introduce a prop from a stale tracking pose.
@@ -420,12 +423,24 @@ namespace Yining
             return down;
         }
 
+        void SuspendPointer()
+        {
+            WHClearRay();
+            if (grip) client.CancelTurn();
+            // Treat held controls on tracking recovery as held, not a new press.
+            grip = false;
+            awaitRelease = true;
+            trigger = snap = menu = true;
+        }
+
+        bool awaitRelease;
+
         bool TrackDevice()
         {
             double now = Time.realtimeSinceStartupAsDouble;
             if (!WHDisplayRunning())
             {
-                WHClearRay();
+                SuspendPointer();
                 if (whLostAt < 0) whLostAt = now;
                 if (now - whLostAt < 2) return false;
                 Debug.LogWarning("[WH/XR] display stopped, waiting for restart");
@@ -444,8 +459,14 @@ namespace Yining
             var head = InputDevices.GetDeviceAtXRNode(XRNode.Head);
             bool rotOK = WHRotation(center, out var headRotation) || WHRotation(head, out headRotation);
             bool posOK = WHPosition(center, out var headPosition) || WHPosition(head, out headPosition);
-            if (rotOK) view.transform.localRotation = headRotation.normalized;
-            if (posOK) view.transform.localPosition = headPosition + Vector3.up * deviceHeight;
+            if (!rotOK || !posOK)
+            {
+                SuspendPointer();
+                ui.WHAimHint("頭顯追蹤中斷");
+                return false;
+            }
+            view.transform.localRotation = headRotation.normalized;
+            view.transform.localPosition = headPosition + Vector3.up * deviceHeight;
 
             var left = InputDevices.GetDeviceAtXRNode(XRNode.LeftHand);
             if (whSamples < 60 && now >= whNextLog)
@@ -466,17 +487,31 @@ namespace Yining
             if (opening && !menu) ui.ToggleMenu();
             menu = opening;
             var hand = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
-            bool pressed = WHRightPointer(hand, now);
+            if (!hand.isValid || (hand.TryGetFeatureValue(CommonUsages.isTracked, out var hasPose) && !hasPose))
+            {
+                if (grip) client.CancelTurn();
+                grip = false;
+                awaitRelease = trigger = true;
+                WHClearRay();
+                ui.WHAimHint("右手未追蹤");
+                return true;
+            }
             hand.TryGetFeatureValue(CommonUsages.gripButton, out var listening);
-            if (listening && !grip && !ui.BlocksMovement) client.BeginListening();
+            if (!listening) awaitRelease = false;
+            // Grip takes priority over a trigger pressed on the same frame.
+            // Process the final pick before freezing the ASR target on release.
+            if (listening && !grip && !awaitRelease)
+            {
+                grip = !ui.BlocksMovement && client.BeginListening();
+                awaitRelease = !grip;
+            }
+            trigger = WHRightPointer(hand, now);
             if (!listening && grip)
             {
-                if (hand.isValid) client.EndListening();
-                else client.CancelTurn();
+                client.EndListening();
+                grip = false;
             }
-            trigger = pressed;
-            grip = listening;
-            return rotOK && posOK;
+            return true;
         }
     }
 }

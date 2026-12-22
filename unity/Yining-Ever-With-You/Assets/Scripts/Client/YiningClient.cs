@@ -129,8 +129,7 @@ namespace Yining
         {
             if (Busy && (Ambient || State == DialogueState.Speaking))
             {
-                resumeMic = true;
-                CancelTurn();
+                StopTurn(true);
                 return true;
             }
             if (Busy) return false;
@@ -139,6 +138,7 @@ namespace Yining
             try
             {
                 asr.Listen();
+                world.BeginVoiceSelection();
                 listenStart = Time.realtimeSinceStartupAsDouble;
                 State = DialogueState.Listening;
                 return true;
@@ -513,6 +513,12 @@ namespace Yining
 
         public void CancelTurn()
         {
+            StopTurn(false);
+        }
+
+        void StopTurn(bool reopenMic)
+        {
+            resumeMic = reopenMic;
             world?.ClearVoiceContext();
             bool cancelAgent = inFlight && !awaitingResult && State != DialogueState.Recognizing && LastTurnId != "";
             if (State == DialogueState.Speaking) Interrupted = true;
