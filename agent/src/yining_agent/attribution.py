@@ -128,7 +128,10 @@ def described(record):
         kind = {"music": "音樂", "drink": "飲品", "book": "讀物"}.get(record.key, "")
         return f"你的{kind}{'暫時選擇' if record.expires_at else '偏好'}是{record.value}"
     if record.kind == "note" and record.source_kind == "attributed_user_statement":
-        # Reframe the narrator without rewriting literal work titles.
+        # If both sides are present, replacing only first person collapses
+        # the two roles. Keep the exact quotation, including titles.
+        if any(p in record.value for p in ("你", "妳")):
+            return f"玩家對以寧的原話（我指玩家，你指以寧）「{record.value}」"
         spans = re.split(r"(《[^》]*》)", record.value)
         return "對方告訴你：" + "".join(
             part if i % 2 else part.replace("我", "你") for i, part in enumerate(spans))
@@ -165,7 +168,13 @@ def verify_values(speech, refs, candidates):
     # reported statement, the speaker of "I" cannot be the character here.
     if (selected and all(m.kind == "note" and not m.report and m.key.startswith("topic_") for m in selected)
             and "我" in speech and not any(p in speech for p in ("你", "妳"))):
-        raise ValueError("wrong_speaker")
+        # A first-person reaction can accompany a vocative. Restrict the
+        # mechanical veto to clauses which actually reuse the player's words.
+        sources = [norm(m.value) for m in selected]
+        for part in clauses(re.sub(r"《[^》]*》", "", speech)):
+            phrase = norm(part)
+            if "我" in phrase and any(phrase[i:i+2] in s for s in sources for i in range(len(phrase)-1)):
+                raise ValueError("wrong_speaker")
     aliases = semantic.POLICY.aliases
     values = {m.value for m in selected if m.kind == "preference"}
     values.update(m.report.preference for m in selected if m.report and m.report.preference)

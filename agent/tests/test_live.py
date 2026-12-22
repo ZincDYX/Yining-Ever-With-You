@@ -928,8 +928,20 @@ def test_citing_player_quote_cannot_assign_it_to_the_character():
     from types import SimpleNamespace
     from yining_agent.attribution import verify_values
 
-    candidates = [SimpleNamespace(kind="note", key="topic_餐點", report=None)]
+    candidates = [SimpleNamespace(kind="note", key="topic_餐點", report=None, value="我喜歡燻鮭魚。")]
     with pytest.raises(ValueError, match="wrong_speaker"):
         verify_values("現在我最喜歡燻鮭魚。", ["m0"], candidates)
     verify_values("你最喜歡燻鮭魚。", ["m0"], candidates)
     verify_values("我記得你喜歡燻鮭魚。", ["m0"], candidates)
+    verify_values("我想先歇一下，小苗。", ["m0"], candidates)
+
+
+def test_two_participant_quote_does_not_collapse_addressee_into_player():
+    from types import SimpleNamespace
+    from yining_agent.attribution import described
+
+    statement = "我以後借《我和你》給同學會先問你。"
+    record = SimpleNamespace(kind="note", report=None, value=statement, source_kind="attributed_user_statement")
+    evidence = described(record)
+    assert statement in evidence
+    assert "我指玩家" in evidence and "你指以寧" in evidence
