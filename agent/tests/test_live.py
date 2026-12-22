@@ -283,3 +283,138 @@ def test_temporal_redraft_uses_only_filtered_evidence_not_room_props(ref):
         return
     answer = asyncio.run(live.recollect(Recorder(), live.Draft(line, False, {}), packet))
     assert answer.speech == "你以前喝綠茶。" and answer.refs == ["m3"] and answer.tone == line.tone
+
+
+def batch_result(intent, reply, refs=(), period="current"):
+    return [json.dumps(intent), "[4,1,8,4,6,2,0,1]", "[1,0,0,0,0,4,0,0]",
+            '["","聊一下","","none"]', period,
+            json.dumps([reply, list(refs), "soft", "happy", "nod"])]
+
+
+def test_joint_citations_are_rebound_and_each_turn_is_verified(tmp_path):
+    model = Writer()
+    packets = []
+
+    async def batch(jobs):
+        assert len(jobs) == 6
+        assert jobs[4][1].keys() == {"player"}
+        packets.append(jobs[5][1])
+        if len(packets) == 1:
+            return batch_result(["mine", .98, "紅茶", "add"], "紅茶啊，知道了。")
+        assert "紅茶" in jobs[5][1]["已知資料"]["e0"][1]
+        return batch_result(["ask", "飲品", False], "你喜歡紅茶。", ["e0"])
+
+    model.turn_batch = batch
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        req = body()
+        req["input"]["text"] = "我決定了，最喜歡喝紅茶。"
+        first = cli.post("/v1/turns", json=req, headers=HEADERS).json()
+        assert first["speech_before"] == "紅茶啊，知道了。"
+        req = body()
+        req["input"]["text"] = "我喜歡喝什麼？"
+        result = cli.post("/v1/turns", json=req, headers=HEADERS).json()
+        assert result["speech_before"] == "你喜歡紅茶。"
+        assert len(result["memory_refs"]) == 1 and model.calls <= 2
+        assert len(model.checked) == 2
+        assert model.checked[0]["changes"]["fact"] == "紅茶"
+        assert model.checked[1]["draft"]["refs"] == ["m0"]
+
+
+@pytest.mark.parametrize("intent", [["full"], ["mine", .99, "無效", "add"]])
+def test_batch_failure_drops_all_auxiliary_authority(tmp_path, intent):
+    model = Writer()
+
+    async def batch(jobs):
+        return batch_result(intent, "這句不能說。")
+
+    model.turn_batch = batch
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        req = body()
+        result = cli.post("/v1/turns", json=req).json()
+        assert result["speech_before"] == model.opening[0]
+        assert model.calls == 1
+        items = cli.get("/v1/memories", params=dict(profile_id="case")).json()["items"]
+        assert not any(row["kind"] in ("note", "preference") for row in items)
+        assert "changes" not in model.checked[0]
+
+
+def test_batch_unapproved_statement_is_neither_spoken_nor_written(tmp_path):
+    model = Writer()
+    model.approvals = ["unauthorized"]
+
+    async def batch(jobs):
+        return batch_result(["mine", .97, "古典樂", "update"], "那就改成古典樂。")
+
+    model.turn_batch = batch
+    req = body()
+    req["input"]["text"] = "我換口味了，喜歡聽古典樂。"
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req, headers=HEADERS).json()
+        assert result["provider"] == "fallback:review_unwanted"
+        assert not cli.get("/v1/memories", params=dict(profile_id="case")).json()["items"]
+
+
+@pytest.mark.parametrize("intent,reply,refs", [
+    ([], "她說她自己喜歡的啦。", []),
+    (["ask", "飲料", False], "你愛烏龍茶。", ["e999"]),
+    (["note", .99, "杯子", "add"], "好呀，", []),
+])
+def test_open_ended_missing_and_incomplete_lines_defer_to_primary(tmp_path, intent, reply, refs):
+    model = Writer()
+
+    async def batch(jobs):
+        return batch_result(intent, reply, refs)
+
+    model.turn_batch = batch
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=body()).json()
+        assert result["speech_before"] == model.opening[0]
+        assert model.calls == 1
+        assert len(model.checked) == 1
+
+
+def test_verified_batch_cancels_unneeded_network_stream(tmp_path):
+    class Slow(Writer):
+        async def events(self, payload):
+            self.started.set()
+            try:
+                await asyncio.Event().wait()
+                yield ""
+            finally:
+                self.closed.set()
+
+    model = Slow()
+    model.started = asyncio.Event()
+    model.closed = asyncio.Event()
+
+    async def batch(jobs):
+        await asyncio.wait_for(model.started.wait(), timeout=2)
+        return batch_result(["mine", .97, "咖啡", "add"], "咖啡喔，記住了。")
+
+    model.turn_batch = batch
+    req = body()
+    req["input"]["text"] = "我最喜歡喝咖啡。"
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req).json()
+        assert result["speech_before"] == "咖啡喔，記住了。"
+        assert model.closed.is_set() and len(model.checked) == 1
+
+
+def test_batch_omitted_topic_requires_known_value(tmp_path):
+    model = Writer()
+    model.approvals = ["unauthorized"]
+
+    async def batch(jobs):
+        return batch_result(["facts", .98, [0, "我表姊", "漫畫", "add"], [1, "我", "詩集", "add"]],
+                            "表姊愛漫畫，你愛詩集。")
+
+    model.turn_batch = batch
+    req = body()
+    req["input"]["text"] = "我表姊喜歡漫畫，我喜歡詩集。"
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req).json()
+        assert result["provider"] == "fallback:review_unwanted"
+        effects = model.checked[0]["changes"]
+        assert effects["fact"] == "詩集"
+        assert effects["claims"][0]["owner"] == "我表姊"
+        assert not cli.get("/v1/memories", params=dict(profile_id="case")).json()["items"]

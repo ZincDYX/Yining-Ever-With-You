@@ -354,7 +354,7 @@ async def draft(dialogue, req, trace, check):
     shared = dict(continuity=continuity, digest=digest, character=card(), scene=scene, **history, plans_not_facts=intent,
                   state=layers(before), player=text)
     trace.update(phase="interpret", window=len(history["recent"]), embodied=True)
-    draft = None
+    draft = period = None
     packet = dict(shared, vocabulary=semantic.PREFERENCES, clauses=attribution.clauses(text))
     if getattr(provider, "output", "") == "live" and text and safe_text(text):
         from . import live
@@ -371,7 +371,7 @@ async def draft(dialogue, req, trace, check):
                 trace["reader_retry"] = True
                 return await provider.perform(Reading, READ, packet)
 
-        reading, draft = await live.prepare(provider, shared, scope, when, understand())
+        reading, draft, period = await live.prepare(provider, shared, scope, when, understand, packet, trace)
         trace["joint_rejected"] = draft is None
     else:
         reading = await provider.perform(Reading, READ, packet)
@@ -406,7 +406,9 @@ async def draft(dialogue, req, trace, check):
                  and (m.kind == "preference" or provider.notes and m.report)}
     window = "both" if frame.historical else "current"
     if question and versioned and not decision.replaces:
-        window = (await provider.perform(TimeScope, TIME_SCOPE, dict(player=text))).window
+        if period is None:
+            period = await provider.perform(TimeScope, TIME_SCOPE, dict(player=text))
+        window = period.window
         frame.historical = window != "current"
     pool = recall.eligible(rows, frame, decision, core.store.now(), provider.notes)
     if window == "former":

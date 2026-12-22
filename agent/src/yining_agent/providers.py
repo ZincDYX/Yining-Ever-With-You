@@ -130,12 +130,13 @@ class ChatProvider:
     budget = 42
 
     def __init__(self, url, model, key="", *, output="json_object", notes=False, legacy_limit=False,
-                 effort="", reviewer=None, reader=None):
+                 effort="", reviewer=None, reader=None, turn_batch=None):
         if not re.fullmatch(r"[\w./:+-]{1,128}", model) or model.startswith(("sk-", "ghp_")):
             raise ValueError("Invalid model ID")
         if effort not in ("", "none", "disabled"):
             raise ValueError("Unknown inference setting")
         self.effort, self.reviewer, self.reader = effort, reviewer, reader
+        self.turn_batch = turn_batch
         if output not in ("json_object", "json_schema", "text", "live"):
             raise ValueError("Unknown output mode")
         if key and (not key.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in key)):
