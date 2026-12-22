@@ -161,12 +161,15 @@ def test_cached_opening_cannot_grow_after_receipt(tmp_path):
     asyncio.run(stream())
 
 
+UNCERTAIN = json.dumps(dict(evidence_answers_question=False, expresses_uncertainty=True, adds_claim=False))
+
+
 @pytest.mark.parametrize("issue", ["unsupported", "missing"])
 def test_uncertainty_recheck_for_readonly_answer(tmp_path, issue):
     model = Writer()
     model.opening[0] = "我沒印象耶。"
     model.opening[-1] = False
-    model.approvals = [issue, "unsure"]
+    model.approvals = [issue, UNCERTAIN]
     with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
         response = cli.post("/v1/turns", json=body())
         assert response.json()["speech_before"] == model.opening[0]
@@ -182,11 +185,27 @@ def test_disputed_missing_answer_is_rechecked_by_primary_without_relaxing_write_
     model.opening[0] = "我不記得。"
     model.opening[-1] = False
     auxiliary.approvals = ["missing"]
-    model.approvals = ["unsure"]
+    model.approvals = [UNCERTAIN]
     with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
         assert cli.post("/v1/turns", json=body()).json()["speech_before"] == model.opening[0]
         assert len(auxiliary.checked) == len(model.checked) == 1
-        assert model.checked[0]["draft"]["speech"] == model.opening[0]
+        assert model.checked[0]["candidate"] == model.opening[0]
+
+
+@pytest.mark.parametrize("bad", [
+    "我沒印象。",
+    '{"evidence_answers_question":false,"expresses_uncertainty":"true","adds_claim":false}',
+    json.dumps(dict(evidence_answers_question=True, expresses_uncertainty=True, adds_claim=False)),
+    json.dumps(dict(evidence_answers_question=False, expresses_uncertainty=True, adds_claim=True)),
+])
+def test_echo_or_unjustified_abstention_does_not_clear_veto(bad):
+    model = Writer()
+    model.approvals = ["missing", bad]
+    packet = dict(proposal={}, detail="", evidence=[], recent=[], player="叫什麼？",
+                  draft=dict(speech="我不記得。", refs=[]), character=dict(past=""),
+                  scene=dict(objects=[], pointing="", senses={}, comic={}, told=[]))
+    check = asyncio.run(live.verify(model, packet))
+    assert not check.supported and check.issue == "missing"
 
 
 def test_fact_guard_does_not_allow_an_old_preference_to_hide_behind_a_roommate():
@@ -241,7 +260,8 @@ def test_writer_and_reader_run_concurrently_and_share_no_write_authority(tmp_pat
     asyncio.run(run())
 
 
-def test_temporal_redraft_uses_only_filtered_evidence_not_room_props():
+@pytest.mark.parametrize("ref", ["m3", 3, 0, True])
+def test_temporal_redraft_uses_only_filtered_evidence_not_room_props(ref):
     from yining_agent.acting import Performance
 
     class Recorder(Writer):
@@ -250,12 +270,16 @@ def test_temporal_redraft_uses_only_filtered_evidence_not_room_props():
             assert "scene" not in data and "recent" not in data and "character" not in data
             assert data["period"] == "former" and list(data["records"]) == ["m3"]
             assert "烏龍" not in str(data)
-            yield '{"speech":"你以前喝綠茶。","refs":["m3"]}'
+            yield json.dumps(dict(speech="你以前喝綠茶。", refs=[ref]))
 
     line = Performance(speech="你喝烏龍。", refs=[], tone="soft", gesture="nod", face="happy",
                        strength=.5, move="speak", gaze="player")
     packet = dict(window="former", character={"likes": "烏龍"}, revision="", player="我以前喝什麼？",
                   recent=[{"player": "我愛烏龍"}], scene={"drink": "烏龍"},
                   evidence=[dict(ref="m3", time="第1次約會", status="superseded", address="你喝綠茶")])
+    if ref not in ("m3", 3):
+        with pytest.raises(ValueError):
+            asyncio.run(live.recollect(Recorder(), live.Draft(line, False, {}), packet))
+        return
     answer = asyncio.run(live.recollect(Recorder(), live.Draft(line, False, {}), packet))
     assert answer.speech == "你以前喝綠茶。" and answer.refs == ["m3"] and answer.tone == line.tone
