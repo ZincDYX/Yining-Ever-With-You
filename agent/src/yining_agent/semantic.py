@@ -243,6 +243,12 @@ def reply(reaction, decision, records, player="", *, cited_canon=False):
     for value in facts | ({decision.statement.value} if decision.statement.value else set()):
         values = [value] + [k for k, v in POLICY.aliases.items() if v == value]
         choices = "|".join(re.escape(norm(v)) for v in values)
+        # A first-person clause cannot own a cited player preference.
+        # Keep recall preambles ("我記得") and changes of subject separate.
+        if value in facts and not decision.action and re.search(
+                r"我(?!記得|记得|印象中|想想|知道|還記得|还记得)[^你妳，,。？！；;]*?"
+                r"(?:喜歡|喜欢|偏好|偏愛|偏爱|最愛|最爱|最常)[^你妳，,。？！；;]*?(?:" + choices + ")", norm(line)):
+            raise ValueError("wrong_speaker")
         if re.search(r"我(?:現在|以前|之前)?(?:最常|最|很|也|比較|平常|平時|一直|本來就|自己)?"
                      r"(?:(?:喜歡|偏愛|偏好|愛喝|愛吃|愛看|愛聽|愛)[^，。？！你]{0,10}|喝(?:的是)?)(?:" + choices + ")", norm(line)):
             raise ValueError("wrong_speaker")

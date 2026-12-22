@@ -155,7 +155,14 @@ page_choice 只在明示對漫畫留白的取捨時給 keep 或 revise。注意�
                 return unpack(raw[i], size)
             except ValueError:
                 message, body, limit = jobs[i]
-                return unpack(await request(message + f"\n重填，最外層只要{size}項。", body, limit + 80), size)
+                # The flat 16-number transport is split into two groups by
+                # unpack(). Ask for its wire format, not two scalar values.
+                retry = ("重填，分成兩個陣列，各八個整數。只輸出 [[第一組],[第二組]]，不加文字。"
+                         if split and size == 2 else f"重填，最外層只要{size}項。")
+                if split and size == 2:
+                    message = message.replace("輸出單行含16個整數的 JSON 陣列，前8個為第一組，後8個為第二組，不巢狀",
+                                              "輸出兩個各含8個整數的 JSON 陣列，放進同一個外層陣列")
+                return unpack(await request(message + "\n" + retry, body, limit + 80), size)
 
         claims = []
         speaker, event, confidence, op, preference, historical, action, target, page, topic = (

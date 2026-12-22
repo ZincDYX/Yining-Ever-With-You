@@ -955,3 +955,42 @@ def test_normalized_affect_does_not_drop_an_independent_factual_update(game, num
     else:
         with pytest.raises(ValueError, match="invalid_axes"):
             asyncio.run(call)
+
+
+@pytest.mark.parametrize("speech,allowed", [
+    ("我改口味前喜歡喝紅茶。", False),
+    ("我剛轉學時最常喝的就是紅茶。", False),
+    ("我記得你以前最愛喝紅茶。", True),
+    ("我想想，應該是紅茶。", True),
+])
+def test_cited_preference_cannot_change_subject_across_a_modifier(game, speech, allowed):
+    actor, _, play, _ = game
+    actor.read.update(fact="紅茶", change="add")
+    play("我喜歡喝紅茶。")
+    actor.read.update(speaker="question", change="none", fact="")
+    actor.act.update(refs=["m0"], speech=speech)
+    result = play("還記得我喜歡喝什麼嗎？")
+    assert result["provider"].startswith("chat:") is allowed
+    if not allowed:
+        assert "只談對方" in actor.calls[-1][1]["revision"]
+
+
+def test_bad_flat_affect_retries_as_two_complete_vectors(game):
+    import asyncio
+    from yining_agent.acting import Reading
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    play("還記得我們去哪嗎？")
+
+    async def generate(message, body, limit):
+        assert "兩個各含8個整數" in message and "不巢狀" not in message
+        return json.dumps([[3] * 8, [2, 0, 0, 0, 0, 1, 0, 0]])
+
+    async def batch(jobs):
+        return ['["ask","旅程",false]', json.dumps([0] * 18), '["","","","none"]']
+
+    generate.batch = batch
+    generate.batch_width = 3
+    result = asyncio.run(compact(Reading, "", actor.calls[0][1], generate))
+    assert result.feeling.joy == 2 and result.speaker == "question"
