@@ -2,6 +2,8 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -134,6 +136,114 @@ namespace Yining
                 RenderTexture.ReleaseTemporary(target);
                 Destroy(pixels);
             }
+        }
+
+        sealed class StalledInput : IRecognitionProvider
+        {
+            public string Label => "Timeout fixture";
+            public void Listen() { }
+            public void CancelListening() { }
+            public async Task<ASRResult> RecognizeAsync(CancellationToken token)
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                return null;
+            }
+        }
+
+        IEnumerator LoseTarget()
+        {
+            var lamp = client.World.Find("lamp_01").GetComponent<Collider>();
+            bool before = client.LampOn;
+            var initial = client.Memories();
+            while (!initial.IsCompleted) yield return null;
+            int episodes = Array.FindAll(initial.Result, row => row.kind == "episode").Length;
+            Require(client.Submit("切換燈"), "start action");
+            while (client.Busy && client.State != DialogueState.Acting) yield return null;
+            Require(client.State == DialogueState.Acting && client.LastTargetId == "lamp_01", "lost action");
+            // Revoke availability after the intent and pre-action speech, while
+            // the avatar is still turning. Use the ordinary executor and receipt.
+            lamp.enabled = false;
+            try
+            {
+                while (client.Busy) yield return null;
+                Require(client.Error == "" && client.LastActionStatus == "failed" &&
+                    client.LampOn == before && client.Subtitle.Contains("沒能完成"), "false completion");
+                yield return null;
+                Capture("action-unavailable");
+            }
+            finally { lamp.enabled = true; }
+            var after = client.Memories();
+            while (!after.IsCompleted) yield return null;
+            Require(Array.FindAll(after.Result, row => row.kind == "episode").Length == episodes,
+                "failure recorded as a shared event");
+            yield return Turn("切換燈", "lamp_01");
+            Require(client.LampOn != before, "retry did not toggle");
+            Debug.Log("YINING_ACTION lost target, no change or episode, feedback delivered, retry succeeded");
+        }
+
+        IEnumerator RetryInput()
+        {
+            var speech = new MockSpeech { Fixture = "" };
+            client.BindSpeech(new StalledInput(), speech);
+            Require(client.BeginListening() && !client.BeginListening(), "overlapping capture");
+            client.EndListening();
+            while (client.Busy) yield return null;
+            Require(client.State == DialogueState.Recovery && client.Error.Contains("逾時"), "ASR timeout");
+            yield return null;
+            Capture("voice-timeout");
+            client.BindSpeech(speech, speech);
+            Require(client.BeginListening(), "retry after ASR timeout");
+            client.EndListening();
+            while (client.Busy) yield return null;
+            Require(client.State == DialogueState.Recovery && client.Transcript == "" &&
+                !client.World.HasPendingVoiceContext, "empty ASR must clear target");
+            speech.Fixture = "我喜歡烏龍茶";
+            Debug.Log("YINING_RETRY overlap rejected, timeout and empty transcript recovered");
+        }
+
+        static UnityEngine.UI.Button Control(string name)
+        {
+            var go = GameObject.Find(name);
+            return go ? go.GetComponent<UnityEngine.UI.Button>() : null;
+        }
+
+        static void Press(DialogueView ui, string name)
+        {
+            var button = Control(name);
+            Require(button && button.interactable, "inactive control " + name);
+            var t = button.transform;
+            bool used = ui.PointAtUI(new Ray(t.position - t.forward * 1.25f, t.forward), true);
+            Require(used, "ray missed " + name);
+        }
+
+        IEnumerator EditJournal()
+        {
+            var ui = FindAnyObjectByType<DialogueView>();
+            ui.ToggleMemory();
+            while (client.Busy) yield return null;
+            yield return null;
+            ui.SetHardware(true);
+            Canvas.ForceUpdateCanvases();
+            for (int i = 0; i < 64 && !Control("下個"); i++) Press(ui, "下一筆");
+            Press(ui, "下個");
+            yield return new WaitForSecondsRealtime(.2f);
+            Capture("journal-ray");
+            ui.SetHardware(false);
+            yield return new WaitForSecondsRealtime(.2f);
+            Capture("journal-edit");
+            ui.SetHardware(true);
+            Canvas.ForceUpdateCanvases();
+            Press(ui, "更正偏好");
+            while (client.Busy) yield return null;
+            Require(client.Error == "", "edit failed " + client.Error);
+            Press(ui, "合上");
+            ui.SetHardware(false);
+            var check = client.Memories();
+            while (!check.IsCompleted) yield return null;
+            Require(Array.Exists(check.Result, m => m.kind == "preference" && m.value == "紅茶") &&
+                !Array.Exists(check.Result, m => m.kind == "preference" && m.value == "烏龍茶"),
+                "journal edit not persisted");
+            Debug.Log("YINING_JOURNAL world-space ray selected and confirmed red tea");
         }
 
         static void Require(bool ok, string reason)
@@ -350,10 +460,30 @@ namespace Yining
                 while (!opening.IsCompleted) yield return null;
                 Require(ui.OnCover && client.Date?.phase == "new", "date cover");
                 yield return null;
+                yield return new WaitForSecondsRealtime(.2f);
                 Capture("date-opening");
+                ui.SetHardware(true);
+                yield return null;
+                Capture("date-world");
+                ui.SetHardware(false);
                 var entry = ui.Advance();
                 while (!entry.IsCompleted || client.Busy) yield return null;
                 Require(!ui.OnCover && client.Date?.day == 1, "date admission");
+                yield return null;
+                Capture("date-welcome");
+                Control("一起做點什麼").onClick.Invoke();
+                yield return null;
+                Capture("date-together");
+                Control("一起做點什麼").onClick.Invoke();
+                ui.ToggleMenu();
+                yield return null;
+                Require(ui.BlocksMovement, "menu must block movement");
+                Capture("date-menu");
+                ui.SetHardware(true);
+                yield return null;
+                Capture("controls-world");
+                ui.SetHardware(false);
+                ui.ToggleMenu();
                 var item = client.World.Find("book_01");
                 var camera = Camera.main.transform;
                 var original = camera.rotation;
@@ -376,6 +506,12 @@ namespace Yining
                 Require(client.Date.stories == 1 && client.LastTargetId == item.Id, "gaze " + client.Error);
                 yield return null;
                 Capture("date-story");
+                ui.ToggleMemory();
+                while (client.Busy) yield return null;
+                yield return null;
+                Require(ui.BlocksMovement, "journal must block movement");
+                Capture("date-journal");
+                ui.ToggleMemory();
                 ui.AskEnd();
                 var end = ui.Advance();
                 while (!end.IsCompleted) yield return null;
@@ -390,6 +526,7 @@ namespace Yining
                 while (client.Busy) yield return null;
                 Require(client.Date.stories == 2, "lamp story");
                 Capture("date-return");
+                if (!FullVoice) yield return LoseTarget();
             }
             else if (phase == "actor")
             {
@@ -412,10 +549,15 @@ namespace Yining
             else if (phase == "record")
             {
                 Require(!client.Submit(" "), "empty input");
+                if (!FullVoice) yield return RetryInput();
                 Require(client.BeginListening(), "capture");
+                yield return null;
+                Capture("voice-listening");
                 client.EndListening();
                 while (client.Busy) yield return null;
                 Require(client.State == DialogueState.Review && client.Transcript.Contains("烏龍茶"), "MockASR");
+                yield return null;
+                Capture("voice-review");
                 yield return Turn(client.Transcript);
                 yield return Turn("我們約好在遊戲裡一起看書");
                 client.SelectTarget("book_01");
@@ -433,7 +575,7 @@ namespace Yining
                 yield return Turn("上次看了什麼書？", "", "第一本");
                 yield return Turn("我們約好什麼？", "", "一起看書");
                 yield return Turn("推薦喝什麼", "tea_oolong");
-                yield return Turn("我現在更喜歡紅茶");
+                yield return EditJournal();
             }
             else if (phase == "correct")
             {
@@ -444,6 +586,7 @@ namespace Yining
                 }, client.WorldRevision, default);
                 while (!missing.IsCompleted) yield return null;
                 Require(missing.Result.reason_code == "unknown_target", "unknown target accepted");
+                Debug.Log("YINING_RECOVERY unknown_target rejected");
                 Require(client.Submit("你好"), "cancel test");
                 yield return null;
                 client.CancelTurn();

@@ -147,6 +147,7 @@ namespace Yining
     public class MemoryItem
     {
         public string id, kind, key, value, content, source_kind, created_at, status, expires_at;
+        public string[] choices;
     }
 
     [Serializable] public class MemoryPage { public MemoryItem[] items; }

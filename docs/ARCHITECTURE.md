@@ -60,7 +60,7 @@ Unity 的 [DialogueView](../unity/Yining-Ever-With-You/Assets/Scripts/Client/Man
 - 每次從有效證據重建至多四個關係片段，涵蓋較早的起點、模型判斷影響較大的變化和最近的發展。每個片段分別標出約會日、來源及當時變化最大的兩項感受。角色可以記得當時受傷，又對後來的修復有不同看法。主觀估計不進入事實索引。只有經核對的事件或獲准保存的玩家原話能提供事件內容。一般生活摘錄不能直接改變信任。
 - [情緒更新](../agent/src/yining_agent/psychology/update.py)先根據模型估計的增減量和強度計算帶正負號的變化量 `d`。一個情緒維度目前為 `x`，增強時更新為 `x + d(1 − x)`，減弱時為 `x + dx`。接近端點時，同方向的變化逐漸縮小。零變化不重設餘韻。信任、親近感和日期切換仍各自按原有證據約束處理。狀態由事件重播，舊存檔按新公式重算後可能有數值差異。
 
-[快速草稿](../agent/src/yining_agent/joint.py)與問題分類分開。辨認出回憶問題但草稿殘缺時，保留分類，讓看不到玩家問題的模型先表達不確定。另一個查詢只可從授權資料提出有引用的替代答案，並經過時段、人物和引用核驗。開放式摘錄中的「我」是玩家，僅引用玩家個人資料卻用第一人稱指稱自己的草稿必須重寫。這項限制可能誤拒省略第二人稱的自然說法。
+[快速草稿](../agent/src/yining_agent/joint.py)與問題分類分開。辨認出回憶問題但草稿殘缺時，保留分類，讓看不到玩家問題的模型先表達不確定。另一個查詢只可從授權資料提出有引用的替代答案，並經過時段、人物和引用核驗。同時涉及雙方的玩家原話會標明說話人與聽者，保留原句，避免將雙方都改成「你」。僅引用玩家個人資料、用第一人稱重述原句且省略第二人稱時要求重寫。這項檢查仍有誤判，不能保證人物始終正確。
 
 ### 首句播放與後續說明
 
@@ -160,3 +160,11 @@ Unity 在 `POST /v1/turns` 上以 `Accept: application/x-ndjson` 表示可以分
 ## 臥室美術
 
 [臥室網格](../unity/Yining-Ever-With-You/Assets/Scripts/Bedroom)沿用原場景的互動錨點、碰撞和導航。窗框、電線、風鈴和盆栽是近景幾何，遠景以有深度間隔的晚霞畫面呈現。[材質](../unity/Yining-Ever-With-You/Assets/Materials/Environment/Bedroom.shader)用頂點的第一個紋理座標分量區分表面，其餘兩個分量放印刷圖案、遠景或杯中的局部座標。`EveningCampus.png` 與 `AfterTone.png` 是為本作以 OpenAI 圖像生成工具製作的原創場景插圖，保留來源簽章。替換圖檔需重新核對來源、隱私和雜湊。
+
+## 約會手記與控制器
+
+[DialogueView](../unity/Yining-Ever-With-You/Assets/Scripts/Client/DialogueView.cs) 將約會入口、對話、手記和選單分層。平時僅在選到可用物件時提示目標。坐下、同行、畫稿與結束約會收在「一起做點什麼」。校對期間顯示的目標來自錄音結束時的快照。語音辨識、重錄、取消和送出都使用 [YiningClient](../unity/Yining-Ever-With-You/Assets/Scripts/Client/YiningClient.cs) 的同一個輪次狀態。服務診斷只在開發介面顯示。
+
+電腦使用螢幕畫布。切換到頭戴裝置後，簡短提示跟隨視線，開場、選單與手記打開時固定在前方 1.25 公尺，讓玩家轉頭閱讀。右手射線與畫布平面相交後只接受目前頁面的可用按鈕。清除需再次確認。手記查詢可加 `choices=true`，由服務端從同一份偏好策略提供選項，控制器能前後切換並送出更正。服務端重新驗證類型與紀錄狀態。更正後重新讀檔，已失效的資料不再用作事實。
+
+[PostcardArt](../unity/Yining-Ever-With-You/Assets/Scripts/Client/PostcardArt.cs) 直接繪製本作的雙貓、黃昏天際線和操作圖示。章節式入口參考 [Moss 的開發回顧](https://blog.playstation.com/2021/10/13/moss-creators-reflect-on-five-years-of-ps-vr/)，收起低頻操作參考 [Vacation Simulator 的背包交互](https://owlchemylabs.com/faq)。文字尺寸和對比度參考 [Microsoft 的混合實境排版說明](https://learn.microsoft.com/en-us/windows/mixed-reality/design/typography)。實際可讀性取決於頭顯、視力和渲染解析度。

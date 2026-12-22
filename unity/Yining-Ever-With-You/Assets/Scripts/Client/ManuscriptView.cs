@@ -16,14 +16,13 @@ namespace Yining
         int page, flips, revisits, lastDay;
         string focus = "", lastFocus = "";
         bool probe;
-        Text bedButton, chairButton, followButton, warmth;
+        Text bedButton, chairButton, followButton;
         public bool Reading => page > 0;
 
         void BuildManuscript()
         {
             probe = Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") >= 0;
-            var tools = Rect(chat, "Draft", 475, -87, 250, 40, 1);
-            comicButton = Btn(tools, "翻畫稿   M", 59, 0, 148, Sea, ToggleManuscript);
+            comicButton = Btn(drawer, "翻畫稿", -79, 23, 148, Sea, () => { HideDrawer(); ToggleManuscript(); });
             comicTitle = comicButton.GetComponentInChildren<Text>();
             manuscript = Panel(chat, "請勿翻頁", -338, 14, 464, 390, Paper);
             Label(manuscript, "請 勿 翻 頁     /     沈 以 寧", -56, 164, 295, 35, 18, Ink, TextAnchor.MiddleLeft);
@@ -35,16 +34,14 @@ namespace Yining
             pageLabel = Label(manuscript, "", 0, -158, 176, 42, 16, Ink);
             previousPage = Btn(manuscript, "上一頁", -153, -157, 105, Ink, () => ReadPage(page - 1));
             nextPage = Btn(manuscript, "下一頁", 153, -157, 105, Plum, () => ReadPage(page + 1));
-            var seats = Rect(chat, "Seating", 534, -138, 182, 44, 1);
-            bedButton = Btn(seats, "坐床邊   B", 0, 0, 148, Ink,
-                () => controls.Sit("bed")).GetComponentInChildren<Text>();
-            chairButton = Btn(seats, "坐書桌椅   C", 0, -47, 148, Ink,
-                () => controls.Sit("chair")).GetComponentInChildren<Text>();
-            followButton = Btn(seats, "一起走   F", 0, -94, 148, Sea,
-                () => client.Room?.ToggleFollow()).GetComponentInChildren<Text>();
-            warmth = Label(Panel(seats, "Affinity", 0, -140, 148, 36, Ink), "", 0, 0, 142, 32, 16, Gold);
+            bedButton = Btn(drawer, "坐床邊", 79, 23, 148, Sea,
+                () => { HideDrawer(); controls.Sit("bed"); }).GetComponentInChildren<Text>();
+            chairButton = Btn(drawer, "坐書桌椅", -79, -27, 148, Sea,
+                () => { HideDrawer(); controls.Sit("chair"); }).GetComponentInChildren<Text>();
+            followButton = Btn(drawer, "一起走", 79, -27, 148, Sea,
+                () => { HideDrawer(); client.Room?.ToggleFollow(); }).GetComponentInChildren<Text>();
             client.Sense = Measure;
-            client.Offered += () => comicTitle.text = "看她的畫稿   M";
+            client.Offered += () => comicTitle.text = hardware ? "看她的畫稿" : "看她的畫稿   M";
             // A physical gaze anchor in the existing reading area, independent of the HUD.
             client.Manuscript = client.World.Find("comic")?.LookPoint;
             if (client.Manuscript)
@@ -76,6 +73,7 @@ namespace Yining
 
         public void ToggleManuscript()
         {
+            HideDrawer();
             if (Reading) CloseManuscript();
             else ReadPage(1);
         }
@@ -84,7 +82,7 @@ namespace Yining
         {
             page = 0;
             if (manuscript) manuscript.gameObject.SetActive(false);
-            if (comicTitle) comicTitle.text = "翻畫稿   M";
+            if (comicTitle) comicTitle.text = hardware ? "翻畫稿" : "翻畫稿   M";
         }
 
         public void ReadPage(int number)
@@ -133,7 +131,12 @@ namespace Yining
             bedButton.text = controls.Seat == "bed" ? "站起來   E" : "坐床邊   B";
             chairButton.text = controls.Seat == "chair" ? "站起來   E" : "坐書桌椅   C";
             followButton.text = client.Room && client.Room.Following ? "停下來   F" : "一起走   F";
-            warmth.text = $"親近  {client.Date.affinity * 100:F1}";
+            if (hardware)
+            {
+                bedButton.text = controls.Seat == "bed" ? "站起來" : "坐床邊";
+                chairButton.text = controls.Seat == "chair" ? "站起來" : "坐書桌椅";
+                followButton.text = client.Room && client.Room.Following ? "停下來" : "一起走";
+            }
             if (lastEdition != client.Date.edition)
             {
                 lastEdition = client.Date.edition;

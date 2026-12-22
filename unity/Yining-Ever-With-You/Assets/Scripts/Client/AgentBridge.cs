@@ -107,7 +107,7 @@ namespace Yining
                 new CancelRequest { profile_id = profile, session_id = session }, token);
 
         public Task<MemoryPage> Read(string profile, CancellationToken token) =>
-            Send<MemoryPage>("GET", "/v1/memories?profile_id=" + Escape(profile), null, token);
+            Send<MemoryPage>("GET", "/v1/memories?choices=true&profile_id=" + Escape(profile), null, token);
 
         public Task Correct(string profile, string id, string value, CancellationToken token) =>
             Send<object>("PATCH", "/v1/memories/" + Escape(id) + "?profile_id=" + Escape(profile),

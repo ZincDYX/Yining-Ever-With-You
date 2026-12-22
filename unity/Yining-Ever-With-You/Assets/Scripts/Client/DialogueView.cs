@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
+using Motif = Yining.PostcardArt.Motif;
 using UnityEngine.UI;
 
 namespace Yining
@@ -20,7 +22,7 @@ namespace Yining
         Button primary, secondary, finish;
         bool endingPrompt, resetting;
         public bool OnCover => dateScreen && dateScreen.gameObject.activeSelf;
-        public bool CanAttend => Ready && !BlocksMovement && !client.Busy && input.text.Length == 0 &&
+        public bool CanAttend => Ready && !BlocksMovement && !drawer.gameObject.activeSelf && !client.Busy && input.text.Length == 0 &&
             client.State != DialogueState.Review && (!debug || !debug.gameObject.activeSelf);
         InputField input, edit;
         Text subtitle, status, banner, target, info, details, count, prompt, listenText, cursor;
@@ -33,11 +35,26 @@ namespace Yining
         Text menuMessage;
         string seen, validation = "";
         readonly List<Button> buttons = new();
-        static readonly Color Ink = new(.12f, .13f, .18f, .95f);
-        static readonly Color Plum = new(.53f, .21f, .26f, 1);
-        static readonly Color Paper = new(1, .96f, .88f, 1);
-        static readonly Color Gold = new(1f, .8f, .57f, 1);
-        static readonly Color Sea = new(.19f, .39f, .38f, 1);
+        static readonly Color Ink = new Color32(39, 35, 59, 244);
+        static readonly Color Plum = new Color32(156, 53, 85, 255);
+        static readonly Color Paper = new Color32(255, 249, 239, 255);
+        static readonly Color Gold = new Color32(255, 201, 157, 255);
+        static readonly Color Sea = new Color32(68, 60, 99, 255);
+        static readonly Color Muted = new Color32(99, 81, 96, 255);
+        static readonly Color Blush = new Color32(243, 225, 218, 255);
+        Sprite round;
+        Texture2D corner;
+        Font heading;
+        PostcardArt reticle;
+        RectTransform card, drawer, speechBox, message;
+        Text activities, inputHint, sourceKind, stopText;
+        RectTransform keyboardHelp, controllerHelp, backdrop, fade;
+        Button hovered;
+        PointerEventData rayEvent;
+        Button stop, menuButton, journalButton;
+        bool hardware, latched;
+        string lastSent = "";
+
         public bool Ready { get; private set; }
         bool Modal => OnCover || memory.gameObject.activeSelf || pause.gameObject.activeSelf;
         public bool BlocksMovement => Ready && (input.isFocused || Modal);
@@ -59,6 +76,8 @@ namespace Yining
             }
             font = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft JhengHei UI", "Microsoft YaHei UI",
                 "Microsoft JhengHei", "Microsoft YaHei", "Noto Sans CJK TC", "Arial" }, 24);
+            heading = Font.CreateDynamicFontFromOSFont(new[] { "PMingLiU", "SimSun", "Microsoft JhengHei" }, 46);
+            MakeCorners();
             var node = new GameObject("Dialogue", typeof(RectTransform), typeof(Canvas),
                 typeof(CanvasScaler), typeof(GraphicRaycaster));
             root = node.GetComponent<RectTransform>();
@@ -68,9 +87,13 @@ namespace Yining
             var scaler = node.GetComponent<CanvasScaler>();
             scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
             scaler.referenceResolution = new Vector2(1280, 720);
-            scaler.matchWidthOrHeight = 0;
+            scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.Expand;
             BuildChat();
             BuildManuscript();
+            backdrop = Panel(root, "Dim", 0, 0, 0, 0, new Color(.07f, .04f, .13f, .42f));
+            backdrop.anchorMin = Vector2.zero;
+            backdrop.anchorMax = Vector2.one;
+            backdrop.gameObject.SetActive(false);
             BuildJournal();
             BuildMenu();
             if (Debug.isDebugBuild) BuildDebug();
@@ -90,11 +113,42 @@ namespace Yining
             return r;
         }
 
-        static RectTransform Panel(Transform parent, string name, float x, float y, float w, float h,
+        // One anti-aliased, nine-sliced corner for the whole interface.
+        void MakeCorners()
+        {
+            corner = new Texture2D(64, 64, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp };
+            for (int y = 0; y < 64; y++)
+                for (int x = 0; x < 64; x++)
+                {
+                    float dx = Mathf.Max(0, Mathf.Abs(x - 31.5f) - 10);
+                    float dy = Mathf.Max(0, Mathf.Abs(y - 31.5f) - 10);
+                    corner.SetPixel(x, y, new Color(1,1,1,Mathf.Clamp01(22.1f - Mathf.Sqrt(dx*dx + dy*dy))));
+                }
+            corner.Apply(false, true);
+            round = Sprite.Create(corner, new Rect(0,0,64,64), Vector2.one * .5f, 100, 0,
+                SpriteMeshType.FullRect, new Vector4(23,23,23,23));
+        }
+
+        PostcardArt Art(Transform parent, Motif type, float x, float y, Color color, float w = 32, float h = 32)
+        {
+            var art = Rect(parent, type.ToString(), x, y, w, h).gameObject.AddComponent<PostcardArt>();
+            art.raycastTarget = false;
+            art.Paint(type, color);
+            return art;
+        }
+
+        RectTransform Panel(Transform parent, string name, float x, float y, float w, float h,
             Color color, float anchor = .5f)
         {
             var t = Rect(parent, name, x, y, w, h, anchor);
-            t.gameObject.AddComponent<Image>().color = color;
+            var image = t.gameObject.AddComponent<Image>();
+            image.color = color;
+            if (w > 34 && h > 28)
+            {
+                image.sprite = round;
+                image.type = Image.Type.Sliced;
+                image.pixelsPerUnitMultiplier = h > 90 ? 1.35f : 1.12f;
+            }
             return t;
         }
 
@@ -114,11 +168,18 @@ namespace Yining
 
         Button Btn(Transform parent, string title, float x, float y, float w, Color background, Action run)
         {
-            var t = Panel(parent, title, x, y, w, 40, background);
+            var t = Panel(parent, title, x, y, w, 46, background);
             var button = t.gameObject.AddComponent<Button>();
             button.targetGraphic = t.GetComponent<Image>();
             button.navigation = new Navigation { mode = Navigation.Mode.None };
-            Label(t, title, 0, 0, w - 4, 36, 18, Paper);
+            var palette = button.colors;
+            palette.normalColor = Color.white;
+            palette.highlightedColor = new Color(1, .85f, .79f);
+            palette.pressedColor = new Color(.8f,.68f,.73f);
+            palette.disabledColor = new Color(.82f,.82f,.88f,.45f);
+            palette.fadeDuration = .1f;
+            button.colors = palette;
+            Label(t, title, 0, 0, w - 8, 40, 18, background == Blush ? Ink : Paper);
             button.onClick.AddListener(() => run());
             buttons.Add(button);
             return button;
@@ -126,7 +187,7 @@ namespace Yining
 
         InputField Field(Transform parent, string hint, float x, float y, int width)
         {
-            var box = Panel(parent, "Text entry", x, y, width, 40, Paper);
+            var box = Panel(parent, "Text entry", x, y, width, 46, Paper);
             var field = box.gameObject.AddComponent<InputField>();
             field.targetGraphic = box.GetComponent<Image>();
             field.textComponent = Label(box, "", 0, 0, width - 22, 36, 19, Ink, TextAnchor.MiddleLeft);
@@ -140,64 +201,131 @@ namespace Yining
             chat = Rect(root, "Play", 0, 0, 0, 0);
             chat.anchorMin = Vector2.zero;
             chat.anchorMax = Vector2.one;
-            var header = Panel(chat, "Mode", -388, -38, 464, 40, Ink, 1);
-            banner = Label(header, "", 0, 0, 442, 38, 15, Paper, TextAnchor.MiddleLeft);
-            var top = Rect(chat, "Tools", 496, -38, 248, 40, 1);
-            finish = Btn(top, "結束今天", -194, 0, 130, Plum, AskEnd);
-            dayLabel = Label(Panel(chat, "Visit", -388, -83, 464, 38, Ink, 1), "", 0, 0, 443, 36,
-                17, Gold, TextAnchor.MiddleLeft);
-            Btn(top, "記憶   F2", -62, 0, 116, Sea, ToggleMemory);
-            Btn(top, "選單   Esc", 62, 0, 116, Ink, ToggleMenu);
-            var bar = Panel(chat, "Conversation", 0, 74, 1060, 122, Ink, 0);
-            Label(bar, "沈以寧", -463, 27, 104, 40, 23, Gold);
-            subtitle = Label(bar, "", 0, 28, 788, 58, 20, Paper, TextAnchor.MiddleLeft);
+            fade = Art(chat, Motif.Shade, 0, 134, new Color(.075f,.06f,.14f,.63f), 0, 268).rectTransform;
+            fade.anchorMin = Vector2.zero;
+            fade.anchorMax = Vector2.right;
+
+            var visit = Panel(chat, "Visit", -514, -46, 196, 46, Ink, 1);
+            visit.GetComponent<Image>().raycastTarget = false;
+            Art(visit, Motif.Star, -72, 0, Gold);
+            dayLabel = Label(visit, "", 12, 1, 151, 40, 18, Paper);
+            banner = Label(Rect(chat, "Notice", -406, -103, 400, 40, 1), "", 0, 0, 400, 38, 17, Paper);
+            var top = Rect(chat, "Tools", 399, -46, 426, 46, 1);
+            activities = Btn(top, "一起做點什麼", -129, 0, 163, Plum, ToggleDrawer).GetComponentInChildren<Text>();
+            journalButton = Btn(top, "手記", 28, 0, 122, Ink, ToggleMemory);
+            menuButton = Btn(top, "選單", 158, 0, 115, Ink, ToggleMenu);
+            Icon(journalButton, Motif.Book);
+            Icon(menuButton, Motif.Menu);
+            drawer = Panel(chat, "Together", 435, -195, 356, 222, Paper, 1);
+            Label(drawer, "今天想做什麼？", -40, 77, 216, 36, 20, Plum, TextAnchor.MiddleLeft);
+            finish = Btn(drawer, "結束今天", 0, -76, 306, Plum, () => { HideDrawer(); AskEnd(); });
+            drawer.gameObject.SetActive(false);
+
+            speechBox = Panel(chat, "Conversation", 0, 145, 890, 92, Ink, 0);
+            speechBox.GetComponent<Image>().raycastTarget = false;
+            Art(speechBox, Motif.Star, -411, 17, Gold);
+            Label(speechBox, "以寧", -365, 18, 66, 36, 23, Gold);
+            status = Label(speechBox, "", -379, -17, 127, 32, 15, Paper);
+            Panel(speechBox, "Rule", -307, 0, 1, 52, new Color(1, .83f, .76f, .35f)).GetComponent<Image>().raycastTarget = false;
+            subtitle = Label(speechBox, "", 57, 0, 690, 82, 23, Paper, TextAnchor.MiddleLeft);
             subtitle.resizeTextForBestFit = true;
-            subtitle.resizeTextMinSize = 15;
-            subtitle.resizeTextMaxSize = 20;
-            status = Label(bar, "", 460, 28, 118, 50, 16, Gold);
-            input = Field(bar, "按住 V 說話，放開校對，Enter 送出。按 T 打字。", -156, -29, 714);
+            subtitle.resizeTextMinSize = 17;
+            subtitle.resizeTextMaxSize = 23;
+            var bar = Rect(chat, "Voice", 0, 56, 884, 60, 0);
+            input = Field(bar, "", -73, 0, 432);
+            inputHint = (Text)input.placeholder;
             input.onSubmit.AddListener(_ => Submit());
-            send = Btn(bar, "送出", 253, -29, 88, Plum, Submit);
-            listen = Btn(bar, "說話", 362, -29, 114, Sea, () =>
+            send = Btn(bar, "送出", 201, 0, 96, Sea, Submit);
+            listen = Btn(bar, "說話", -367, 0, 143, Plum, () =>
             {
                 if (client.State == DialogueState.Listening) client.EndListening();
                 else client.BeginListening();
             });
+            Icon(listen, Motif.Voice);
             listenText = listen.GetComponentInChildren<Text>();
-            Btn(bar, "打斷", 471, -29, 84, Plum, client.CancelTurn);
-            var selected = Panel(chat, "Selection", 0, -39, 206, 38, Ink, 1);
+            stop = Btn(bar, "打斷", 314, 0, 108, Ink, () =>
+            {
+                if (client.State == DialogueState.Review) input.text = "";
+                client.CancelTurn();
+            });
+            stopText = stop.GetComponentInChildren<Text>();
+            message = Rect(bar, "Compose", -47, 0, 1, 1);
+            input.transform.SetParent(message, false);
+            send.transform.SetParent(message, false);
+            listen.transform.SetParent(message, false);
+            stop.transform.SetParent(message, false);
+            message.anchoredPosition = new Vector2(94,0);
+            var selected = Panel(chat, "Selection", 0, -48, 294, 44, Ink, 1);
             selected.GetComponent<Image>().raycastTarget = false;
-            target = Label(selected, "", 0, 0, 198, 38, 17, Paper);
-            cursor = Label(root, "+", 0, 0, 40, 40, 28, Gold);
+            target = Label(selected, "", 0, 0, 273, 40, 18, Paper);
+            cursor = Label(root, "", 0, 0, 40, 40, 28, Gold);
+            reticle = Art(cursor.transform, Motif.Aim, 0, 0, Paper);
+        }
+
+        void Icon(Button button, Motif icon)
+        {
+            var text = button.GetComponentInChildren<Text>();
+            text.rectTransform.anchoredPosition = new Vector2(14, 0);
+            text.rectTransform.sizeDelta -= new Vector2(30, 0);
+            Art(button.transform, icon, -((RectTransform)button.transform).rect.width/2+27, 0, Gold);
+        }
+
+        void ToggleDrawer()
+        {
+            if (Modal) return;
+            bool show = !drawer.gameObject.activeSelf;
+            if (show) CloseManuscript();
+            drawer.gameObject.SetActive(show);
+            activities.text = show ? "收起" : "一起做點什麼";
+        }
+
+        void HideDrawer()
+        {
+            if (drawer && drawer.gameObject.activeSelf) ToggleDrawer();
         }
 
         void BuildDates()
         {
-            dateScreen = Panel(root, "Anniversary", 0, 0, 0, 0, new Color(.14f, .07f, .12f, .22f));
+            dateScreen = Panel(root, "Anniversary", 0, 0, 0, 0, new Color(.14f,.09f,.22f,.12f));
             dateScreen.anchorMin = Vector2.zero;
             dateScreen.anchorMax = Vector2.one;
-            var page = Panel(dateScreen, "Letter", -332, 0, 490, 494, new Color(.15f, .12f, .17f, .96f));
-            Panel(page, "Ribbon", -201, 225, 31, 44, Plum);
-            Panel(page, "Rule", 0, 87, 401, 1, new Color(1, .83f, .72f, .34f));
-            chapter = Label(page, "", 0, 159, 400, 30, 16, Gold, TextAnchor.MiddleLeft);
-            dateTitle = Label(page, "", 0, 119, 404, 62, 36, Paper, TextAnchor.MiddleLeft);
-            dateCopy = Label(page, "", 0, 17, 402, 131, 21, Paper, TextAnchor.MiddleLeft);
-            dateCopy.lineSpacing = 1.18f;
+            card = Rect(dateScreen, "Letter", -325, 0, 522, 582);
+            Panel(card, "Shadow", 5, -9, 530, 588, new Color(.12f,.07f,.22f,.32f));
+            Panel(card, "Stationery", 0, 0, 522, 582, Paper);
+            Art(card, Motif.Skyline, 0, 202, Color.white, 464, 122);
+            var tape = Panel(card, "Tape", 0, 282, 133, 30, new Color(.92f,.64f,.52f,.79f));
+            tape.localRotation = Quaternion.Euler(0,0,-4);
+            for (int i=-3;i<=3;i++) Art(tape, Motif.Star, i*17, 0, new Color(1,.96f,.84f,.68f)).rectTransform.localScale = Vector3.one*.39f;
+            chapter = Label(card, "", -36, 113, 384, 32, 16, Plum, TextAnchor.MiddleLeft);
+            Art(card, Motif.Star, 220, 112, Plum);
+            dateTitle = Label(card, "", 0, 67, 454, 68, 42, Ink, TextAnchor.MiddleLeft);
+            dateTitle.font = heading;
+            dateTitle.fontStyle = FontStyle.Bold;
+            dateTitle.resizeTextForBestFit = true;
+            dateTitle.resizeTextMinSize = 25;
+            dateTitle.resizeTextMaxSize = 42;
+            Panel(card, "Line", 0, 30, 451, 1, new Color(.56f,.25f,.28f,.35f));
+            dateCopy = Label(card, "", 0, -32, 451, 128, 20, Ink, TextAnchor.MiddleLeft);
+            dateCopy.lineSpacing = 1.04f;
             dateCopy.resizeTextForBestFit = true;
             dateCopy.resizeTextMinSize = 16;
-            dateCopy.resizeTextMaxSize = 21;
-            dateNote = Label(page, "", 0, -91, 402, 72, 16, Gold, TextAnchor.MiddleLeft);
-            primary = Btn(page, "開始約會", -99, -167, 201, Plum, () => _ = Advance());
-            secondary = Btn(page, "離開", 115, -167, 171, Sea, Secondary);
+            dateCopy.resizeTextMaxSize = 20;
+            dateNote = Label(card, "", 0, -125, 450, 68, 17, Muted, TextAnchor.MiddleLeft);
+            primary = Btn(card, "開始約會", -78, -201, 292, Plum, () => _ = Advance());
+            secondary = Btn(card, "離開", 157, -201, 136, Blush, Secondary);
+            primary.GetComponent<RectTransform>().sizeDelta = new Vector2(292,56);
+            secondary.GetComponent<RectTransform>().sizeDelta = new Vector2(136,56);
+            Art(primary.transform, Motif.Arrow, 111, 0, Paper);
             dateActionText = primary.GetComponentInChildren<Text>();
+            dateActionText.fontSize = 21;
             secondaryText = secondary.GetComponentInChildren<Text>();
-            Label(page, "Y I N I N G     /     E V E R   W I T H   Y O U", 0, -219, 403, 26, 12,
-                new Color(.84f,.73f,.72f), TextAnchor.MiddleLeft);
+            Label(card, "Y I N I N G       /       E V E R   W I T H   Y O U", 0,-258,452,26,13,Muted);
             dateScreen.gameObject.SetActive(false);
         }
 
         void Cover(bool visible)
         {
+            HideDrawer();
             dateScreen.gameObject.SetActive(visible);
             chat.gameObject.SetActive(!visible);
             cursor.transform.SetAsLastSibling();
@@ -230,11 +358,12 @@ namespace Yining
         {
             var date = client.Date;
             bool ended = date.phase == "ended" || date.phase == "finished";
-            chapter.text = date.day == 0 ? "PROLOGUE    /    一週年" : $"DATE   {date.day:00}    /    約會手記";
+            chapter.text = date.day == 0 ? "序章     /     在一起一週年" : $"約會手記     /     第 {date.day:00} 次";
             dateTitle.text = ended ? date.ending : date.day > 0 ? "繼續今天的約會" : "第一次到她家";
             dateCopy.text = date.day == 0 ? date.opening : date.line;
             dateNote.text = ended ? $"聽過 {date.stories} 件物品的故事。進度已保存在本機。" :
-                "準星停留或指向桌上的物品，聽她說故事。\n按住 V 說話，放開後確認文字再送出。";
+                CoverHint();
+            if (!ended && string.IsNullOrWhiteSpace(dateCopy.text)) dateCopy.text = "今天想從哪裡聊起？";
             dateActionText.text = date.phase switch { "new" => "開始約會", "playing" => "繼續約會",
                 "ended" => "下一次約會", _ => "重新開始" };
             secondaryText.text = "離開";
@@ -295,16 +424,34 @@ namespace Yining
 #endif
         }
 
+        string CoverHint() => hardware ?
+            "看向物品，或用右扳機指給她看。\n按住右握把說話，鬆開後確認文字。" :
+            "多看一眼，或點選房裡的物品，聽她說故事。\n按住 V 說話，鬆開後確認文字。";
+
         void BuildMenu()
         {
-            pause = Panel(root, "Pause", 0, 20, 690, 426, Ink);
-            Label(pause, "操作說明", 0, 158, 630, 58, 29, Gold);
-            Label(pause, "WASD 移動，右鍵轉向，Home 回到桌前。準星停留聽故事。\n左鍵指物，八秒內說「那個」。F6 切換模擬，空白鍵選取。\n按住 V 再放開，確認辨識文字後送出。按 T 可打字。\n試試「後來呢？」「再講一次」「我們約好下次一起看書」。\nPCVR 右扳機指物、握把說話，左搖桿轉向、左主鍵選單。",
-                0, 43, 606, 180, 19, Paper, TextAnchor.MiddleLeft);
-            Btn(pause, "繼續", -240, -109, 142, Sea, ToggleMenu);
-            Btn(pause, "管理記憶", -80, -109, 142, Sea, () => { ToggleMenu(); ToggleMemory(); });
-            Btn(pause, "重設存檔", 80, -109, 142, Plum, () => _ = ResetSave());
-            Btn(pause, "離開", 240, -109, 142, Plum, () =>
+            pause = Panel(root, "Pause", 0, 0, 720, 470, Paper);
+            Art(pause, Motif.Cat, 300, 184, Ink);
+            Label(pause, "稍微歇一下", -74, 180, 480, 57, 32, Ink, TextAnchor.MiddleLeft).font = heading;
+            Panel(pause, "Rule", 0, 143, 628, 1, Blush);
+            keyboardHelp = Rect(pause, "Keys", 0, 43, 628, 172);
+            HelpRow(keyboardHelp, -166, 65, "WASD", "移動　右鍵轉向");
+            HelpRow(keyboardHelp, -166, 22, "V", "按住說話，放開核對");
+            HelpRow(keyboardHelp, -166, -21, "T", "打字　Enter 送出");
+            HelpRow(keyboardHelp, -166, -64, "Esc", "返回或中止對話");
+            HelpRow(keyboardHelp, 164, 65, "B / C", "坐床邊或書桌椅");
+            HelpRow(keyboardHelp, 164, 22, "E / F", "站起來或一起走");
+            HelpRow(keyboardHelp, 164, -21, "M / F2", "翻畫稿或讀手記");
+            HelpRow(keyboardHelp, 164, -64, "Home", "回到桌前");
+            controllerHelp = Rect(pause, "Controllers", 0, 43, 628, 172);
+            HelpRow(controllerHelp, -166, 65, "右扳機", "指向物品或選擇按鈕", true);
+            HelpRow(controllerHelp, -166, 22, "右握把", "按住說話，放開後用扳機送出或重錄", true);
+            HelpRow(controllerHelp, -166, -21, "左搖桿", "左右撥動轉向", true);
+            HelpRow(controllerHelp, -166, -64, "左主鍵", "開關選單，或合上手記", true);
+            Btn(pause, "繼續約會", -240, -94, 148, Plum, ToggleMenu);
+            Btn(pause, "翻開手記", -80, -94, 148, Sea, () => { ToggleMenu(); ToggleMemory(); });
+            Btn(pause, "重設存檔", 80, -94, 148, Blush, () => _ = ResetSave());
+            Btn(pause, "離開遊戲", 240, -94, 148, Blush, () =>
             {
                 client.CancelTurn();
 #if UNITY_EDITOR
@@ -313,24 +460,50 @@ namespace Yining
                 Application.Quit();
 #endif
             });
-            menuMessage = Label(pause, "", 0, -170, 630, 42, 16, Gold);
+            menuMessage = Label(pause, "", 0, -174, 626, 82, 17, Muted, TextAnchor.MiddleLeft);
             pause.gameObject.SetActive(false);
+        }
+
+        void HelpRow(RectTransform parent, float x, float y, string key, string use, bool wide = false)
+        {
+            var cap = Panel(parent, key, x - 103, y, 82, 34, Blush);
+            Label(cap, key, 0, 0, 80, 32, 17, Plum);
+            Label(parent, use, x + (wide ? 221 : 49), y, wide ? 540 : 196, 40, 18, Ink, TextAnchor.MiddleLeft);
+        }
+
+        void ShowControls()
+        {
+            keyboardHelp.gameObject.SetActive(!hardware);
+            controllerHelp.gameObject.SetActive(hardware);
         }
 
         void BuildJournal()
         {
-            memory = Panel(root, "Memories", 0, 25, 764, 436, Ink);
-            Label(memory, "共同記憶", -270, 166, 174, 50, 27, Gold);
-            count = Label(memory, "", 0, 166, 180, 40, 17, Paper);
-            Btn(memory, "關閉", 301, 166, 110, Plum, ToggleMemory);
-            details = Label(memory, "", 0, 70, 680, 125, 18, Paper, TextAnchor.MiddleLeft);
-            edit = Field(memory, "新的偏好，例如紅茶", -83, -18, 515);
-            change = Btn(memory, "更正偏好", 262, -18, 149, Sea, () => _ = Load(index, value: edit.text));
-            back = Btn(memory, "上一筆", -263, -80, 148, Sea, () => Show(index - 1));
-            next = Btn(memory, "下一筆", -90, -80, 148, Sea, () => Show(index + 1));
-            remove = Btn(memory, "刪除這筆", 90, -80, 148, Plum, () => Confirm(false));
-            clear = Btn(memory, "清空記憶", 263, -80, 148, Plum, () => Confirm(true));
-            prompt = Label(memory, "", 0, -147, 704, 76, 17, Gold);
+            memory = Panel(root, "Memories", 0, 0, 776, 490, Paper);
+            Art(memory, Motif.Book, -327, 192, Plum);
+            Label(memory, "我們的手記", -191, 192, 207, 52, 30, Ink, TextAnchor.MiddleLeft).font = heading;
+            count = Label(memory, "", 50, 192, 193, 40, 18, Muted);
+            Btn(memory, "合上", 282, 192, 122, Sea, ToggleMemory);
+            var sheet = Panel(memory, "Entry", 0, 64, 690, 144, Blush);
+            sourceKind = Label(sheet, "", 0, 44, 640, 38, 17, Plum, TextAnchor.MiddleLeft);
+            details = Label(sheet, "", 0, -16, 640, 85, 21, Ink, TextAnchor.MiddleLeft);
+            details.resizeTextForBestFit = true;
+            details.resizeTextMinSize = 16;
+            details.resizeTextMaxSize = 21;
+            var correction = Rect(memory, "Correction", -89, -54, 514, 50);
+            Btn(correction, "上個", -207, 0, 98, Sea, () => PickChoice(-1));
+            Btn(correction, "下個", 207, 0, 98, Sea, () => PickChoice(1));
+            edit = Field(correction, "輸入正確的偏好", 0, 0, 292);
+            edit.GetComponent<Image>().color = Blush;
+            edit.textComponent.alignment = TextAnchor.MiddleCenter;
+            edit.onValueChanged.AddListener(value => change.interactable = items.Length > 0 &&
+                !string.IsNullOrWhiteSpace(value) && value.Trim() != items[index].value);
+            change = Btn(memory, "更正偏好", 266, -54, 156, Plum, () => _ = Load(index, value: edit.text));
+            back = Btn(memory, "上一筆", -267, -123, 154, Sea, () => Show(index - 1));
+            next = Btn(memory, "下一筆", -99, -123, 154, Sea, () => Show(index + 1));
+            remove = Btn(memory, "刪除這筆", 99, -123, 154, Blush, () => Confirm(false));
+            clear = Btn(memory, "清空記憶", 267, -123, 154, Blush, () => Confirm(true));
+            prompt = Label(memory, "", 0, -191, 682, 65, 17, Muted, TextAnchor.MiddleLeft);
             memory.gameObject.SetActive(false);
         }
 
@@ -362,8 +535,10 @@ namespace Yining
         string displayedTarget = "";
         void Submit()
         {
-            if (!Modal && client.SubmitReviewed(input.text, displayedTarget))
+            string submitted = input.text;
+            if (!Modal && client.SubmitReviewed(submitted, displayedTarget))
             {
+                lastSent = submitted;
                 input.text = "";
                 input.DeactivateInputField();
                 EventSystem.current?.SetSelectedGameObject(null);
@@ -392,8 +567,12 @@ namespace Yining
             if (memory.gameObject.activeSelf) { ToggleMemory(); return; }
             if (debug) debug.gameObject.SetActive(false);
             if (client.Busy) client.CancelTurn();
+            HideDrawer();
+            CloseManuscript();
             resetPending = false;
-            menuMessage.text = "選單開啟期間暫停輸入與移動，場景仍持續運作。";
+            ShowControls();
+            menuMessage.text = "看著物品停一會兒，或指給她看，再問「那個呢？」";
+            if (controls.Notice != "") menuMessage.text += "\n" + controls.Notice;
             pause.gameObject.SetActive(!pause.gameObject.activeSelf);
         }
 
@@ -412,6 +591,7 @@ namespace Yining
         {
             if (OnCover || client.Busy || pause.gameObject.activeSelf) return;
             if (debug) debug.gameObject.SetActive(false);
+            HideDrawer();
             memory.gameObject.SetActive(!memory.gameObject.activeSelf);
             CloseManuscript();
             items = Array.Empty<MemoryItem>();
@@ -426,7 +606,7 @@ namespace Yining
             Show(0);
             input.text = "";
             subtitle.text = "";
-            seen = "";
+            lastSent = seen = "";
         }
 
         async Task Load(int wanted, string value = null, bool confirm = false, bool all = false)
@@ -436,9 +616,17 @@ namespace Yining
             prompt.text = "讀取中…";
             var rows = await client.Memories(id, value, confirm, all);
             if (!this || !memory.gameObject.activeSelf) return;
-            items = rows ?? Array.Empty<MemoryItem>();
+            if (rows != null)
+                items = Array.FindAll(rows, row => row.kind != "reflection" && row.source_kind != "date");
+            else if (value != null && items.Length > 0)
+            {
+                prompt.text = client.Error;
+                return;
+            }
+            else items = Array.Empty<MemoryItem>();
             Show(wanted);
             if (rows == null) prompt.text = client.Error;
+            else if (value != null) prompt.text = "已更正。下次見面也會記得。";
         }
 
         void Confirm(bool all)
@@ -453,6 +641,18 @@ namespace Yining
             }
         }
 
+        void PickChoice(int step)
+        {
+            if (client.Busy || items.Length == 0) return;
+            var row = items[index];
+            if (row.choices == null || row.choices.Length == 0) return;
+            int current = Array.IndexOf(row.choices, edit.text);
+            if (current < 0) current = Array.IndexOf(row.choices, row.value);
+            edit.text = row.choices[(Math.Max(0, current) + step + row.choices.Length) % row.choices.Length];
+            confirming = false;
+            prompt.text = "選好後按「更正偏好」。以後就照新的喜好。";
+        }
+
         void Show(int wanted)
         {
             confirming = false;
@@ -465,19 +665,38 @@ namespace Yining
             clear.interactable = any;
             edit.text = "";
             bool editable = any && items[index].kind == "preference";
-            change.interactable = edit.interactable = editable;
-            details.text = "目前沒有記憶";
-            prompt.text = editable ? "只更正已知的偏好。原本的錯誤內容不當成往事。" : "已發生的事件可以刪除。";
+            edit.interactable = editable;
+            if (editable) edit.text = items[index].value;
+            change.interactable = false;
+            edit.transform.parent.gameObject.SetActive(editable);
+            change.gameObject.SetActive(editable);
+            sourceKind.text = "還沒有寫下來的事";
+            details.text = "聊聊喜歡的東西，或一起看看房裡的物品吧。";
+            prompt.text = !any ? "" : editable ? "更正後以新偏好為準，原本的錯誤不會被當成往事。" :
+                "可以移除這筆內容。清空記憶會一併移除其他記錄。";
             if (!any) return;
             var row = items[index];
-            details.text = (string.IsNullOrEmpty(row.content) ? row.value : row.content) + "\n" +
-                row.source_kind + "    " + row.created_at + "    " + row.status +
-                (string.IsNullOrEmpty(row.expires_at) ? "" : "\n有效至 " + row.expires_at);
+            string category = row.kind switch
+            {
+                "preference" => "你說的喜好", "episode" => "一起做過的事",
+                "hypothesis" => "還不確定", "relationship" => "相處片段",
+                "note" when row.source_kind == "reported_statement" => "你提過的人",
+                _ => "你說過的事"
+            };
+            string stamp = DateTimeOffset.TryParse(row.created_at, out var time) ?
+                time.ToLocalTime().ToString("yyyy / MM / dd    HH:mm") : "";
+            sourceKind.text = category + "     " + stamp;
+            if (DateTimeOffset.TryParse(row.expires_at, out var expiry))
+                sourceKind.text += "     有效至 " + expiry.ToLocalTime().ToString("MM/dd HH:mm");
+            details.text = editable ? "你喜歡的是「" + row.value + "」。" :
+                string.IsNullOrEmpty(row.content) ? row.value : row.content;
         }
 
         void LateUpdate()
         {
             if (!Ready) return;
+            chat.gameObject.SetActive(!Modal);
+            backdrop.gameObject.SetActive(!hardware && (memory.gameObject.activeSelf || pause.gameObject.activeSelf));
             UpdateAwareness();
             string state = client.State switch
             {
@@ -486,18 +705,42 @@ namespace Yining
                 DialogueState.Speaking => "說話中", DialogueState.Acting => "互動中",
                 DialogueState.Recovery => "可重試", _ => "待機"
             };
-            banner.text = "YINING  /  " + controls.Mode + "   " + client.SpeechLabel + "   " +
-                (controls.Notice != "" ? controls.Notice : client.Provider);
+            banner.text = controls.Notice;
+            bool review = client.State == DialogueState.Review;
+            bool failed = client.State == DialogueState.Recovery;
+            if (failed && lastSent != "" && input.text.Length == 0)
+            {
+                input.text = lastSent;
+                lastSent = "";
+            }
+            if (!client.Busy && !failed && !review) lastSent = "";
+            inputHint.text = hardware ? "按住右握把說話，鬆開後確認" : "按住 V 說話，或按 T 打字";
+            if (review && !input.isFocused && !Modal && Keyboard.current?.enterKey.wasPressedThisFrame == true)
+                Submit();
+            stop.gameObject.SetActive(client.Busy || review);
+            stopText.text = review ? "取消" : "打斷";
+            message.anchoredPosition = new Vector2(stop.gameObject.activeSelf ? 35 : 94, 0);
+            speechBox.gameObject.SetActive(client.Error != "" || client.Subtitle != "" || client.Busy || review);
+            if (hardware && Modal != latched) SetPanelPose();
+            reticle.enabled = cursor.enabled;
+            reticle.Paint(Motif.Aim, Paper, hardware ? (hovered ? 1 : 0) : controls.Attention);
             status.text = client.SubtitleOnly ? state + "\n僅字幕" : state;
-            subtitle.text = client.Error != "" ? client.Error : client.Subtitle;
-            if (client.State == DialogueState.Listening && seen != "" && input.text == seen) input.text = "";
-            if (client.State == DialogueState.Review && seen != client.Transcript) input.text = client.Transcript;
+            subtitle.text = client.Error != "" ? client.Error : client.State switch
+            {
+                DialogueState.Listening => hardware ? "正在聽，說完鬆開握把。" : "正在聽，說完鬆開 V 或點「結束」。",
+                DialogueState.Recognizing => "正在辨識剛才的話…",
+                DialogueState.Review => "看看下方的文字。沒問題就送出，也可以重錄。",
+                DialogueState.Thinking => "…",
+                _ => client.Subtitle
+            };
+            if (seen != "" && client.Transcript == "" && input.text == seen) input.text = "";
+            if (review && seen != client.Transcript) input.text = client.Transcript;
             seen = client.Transcript;
             input.interactable = (!client.Busy || client.Ambient) && !Modal;
-            send.interactable = !client.Busy && !Modal;
+            send.interactable = !client.Busy && !Modal && !string.IsNullOrWhiteSpace(input.text);
             listen.interactable = !Modal && (!client.Busy || client.Ambient || client.State == DialogueState.Speaking || client.State == DialogueState.Listening);
             listenText.text = client.State == DialogueState.Listening ? "結束" :
-                client.State == DialogueState.Review ? "重試" : "說話   V";
+                client.State == DialogueState.Review ? "重錄" : hardware ? "說話" : "說話   V";
             var world = client.World;
             bool reviewing = client.State == DialogueState.Review && world.HasPendingVoiceContext;
             RoomItem item = world.Find(reviewing ? world.VoiceLockedTarget : world.Selected);
@@ -510,36 +753,57 @@ namespace Yining
             var date = client.Date;
             finish.interactable = date?.phase == "playing" && !client.Busy && !Modal;
             dayLabel.transform.parent.gameObject.SetActive(date != null);
-            if (date != null)
+            if (date != null) dayLabel.text = $"第 {date.day:00} 次約會";
+            if (!hardware)
             {
-                string feeling = date.mood < .45f ? "低落" : date.mood < .7f ? "有些在意" :
-                    date.mood > .88f ? "愉快" : "自在";
-                dayLabel.text = $"第 {date.day} 次約會     /     {feeling}     /     聽過 {date.stories} 件物品的故事";
+                cursor.enabled = !Modal && !Reading && date != null;
+                reticle.enabled = cursor.enabled;
             }
-            cursor.text = controls.Attention > 0 ? $"{controls.Attention * 100:0}" : "·";
-            if (!controls.Hardware) cursor.enabled = !Modal && date != null;
             if (debug && debug.gameObject.activeSelf)
-                info.text = $"{client.LastTargetId}   {client.LastActionStatus}    r{client.WorldRevision}   {validation}\n" +
+                info.text = $"{controls.Mode}  {client.SpeechLabel}  {client.Provider}\n{client.LastTargetId}   {client.LastActionStatus}    r{client.WorldRevision}   {validation}\n" +
                     $"point_at / inspect / look_at / toggle\n{client.DebugInfo}";
         }
 
         public void SetHardware(bool active)
         {
             if (!Ready) return;
+            hardware = active;
+            // Desktop dimming covers a screen. In the headset it would be a
+            // conspicuous floating rectangle extending beyond the actual page.
+            dateScreen.GetComponent<Image>().enabled = !active;
+            fade.gameObject.SetActive(!active);
+            ShowControls();
+            Hover(null);
             if (active)
             {
                 canvas.renderMode = RenderMode.WorldSpace;
                 canvas.worldCamera = view;
-                root.SetParent(view.transform, false);
                 root.sizeDelta = new Vector2(1280, 720);
-                root.localScale = Vector3.one * .00086f;
-                root.SetLocalPositionAndRotation(Vector3.forward * .94f, Quaternion.identity);
+                SetPanelPose();
             }
             else
             {
+                latched = false;
                 root.SetParent(transform, false);
+                root.localScale = Vector3.one;
+                root.localRotation = Quaternion.identity;
                 canvas.renderMode = RenderMode.ScreenSpaceOverlay;
             }
+            card.anchoredPosition = new Vector2(active ? 0 : -325, 0);
+            comicTitle.text = active ? "翻畫稿" : "翻畫稿   M";
+            if (OnCover && !endingPrompt && !resetting && (client.Date?.phase is "playing" or "new"))
+                dateNote.text = CoverHint();
+        }
+
+        void SetPanelPose()
+        {
+            // Freeze a modal in the room so turning one's head can scan the
+            // page. The small in-game HUD continues to follow the headset.
+            latched = Modal;
+            root.SetParent(view.transform, false);
+            root.localScale = Vector3.one * .00118f;
+            root.SetLocalPositionAndRotation(Vector3.forward * 1.25f, Quaternion.identity);
+            if (latched) root.SetParent(transform, true);
         }
 
         // WH/Pointer v1. Keep hover feedback separate from the confirmed selection.
@@ -549,9 +813,13 @@ namespace Yining
         public void WHAimHint(string label)
         {
             if (!Ready || !root) return;
-            if (label == null)
+            if (label == null || label == "未瞄準物品" || label == "介面" || Modal)
             {
-                if (cursor) cursor.enabled = false;
+                if (cursor && label == null)
+                {
+                    cursor.enabled = false;
+                    Hover(null);
+                }
                 if (whAimText) whAimText.transform.parent.gameObject.SetActive(false);
                 whLastAim = null;
                 return;
@@ -573,26 +841,46 @@ namespace Yining
         public bool PointAtUI(Ray ray, bool click, out float distance)
         {
             cursor.enabled = false;
-            if (!new Plane(root.forward, root.position).Raycast(ray, out distance)) return false;
+            if (!new Plane(root.forward, root.position).Raycast(ray, out distance))
+            {
+                Hover(null);
+                return false;
+            }
             var point = ray.GetPoint(distance);
             for (int i = buttons.Count - 1; i >= 0; i--)
             {
                 var button = buttons[i];
                 if (!button.isActiveAndEnabled || !button.interactable) continue;
+                if (Modal && !button.transform.IsChildOf(OnCover ? dateScreen :
+                    memory.gameObject.activeSelf ? memory : pause)) continue;
                 var rect = (RectTransform)button.transform;
                 if (!rect.rect.Contains(rect.InverseTransformPoint(point))) continue;
                 cursor.enabled = true;
                 cursor.rectTransform.position = point;
+                Hover(button);
                 if (click) button.onClick.Invoke();
                 return true;
             }
+            Hover(null);
             return false;
+        }
+
+        void Hover(Button button)
+        {
+            if (hovered == button || !EventSystem.current) return;
+            rayEvent ??= new PointerEventData(EventSystem.current);
+            if (hovered) hovered.OnPointerExit(rayEvent);
+            hovered = button;
+            if (hovered) hovered.OnPointerEnter(rayEvent);
         }
 
         void OnDestroy()
         {
             if (client) client.Cleared -= ResetView;
             if (font) Destroy(font);
+            if (heading) Destroy(heading);
+            if (round) Destroy(round);
+            if (corner) Destroy(corner);
         }
     }
 }

@@ -525,7 +525,7 @@ namespace Yining
             speech.Playback += OnPlayback;
             try
             {
-                if (speech != mock && !speech.Supports(request.Locale, request.VoiceProfile))
+                if (speech is not MockSpeech && !speech.Supports(request.Locale, request.VoiceProfile))
                     throw new AgentException("語音設定不可用");
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
