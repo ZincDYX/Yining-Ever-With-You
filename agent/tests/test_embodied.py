@@ -929,6 +929,8 @@ def test_time_scope_never_receives_an_obsolete_value_as_a_hint(game):
 
 @pytest.mark.parametrize("numbers,accepted", [
     ([.8,.6,.7,.2,.8,.3,.1,.4,.1,.0,.0,.0,.0,.0,.0,.0], True),
+    ([.8,.6,.7,.2,.8,.3,.1,.4,.1,0,0,0,0,0,0,0], True),
+    ([.8,.6,.7,.2,.8,.3,.1,.4,.1,0,0,0,0,0,0,False], False),
     ([.8,6,7,2,8,3,1,4,1,0,0,0,0,0,0,0], False),
 ])
 def test_normalized_affect_does_not_drop_an_independent_factual_update(game, numbers, accepted):

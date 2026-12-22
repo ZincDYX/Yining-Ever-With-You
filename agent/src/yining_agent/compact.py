@@ -230,7 +230,10 @@ page_choice 只在明示對漫畫留白的取捨時給 keep 或 revise。注意�
         # Some compact models encode the entire vector as normalized
         # floats. Accept only an unambiguous unit vector, never mixed scales.
         vector = dims + shifts
-        if all(type(v) is float and -1 <= v <= 1 for v in vector) and any(0 < abs(v) < 1 for v in vector):
+        # JSON 0 and 0.0 are identical on either scale. A nonzero integer
+        # beside a fractional value is ambiguous and must still be rejected.
+        unit = all((type(v) is float and -1 <= v <= 1) or (type(v) is int and v == 0) for v in vector)
+        if unit and any(0 < abs(v) < 1 for v in vector):
             dims = [round(v * 9) for v in dims]
             shifts = [round(v * 9) for v in shifts]
         if not all(type(v) is int for v in dims + shifts):
