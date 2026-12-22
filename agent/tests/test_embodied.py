@@ -1040,3 +1040,81 @@ def test_silent_attention_cannot_redirect_a_different_target(game, target, expec
     assert bool(plan["actions"]) is expected
     if expected:
         assert plan["actions"][0]["target_id"] == "book_01"
+
+
+
+@pytest.mark.parametrize("delivery", ["complete", "cut", "missing", "disabled"])
+def test_phrasing_depends_on_receipt_and_consent(game, delivery):
+    actor, client, play, who = game
+    line = "星期天想去哪裡走走？"
+    actor.notes = delivery != "disabled"
+    result = play(line, delivery=delivery in ("complete", "disabled"))
+    if delivery == "cut":
+        body = dict(who, turn_id=result["turn_id"], complete=False, characters=2)
+        assert client.post("/v1/presentation", json=body).json()["accepted"]
+    tomorrow(client, who)
+    play(line, day=2)
+    packet = actor.calls[-1][1]
+    assert not packet["evidence"] and not packet["recent"]
+    expected = [result["speech_before"]] if delivery == "complete" else []
+    assert packet["avoid_phrasing"] == expected
+    play("你想聊點什麼？", day=2)
+    assert not actor.calls[-1][1]["avoid_phrasing"]
+
+
+def test_forgetting_also_removes_phrasing(game):
+    actor, client, play, who = game
+    play("想不想去散步？")
+    data = dict(profile_id=who["profile_id"], confirm=True)
+    assert client.post("/v1/memories/clear", json=data).is_success
+    play("想不想去散步？")
+    assert not actor.calls[-1][1]["avoid_phrasing"]
+
+
+def test_old_and_new_self_report_have_distinct_time_scopes(game):
+    actor, client, play, who = game
+    actor.read.update(change="add", subject="水果")
+    play("我愛吃楊桃")
+    tomorrow(client, who)
+    actor.read.update(change="update")
+    play("我現在改吃青梅了", day=2)
+    actor.read.update(speaker="question", change="none", historical=True)
+    play("我原本愛吃哪種水果？", day=2)
+    evidence = actor.calls[-1][1]["evidence"]
+    assert any("楊桃" in e["content"] and e["status"] == "superseded" for e in evidence)
+    actor.read.update(historical=False)
+    play("那現在呢？", day=2)
+    evidence = actor.calls[-1][1]["evidence"]
+    assert all("楊桃" not in e["content"] for e in evidence)
+    assert any("青梅" in e["content"] for e in evidence)
+
+
+def test_model_turning_points_survive_unrelated_dates_and_clear(game):
+    actor, client, play, who = game
+    actor.read.update(event="care", feeling=feeling(sadness=7, persistence=8))
+    play("我把晚餐留給你了")
+    actor.read.update(event="none", feeling=feeling())
+    for day in range(1, 31):
+        assert client.post("/v1/dates", json=dict(who, day=day, command="end")).is_success
+        who["session_id"] = "visit" + str(day + 1)
+        assert client.post("/v1/dates", json=dict(who, day=day, command="next")).is_success
+    play("你好呀", day=31)
+    arc = actor.calls[-1][1]["continuity"]["arc"]
+    assert len(arc) == 1 and arc[0]["day"] == 1
+    assert "晚餐" in arc[0]["source"] and arc[0]["shift"] == {"sadness": 7}
+    assert "last_visit" not in actor.calls[-1][1]["continuity"]
+    assert client.post("/v1/memories/clear", json=dict(profile_id=who["profile_id"], confirm=True)).is_success
+    play("又見面了", day=31)
+    assert actor.calls[-1][1]["continuity"]["arc"] == []
+
+
+def test_bounded_affect_can_reverse_after_many_positive_impulses(game):
+    actor, client, play, _ = game
+    actor.read.update(feeling=feeling(joy=8, persistence=5))
+    for i in range(8):
+        play(f"今天收到第{i}封信")
+    high = state(client)
+    assert 0 < high["affect"]["joy"] < 1
+    actor.read.update(feeling=feeling(joy=-8, persistence=3))
+    play("有封信寄錯了")
+    assert state(client)["affect"]["joy"] < high["affect"]["joy"]

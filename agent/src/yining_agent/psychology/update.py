@@ -13,6 +13,11 @@ def _clip(value: float) -> float:
     return min(1.0, max(0.0, value))
 
 
+def _move(value: float, impulse: float) -> float:
+    """Integrate a signed change into remaining range, without hard saturation."""
+    return _clip(value + impulse * (1 - value if impulse > 0 else value))
+
+
 class StateUpdater:
     def __init__(self, config: PsychologyConfig = DEFAULT):
         self.config = config
@@ -102,15 +107,20 @@ class StateUpdater:
             affect = dict(state.affect)
             step = g.max_affect_delta * event.intensity / 9
             for axis in ("joy", "anger", "sadness", "anxiety", "calmness", "relief"):
-                affect[axis] = _clip(affect[axis] + step * getattr(feeling, axis))
-            affect["positive_affect"] = _clip(affect["positive_affect"] + step * feeling.joy)
+                affect[axis] = _move(affect[axis], step * getattr(feeling, axis))
+            affect["positive_affect"] = _move(affect["positive_affect"], step * feeling.joy)
             distress = (feeling.anger + feeling.anxiety + feeling.sadness) / 3
-            affect["negative_affect"] = _clip(affect["negative_affect"] + step * distress)
+            affect["negative_affect"] = _move(affect["negative_affect"], step * distress)
             updated = self._next(state, state.updated_at, relation, affect, event.event_id)
             # One physically witnessed opportunity per visit, separate from trust.
             affinity = state.affinity + (feeling.closeness / 180 if event.beside else 0)
+            # A flat reading cannot refresh yesterday's emotion. A new
+            # appraisal can displace it in proportion to its own intensity.
+            persistence = state.persistence
+            if event.intensity and affect != state.affect:
+                persistence = max(feeling.persistence / 9, persistence * (1 - event.intensity))
             return updated.model_copy(update=dict(affinity=_clip(affinity), model_affect=True,
-                persistence=max(feeling.persistence / 9, state.persistence * (1 - event.intensity))))
+                                                   persistence=persistence))
         if state.model_affect:
             # A later execution receipt can establish an objective fact,
             # but it contains no new first-person emotional reading.

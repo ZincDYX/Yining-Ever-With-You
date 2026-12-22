@@ -84,7 +84,7 @@ page_choice 只在明示對漫畫留白的取捨時給 keep 或 revise。注意�
                     狀態=packet["state"], 上回餘韻=packet["continuity"]["persistence"],
                     最近=packet["recent"][-3:], 現場=scene["senses"], 約會日=scene["day"],
                     私人打算僅供參考=packet["plans_not_facts"]["current"].get("goal", ""),
-                    已有關係紀錄=relationships,
+                    已有關係紀錄=relationships, 關係歷程=packet["continuity"].get("arc", []),
                     玩家此刻=player or None)
         # On an explicitly batched worker keep the critical path as short
         # as the longest of three independent readings. A plain text endpoint
@@ -165,6 +165,7 @@ page_choice 只在明示對漫畫留白的取捨時給 keep 或 revise。注意�
                                               "輸出兩個各含8個整數的 JSON 陣列，放進同一個外層陣列")
                 return unpack(await request(message + "\n" + retry, body, limit + 80), size)
 
+        moment = False
         claims = []
         speaker, event, confidence, op, preference, historical, action, target, page, topic = (
             "unclear", "none", 0, "none", "", False, "none", "", "none", "")
@@ -185,6 +186,11 @@ page_choice 只在明示對漫畫留白的取捨時給 keep 或 revise。注意�
                         or (len(items) == 5 and items[3] not in ("書", "飲料", "飲品", "音樂"))):
                     raise ValueError("invalid_personal_preference")
                 speaker, confidence, preference = "self", items[1], items[2]
+            elif (joint and isinstance(items, list) and len(items) == 3 and items[0] == "moment"
+                  and isinstance(items[2], str) and type(items[1]) in (int, float)
+                  and items[1] >= .9 and player and "我" in player):
+                moment = True
+                speaker, confidence, topic, op = "self", items[1], items[2], "add"
             elif joint and items == []:
                 speaker, confidence = "question", 1
             elif joint and items == ["chat"]:
@@ -273,12 +279,15 @@ page_choice 只在明示對漫畫留白的取捨時給 keep 或 revise。注意�
         if split and len(shifts) == 8:
             keys.append("relief")
         axes = ["relevance", "valence", "certainty", "agency", "coping", "intensity", "threat", "reserve"]
-        return schema(speaker=speaker, event=event, quote=player, confidence=confidence, claims=claims,
+        reading = schema(speaker=speaker, event=event, quote=player, confidence=confidence, claims=claims,
                       change=op, fact=preference if speaker == "self" and preference in packet["vocabulary"] else "",
                       subject=topic, search=topic, historical=historical, action=action, target=target,
                       page_choice=page, belief=belief, goal=goal, open_question=pending,
                       feeling=dict(zip(keys, shifts, strict=True)),
                       **dict(zip(axes, (v / 9 for v in dims), strict=True)))
+
+        reading._personal_moment = moment
+        return reading
 
     if name == "Review":
         # The verifier sees the same evidence, without treating an unverified

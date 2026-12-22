@@ -21,7 +21,7 @@ def current(records, now, notes, *, include_old=False):
             if (notes or m.kind != "note") and m.valid_from <= now
             and (not m.expires_at or m.expires_at > now)
             and (m.status == "active" or (
-                include_old and (m.kind == "preference" or m.report is not None)
+                include_old and (m.kind == "preference" or m.kind == "note" and notes)
                 and m.status == "superseded" and m.expires_at is None))]
 
 

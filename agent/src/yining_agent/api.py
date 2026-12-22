@@ -185,7 +185,9 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
 
     @app.post("/v1/presentation")
     def presentation(body: Presentation):
-        return {"accepted": core.dialogue.working.present(body)}
+        with store.transaction() as db:
+            remember = core.mode == "FullSystem" and getattr(core.provider, "notes", False)
+            return {"accepted": core.dialogue.working.present(body, db if remember else None)}
 
     @app.post("/v1/dates/heard")
     def confirm_line(body: Heard):
@@ -240,9 +242,17 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             return core.psy.state(db, profile_id)
 
     @app.get("/v1/memories")
-    def memories(profile_id: Id, history: bool = False):
+    def memories(profile_id: Id, history: bool = False, choices: bool = False):
         with store.transaction() as db:
-            return {"items": store.list(db, profile_id, history)}
+            items = store.list(db, profile_id, history)
+            if not choices:
+                return {"items": items}
+            # Keep the controller picker in sync with the same policy used by PATCH.
+            return {"items": [
+                {**row.model_dump(mode="json"), "choices": store.policy.values.get(row.key, [])}
+                if row.kind == "preference" and row.status == "active" else row
+                for row in items
+            ]}
 
     @app.patch("/v1/memories/{memory_id}")
     def correct(memory_id: Id, profile_id: Id, body: Edit):

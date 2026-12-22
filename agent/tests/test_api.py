@@ -47,6 +47,17 @@ MEM = "/v1/memories?profile_id=fixture"
 RESULT = "/v1/actions/results"
 
 
+def test_controller_choices_match_preference_type(client):
+    send(client, "我喜歡喝烏龍茶")
+    assert "choices" not in client.get(MEM).json()["items"][0]
+    item = client.get(MEM + "&choices=true").json()["items"][0]
+    assert "紅茶" in item["choices"] and "漫畫" not in item["choices"]
+    url = f"/v1/memories/{item['id']}?profile_id=fixture"
+    assert client.patch(url, json={"value": "漫畫"}).status_code == 422
+    assert client.patch(url, json={"value": "紅茶"}).is_success
+    assert client.get(MEM + "&choices=true").json()["items"][0]["value"] == "紅茶"
+
+
 def test_idempotence_scope_and_erasure(client):
     req = request("我喜歡喝烏龍茶")
     first = client.post("/v1/turns", json=req).json()

@@ -161,6 +161,11 @@ def verify_owners(speech, candidates, decision):
 def verify_values(speech, refs, candidates):
     """Reject a recalled value from the wrong version, even with extra valid citations."""
     selected = [candidates[int(ref[1:])] for ref in refs]
+    # Open-ended personal notes are verbatim player quotations. Unlike a
+    # reported statement, the speaker of "I" cannot be the character here.
+    if (selected and all(m.kind == "note" and not m.report and m.key.startswith("topic_") for m in selected)
+            and "我" in speech and not any(p in speech for p in ("你", "妳"))):
+        raise ValueError("wrong_speaker")
     aliases = semantic.POLICY.aliases
     values = {m.value for m in selected if m.kind == "preference"}
     values.update(m.report.preference for m in selected if m.report and m.report.preference)

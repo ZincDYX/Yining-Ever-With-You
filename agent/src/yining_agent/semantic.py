@@ -227,7 +227,7 @@ def reply(reaction, decision, records, player="", *, cited_canon=False):
     if echoes_player(line, player):
         raise ValueError("echoed_input")
     if (len(line) > 140 or not re.search("[一-鿿]", line) or FORBIDDEN.search(line)
-            or INSTRUCTION.search(line) or re.search(r"\b[mc]\d+\b", line)
+            or INSTRUCTION.search(line) or re.search(r"(?<![a-zA-Z0-9])[mce]\d+(?![a-zA-Z0-9])", line)
             or (decision.action and re.search(r"已經|已经|好了|完成|打開了|關了", line))):
         raise ValueError("untrusted_speech")
     cited = [records[int(ref[1:])] for ref in reaction.refs]

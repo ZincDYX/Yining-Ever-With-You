@@ -1,12 +1,80 @@
 """Bounded speech history, curated active intentions and provenance-aware retrieval."""
 from collections import OrderedDict, deque
+from hashlib import blake2s
+import json
 from threading import RLock
 from time import monotonic
 
 from . import semantic
-from .story import ACTIVE
+from .story import ACTIVE, norm
 from .memory.models import Perspective, MemoryRecord
 from .memory.store import _id, _write
+
+
+def _compact(text):
+    return "".join(c for c in norm(text) if c.isalnum())
+
+
+def _cue(text):
+    # Local equality lookup only. Never send this index to a provider.
+    return blake2s(_compact(text[:360]).encode(), digest_size=16).hexdigest()
+
+
+def index_delivery(db, receipt, revision, player):
+    """Index the existing plan only. No additional copy of the dialogue."""
+    profile = receipt.profile_id
+    db.execute("""INSERT OR IGNORE INTO delivered
+                  SELECT profile,turn,?,? FROM turns
+                  WHERE profile=? AND session=? AND turn=? AND status='done' AND plan IS NOT NULL""",
+               (revision, _cue(player), profile, receipt.session_id, receipt.turn_id))
+    db.execute("""DELETE FROM delivered WHERE profile=? AND rowid NOT IN
+                  (SELECT rowid FROM delivered WHERE profile=? ORDER BY rowid DESC LIMIT 96)""",
+               (profile, profile))
+
+
+def phrasing(db, req):
+    """Only reuse uncited speech as negative examples for the same prompt.
+    Unrelated replies stay local, for duplicate detection, never for grounding.
+    """
+    cue = _cue(req.input.text)
+    previous, same = [], []
+    for key, raw in db.execute("""SELECT d.cue,t.plan FROM delivered d JOIN turns t
+             ON t.profile=d.profile AND t.turn=d.turn
+             WHERE d.profile=? AND d.revision=? AND t.status='done' AND t.plan IS NOT NULL
+             ORDER BY d.rowid DESC LIMIT 96""", (req.profile_id, ACTIVE.get()[0].revision)):
+        plan = json.loads(raw)
+        line = plan["speech_before"]
+        if (plan["memory_refs"] or plan["actions"] or not line or semantic.PRIVATE.search(line)
+                or semantic.INSTRUCTION.search(line)):
+            continue
+        previous.append(_compact(line))
+        if key == cue and len(same) < 4:
+            same.append(line[:44])
+    return previous, same
+
+
+def repeated(speech, previous):
+    """Ignore punctuation, and catch a recycled opening with a new tail."""
+    line = _compact(speech)
+    if len(line) < 3:
+        return False
+    for other in previous:
+        if line == other or len(line) >= 6 and other.startswith(line):
+            return True
+        # A change in the first one or two characters can leave the
+        # entire substantive clause identical, including on short lines.
+        if min(len(line), len(other)) >= 8 and abs(len(line) - len(other)) <= 2:
+            width = min(len(line), len(other)) - 2
+            if line[-width:] == other[-width:]:
+                return True
+        if min(len(line), len(other)) >= 9:
+            width = min(len(line), len(other), 20)
+            left, right = line[:width], other[:width]
+            a = {left[i:i+2] for i in range(width - 1)}
+            b = {right[i:i+2] for i in range(width - 1)}
+            if len(a & b) >= .8 * max(len(a), len(b)):
+                return True
+    return False
 
 
 class WorkingSet:
@@ -57,7 +125,7 @@ class WorkingSet:
             row["proposed"] += tail
             return True
 
-    def present(self, receipt):
+    def present(self, receipt, db=None):
         with self.lock:
             entry = self.profiles.get(receipt.profile_id)
             if not entry or entry[0][0] != receipt.session_id:
@@ -68,6 +136,9 @@ class WorkingSet:
                     n = receipt.characters
                     if n > size or receipt.complete and n != size:
                         return False
+                    if (db is not None and receipt.complete and n and row["player"]
+                            and row["source"] in ("text", "asr")):
+                        index_delivery(db, receipt, entry[0][2], row["player"])
                     row.update(pending=False, said=row["proposed"][:n], cut=not receipt.complete)
                     return True
             return False
@@ -129,3 +200,35 @@ def intentions(records, current: Perspective | None, notes):
                 current=latest.model_dump(include={"goal", "belief", "certainty", "open_question"})
                 if latest else {}, recent_dates=list(dict.fromkeys(
                     p.date for p in past if p.date))[:3])
+
+
+def relationship_arc(records, day, notes):
+    """Choose a starting point, a salient shift and the latest development.
+    Rebuild from the live profile so that deleting a source removes its impact.
+    Only exact consented accounts and verified events can supply a subject.
+    """
+    minds = {m.turn_id: m.perspective for m in records if m.status == "active" and m.perspective
+             and m.perspective.feeling and 0 < m.perspective.date <= day}
+    eligible = [m for m in records if m.status == "active" and m.turn_id in minds
+                and ((m.kind == "relationship" and m.source_kind != "date")
+                     or (notes and m.kind == "note" and m.key.startswith("moment_")))]
+
+    def impact(m):
+        p = minds[m.turn_id]
+        peak = max(abs(getattr(p.feeling, axis))
+                   for axis in ("joy", "anger", "sadness", "anxiety", "calmness", "relief"))
+        return p.intensity * (peak + p.feeling.persistence) * p.relevance
+
+    chosen = eligible[:2]
+    if len(eligible) > 2:
+        chosen.append(max(eligible[2:], key=impact))
+    if len(eligible) > 3 and eligible[-1] not in chosen:
+        chosen.append(eligible[-1])
+    arc = []
+    for m in reversed(chosen):
+        p = minds[m.turn_id]
+        shifts = p.feeling.model_dump(exclude={"closeness", "persistence"})
+        moves = sorted(shifts, key=lambda k: abs(shifts[k]), reverse=True)[:2]
+        arc.append(dict(day=p.date, source=(p.excerpt if notes else "") or m.content[:100],
+                        shift={k: shifts[k] for k in moves if shifts[k]}))
+    return arc, chosen

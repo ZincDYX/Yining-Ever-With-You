@@ -14,12 +14,13 @@ from .memory.retrieval import _tokens
 from .planning import allowed, validate
 from .providers import layers
 from .story import ACTIVE
-from .working import intentions
+from .working import intentions, phrasing, relationship_arc, repeated
 
 
 class Reading(Data):
     # Derived only by the local scope reader. Never a provider-writable field.
     _named_object: bool = PrivateAttr(default=False)
+    _personal_moment: bool = PrivateAttr(default=False)
     claims: list[attribution.Claim] = Field(default_factory=list, max_length=4)
     feeling: Feeling | None = None
     speaker: Literal["self", "question", "other", "hypothetical", "unclear"]
@@ -106,6 +107,7 @@ persistence 是還會在意多久的程度，0 到 9。即使換話題也要考�
 page_choice 只有玩家明確建議畫稿的留白要保留或另畫時才選 keep 或 revise，其他一律 none。"""
 
 ACT = BOUNDARY + """
+avoid_phrasing 只是已用過的台詞，不能證明過去。換個具體想法，別只改語助詞。arc 依約會順序，shift 是當時感受變化，並非現在的心情。
 以沈以寧第一人稱自然接話。繁體中文，台灣大學生私下的口氣，直接回答、接玩笑、適時沉默。
 結合自己的目標和最新感受，自主選擇動作、目光、外顯情緒與聲音。可以藏起情緒，保留語意和表情的反差。
 movement 自選 stay 留在原地、follow 陪在附近、approach 走向注視物、bed 回床坐下。不能把意願當成已完成的動作。
@@ -186,7 +188,8 @@ def resolve(req, read, records, now, notes):
             and read.subject.strip().lower() not in ("", "none", "null") and safe_text(read.subject)):
         topic = "".join(c for c in read.subject if c.isalnum())[:30]
         if topic:
-            decision.note, decision.quote = "topic_" + topic, quote
+            prefix = "moment_" if read._personal_moment else "topic_"
+            decision.note, decision.quote = prefix + topic, quote
             decision.statement = semantic.Statement(operation=read.change.upper())
     # A report by the player stays a report. A third party cannot change
     # the player's preferences, promises or relationship evidence.
@@ -303,6 +306,8 @@ async def draft(dialogue, req, trace, check):
         check(db, req)
         rows = [] if blind else core.store.list(db, req.profile_id)
         now = core.store.now()
+        previous_lines, avoid = (phrasing(db, req) if text and not blind and provider.notes
+                                 and safe_text(text) else ([], []))
         scene = semantic.scene(req, rows, now)
         before = core.psy.updater.initial(now) if blind else core.psy.state(db, req.profile_id)
     history, current = (dict(recent=[], earlier=[]), None) if blind else dialogue.working.view(req)
@@ -348,14 +353,15 @@ async def draft(dialogue, req, trace, check):
 
     anchor = max(moments, key=salience, default=None)
     # Carry unresolved feelings separately. Never use a thought as testimony.
-    continuity = dict(affinity=round(before.affinity, 3), persistence=round(before.persistence, 3),
+    arc, turning_points = relationship_arc(rows, req.date_number, provider.notes)
+    continuity = dict(arc=arc, affinity=round(before.affinity, 3), persistence=round(before.persistence, 3),
                       recent=[dict(day=m.perspective.date, change=m.perspective.feeling.model_dump(),
                                    concern=m.perspective.open_question if provider.notes else "")
                               for m in rows if m.perspective and m.perspective.feeling][:3],
                       relationships=[dict(day=when(m), event=m.value, record=m.content) for m in rows
                                      if m.kind == "relationship" and m.source_kind != "date"][:4])
-    shared = dict(continuity=continuity, digest=digest, character=card(), scene=scene, **history, plans_not_facts=intent,
-                  state=layers(before), player=text)
+    shared = dict(avoid_phrasing=avoid, continuity=continuity, digest=digest, character=card(), scene=scene,
+                  **history, plans_not_facts=intent, state=layers(before), player=text)
     trace.update(phase="interpret", window=len(history["recent"]), embodied=True)
     draft = period = None
     deferred_recall = False
@@ -426,7 +432,7 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
     # Ask about time *without* sharing private or obsolete values. Only do
     # this when there is a real version distinction to resolve.
     versioned = {m.key for m in rows if m.status == "superseded" and not m.expires_at
-                 and (m.kind == "preference" or provider.notes and m.report)}
+                 and (m.kind == "preference" or provider.notes and m.kind == "note")}
     window = "both" if frame.historical else "current"
     if question and versioned and not decision.replaces:
         if period is None:
@@ -454,6 +460,11 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
                 return f"玩家原話「{excerpt}」"
         return m.content
 
+    if question and not decision.replaces:
+        # Preserve top retrieval hits and keep the two ends of a long
+        # exchange available. Never revive a filtered or obsolete item.
+        missing_points = [m for m in turning_points if m in pool and m not in candidates[:6]]
+        candidates = list({m.id: m for m in candidates[:6] + missing_points + candidates[6:]}.values())[:10]
     if anchor and anchor in pool and anchor not in candidates:
         candidates = candidates[:9] + [anchor]
     if anchor and not decision.replaces and anchor in candidates:
@@ -477,7 +488,7 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
             db.execute("RELEASE appraisal")
     # A correction never borrows a superseded assertion to write its answer.
     if decision.replaces:
-        shared.update(recent=[], earlier=[], plans_not_facts={}, digest=[])
+        shared.update(recent=[], earlier=[], plans_not_facts={}, digest=[], avoid_phrasing=[])
         evidence = []
         candidates = []
     # Keep the active line last. This matters with small chat models and long histories.
@@ -546,11 +557,22 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
             p = await live.recollect(provider, draft, dict(packet, evidence=facts))
         elif not joint:
             p = await provider.perform(Performance, ACT, packet)
+        if (not attempt and not sensor and getattr(provider, "output", "") == "live"
+                and previous_lines and p.move == "speak" and not p.refs
+                and not (decision.event or decision.action or decision.replaces or decision.note
+                         or decision.notes or decision.statement.value or decision.detail)
+                and (repeated(p.speech, previous_lines) or
+                     (avoid and joint and draft.purpose in ("chat", "share", "share_complete")))):
+            from . import live
+            alternative = await live.vary(provider, packet, p, draft.purpose if joint else "")
+            if not repeated(alternative.speech, previous_lines):
+                p = alternative
+                trace["rephrased"] = True
         trace["joint"] = joint
         trace.update(response_ms=round((perf_counter() - started)*1000), phase="verify")
         refs = list(dict.fromkeys(p.refs))
         try:
-            if p.speech and any(semantic.echoes_player(p.speech, row["yining"])
+            if p.speech and not refs and any(semantic.echoes_player(p.speech, row["yining"])
                                 or (len(row["yining"]) >= 10 and row["yining"] in p.speech)
                                 for row in history["recent"][-4:] if row["yining"]):
                 raise ValueError("echoed_input")

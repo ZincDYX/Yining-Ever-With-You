@@ -715,3 +715,221 @@ def test_creative_retry_never_exposes_an_unverified_event(tmp_path, second_pass)
         assert response["speech_before"] == (new if second_pass else "我想展自己的畫。")
         assert len(model.checked) == (0 if second_pass else 1)
         assert not response["actions"] and not response["memory_refs"]
+
+
+
+def test_reopened_client_rewrites_recycled_line_before_review(tmp_path):
+    from yining_agent.working import _compact, repeated
+    path = tmp_path / "case.db"
+    old, new = "好，那我就坐在你旁邊。", "嗯，這邊留給你。"
+    assert repeated("好，那我就坐在你旁邊！", ["好那我就坐在你旁邊"])
+    assert not repeated("嗯", ["嗯"])
+    assert repeated("好呀，那我們去陽台吹風。", [_compact("好，那我們去陽台吹風。")])
+    for i in range(2):
+        model = Writer()
+        calls = []
+
+        async def batch(jobs):
+            if len(jobs) == 2:
+                assert jobs[0][1]["避免重複"] == [old]
+                assert old not in str(jobs[1])
+                calls.append("rewrite")
+                return [old, new]
+            assert jobs[5][1].get("用過的台詞", []) == ([old] if i else [])
+            assert not jobs[5][1]["已知資料"]
+            return batch_result(["chat"], old, period="chat")
+
+        batch.grace_seconds = 1
+        model.turn_batch = batch
+        req = body()
+        req["input"]["text"] = "我們靜一下吧。"
+        req["session_id"] = f"session{i}"
+        with TestClient(create_app(path, provider=model)) as cli:
+            result = cli.post("/v1/turns", json=req).json()
+            assert result["speech_before"] == (new if i else old)
+            assert model.checked[-1]["draft"]["speech"] == result["speech_before"]
+            assert calls == (["rewrite"] if i else [])
+            receipt = {k: req[k] for k in ("profile_id", "session_id", "turn_id")}
+            receipt.update(complete=True, characters=len(result["speech_before"]))
+            assert cli.post("/v1/presentation", json=receipt).json()["accepted"]
+
+
+@pytest.mark.parametrize("authorize", [True, False])
+def test_subjective_moment_needs_a_separate_source_and_full_review(tmp_path, authorize):
+    model = Writer()
+    req = body()
+    line = "我把你的畫給表哥看了。"
+    req["input"]["text"] = line
+
+    async def batch(jobs):
+        if len(jobs) == 6:
+            answers = batch_result(["moment", "畫"], "嗯。", period="bond")
+            answers[2] = "[0,6,2,3,-1,8,0,0]"
+            return answers
+        if "摘錄" in jobs[0][1]:
+            assert authorize and jobs[0][1]["摘錄"] == line
+            assert jobs[1][1]["台詞"] == "下次先問我。"
+            return ["yes", "ok"]
+        assert len(jobs) == 2 and jobs[0][1] == {"原句": line}
+        return ["account" if authorize else "no", '["下次先問我。","still","sad","none"]']
+
+    model.turn_batch = batch
+    batch.grace_seconds = 1
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req).json()
+        assert result["speech_before"] == "下次先問我。"
+        items = cli.get("/v1/memories", params={"profile_id": "case"}).json()["items"]
+        assert [m["value"] for m in items if m["kind"] == "note"] == ([line] if authorize else [])
+        assert not any(m["kind"] == "relationship" for m in items)
+        if not authorize:
+            assert not model.checked[-1].get("changes")
+        snapshot = cli.get("/v1/state", params={"profile_id": "case"}).json()
+        assert snapshot["relationship"]["trust"] == .75
+
+
+def test_open_vocabulary_requires_literal_data_and_a_real_subject():
+    from yining_agent.joint import _extraction
+
+    def adapt(answer):
+        packet = {"clauses": ["我姑姑愛吃香梨", "我喜歡石榴"]}
+        return json.loads(_extraction(json.dumps(answer), packet, "other"))
+
+    assert adapt([["other", "我姑姑", "水果", "香梨"], ["self", "水果", "石榴", "add"]]) == [
+        "facts", .95, [0, "我姑姑", "", "水果", "add"], [1, "我", "", "水果", "add"]]
+    assert adapt(["self", "水果", "芒果", "add"]) == ["chat"]
+    assert adapt(["other", "我爺爺", "水果", "香梨"]) == ["chat"]
+
+
+
+def test_only_the_invalid_vector_is_retried_and_named_dimensions_are_bound():
+    from yining_agent.joint import assessed
+    vector = dict(anger=8, joy=-3, sadness=2, calmness=-4, anxiety=1,
+                  lingering_effect=7, intimacy=-1, relief=0)
+    jobs = [("axes", {}, 48), ("changes", {}, 48)]
+    seen = []
+
+    async def batch(items):
+        seen.append(items)
+        return ["[8,-7,8,6,4,9,0,1]"]
+
+    out = asyncio.run(assessed(batch, jobs, ("[8,-7,8,6,4,9,0,-1]", json.dumps([vector]))))
+    assert len(seen) == len(seen[0]) == 1 and seen[0][0][0].startswith("axes")
+    assert json.loads(out) == [[8, -7, 8, 6, 4, 9, 0, 1], [-3, 8, 2, 1, -4, 7, -1, 0]]
+
+
+@pytest.mark.parametrize("bad", [[1] * 7, [True] * 8, [0, 0, 0, 0, 0, -1, 0, 0], [{"joy": 2}] * 8])
+def test_malformed_feelings_cannot_create_an_emotional_update(bad):
+    from yining_agent.joint import _vector
+    with pytest.raises(ValueError):
+        _vector(json.dumps(bad), True)
+
+
+
+def test_unit_scale_feeling_is_not_lost_when_appraisal_uses_integers():
+    from yining_agent.joint import _vector
+    assert _vector("[0,0.8,0.6,0.5,-0.2,0.3,0.4,0.1]", True) == [0, 7, 5, 4, -2, 3, 4, 1]
+    with pytest.raises(ValueError):
+        _vector("[0,0.8,2,0.5,0.2,0.3,0.4,0.1]", True)
+
+
+def test_ambiguous_repeated_subject_does_not_duplicate_report():
+    from yining_agent.joint import _extraction
+    packet = {"clauses": ["我同學阿樹愛吃栗子", "我不吃"]}
+    raw = [["other", "阿樹", "食物", "栗子"], ["self", "食物", "栗子", "add"]]
+    assert json.loads(_extraction(json.dumps(raw), packet, "chat")) == [
+        "facts", .95, [0, "阿樹", "", "食物", "add"]]
+
+
+@pytest.mark.parametrize("authorization", ["yes", "no"])
+def test_open_topic_uses_primary_draft_and_independent_authorization(tmp_path, authorization):
+    class Planner(Writer):
+        async def events(self, payload):
+            yield json.dumps({"topic": "水果", "speech": "我比較愛有點酸的。", "tone": "fond", "face": "happy"})
+
+    model = Planner()
+    req = body()
+    req["input"]["text"] = "我最愛的水果是黃金奇異果。"
+
+    async def batch(jobs):
+        if len(jobs) == 6:
+            return batch_result([["self", "偏好", "黃金奇異果", "add"]], "我也要。", period="other")
+        assert jobs[0][1]["摘錄"] == req["input"]["text"]
+        assert jobs[1][1]["台詞"] == "我比較愛有點酸的。"
+        return [authorization, "ok"]
+
+    model.turn_batch = batch
+    batch.grace_seconds = 1
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req).json()
+        notes = cli.get("/v1/memories", params={"profile_id": "case"}).json()["items"]
+        assert [n["value"] for n in notes if n["kind"] == "note"] == (
+            [req["input"]["text"]] if authorization == "yes" else [])
+        assert (result["speech_before"] == "我比較愛有點酸的。") == (authorization == "yes")
+
+
+
+@pytest.mark.parametrize("malformed", [False, True])
+def test_unsupported_recall_rewrites_without_exposing_the_premise(tmp_path, malformed):
+    model = Writer()
+    req = body()
+    req["input"]["text"] = "你記得我們去石門峽谷嗎？"
+
+    async def batch(jobs):
+        if len(jobs) == 6:
+            result = batch_result([], "峽谷的霧好大，我忘了其他的。", period="recall")
+            if malformed:
+                return [*result[:-1], '["我去過了。"] [], ["gentle"]']
+            return result
+        if len(jobs) == 1:
+            assert jobs[0][1].keys() == {"心情"}
+            assert "峽谷" not in str(jobs)
+            return ["我想不太起來耶。"]
+        assert jobs[1][1]["candidate"] == "我想不太起來耶。"
+        return ["ok", "[false,true,false]"]
+
+    model.turn_batch = batch
+    batch.grace_seconds = 1
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req).json()
+        assert result["speech_before"] == "我想不太起來耶。"
+        assert result["memory_refs"] == []
+
+
+def test_uncited_draft_can_still_recover_a_supported_answer(tmp_path):
+    model = Writer()
+    count = 0
+
+    async def batch(jobs):
+        nonlocal count
+        if len(jobs) == 6:
+            count += 1
+            if count == 1:
+                return batch_result(["mine", .98, "咖啡", "add"], "咖啡喔，我也想喝。")
+            return batch_result([], "我想不太起來。", period="recall")
+        assert jobs[0][1].keys() == {"心情"}
+        assert "咖啡" in jobs[1][1]["可引用"]["e0"][1]
+        return ["我不太確定。", '["你喜歡咖啡。",["e0"]]']
+
+    model.turn_batch = batch
+    batch.grace_seconds = 1
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        first, second = body(), body()
+        first["input"]["text"] = "我喜歡喝咖啡。"
+        second["input"]["text"] = "我喜歡什麼飲料？"
+        second["session_id"] = "next"
+        cli.post("/v1/turns", json=first)
+        result = cli.post("/v1/turns", json=second).json()
+        assert result["speech_before"] == "你喜歡咖啡。"
+        assert len(result["memory_refs"]) == 1
+        assert model.checked[-1]["draft"]["refs"] == ["m0"]
+
+
+def test_citing_player_quote_cannot_assign_it_to_the_character():
+    from types import SimpleNamespace
+    from yining_agent.attribution import verify_values
+
+    candidates = [SimpleNamespace(kind="note", key="topic_餐點", report=None)]
+    with pytest.raises(ValueError, match="wrong_speaker"):
+        verify_values("現在我最喜歡燻鮭魚。", ["m0"], candidates)
+    verify_values("你最喜歡燻鮭魚。", ["m0"], candidates)
+    verify_values("我記得你喜歡燻鮭魚。", ["m0"], candidates)

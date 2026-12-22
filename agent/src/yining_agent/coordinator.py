@@ -26,6 +26,7 @@ def conflict(reason: str):
 
 def scrub(db: Connection, profile: str, keep: str = ""):
     """Forget all derived text, including cached plans, when evidence changes."""
+    db.execute("DELETE FROM delivered WHERE profile=?", (profile,))
     db.execute("DELETE FROM steps WHERE profile=?", (profile,))
     db.execute("""UPDATE turns SET plan=NULL,trace=NULL,digest=NULL,status='erased'
                   WHERE profile=? AND turn<>?""", (profile, keep))
@@ -37,6 +38,9 @@ def migrate(store):
             profile TEXT, session TEXT, turn TEXT, request TEXT, digest TEXT,
             status TEXT, started REAL, plan TEXT, trace TEXT,
             PRIMARY KEY(profile,turn), UNIQUE(profile,request))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS delivered (
+            profile TEXT, turn TEXT, revision INTEGER, cue TEXT, PRIMARY KEY(profile,turn),
+            FOREIGN KEY(profile,turn) REFERENCES turns(profile,turn) ON DELETE CASCADE)""")
         db.execute("""CREATE TABLE IF NOT EXISTS dates (
             profile TEXT PRIMARY KEY, day INTEGER, phase TEXT, ending TEXT)""")
         if "date_number" not in {r[1] for r in db.execute("PRAGMA table_info(turns)")}:
@@ -113,10 +117,14 @@ class Coordinator:
             topic = "d" + str(req.date_number) + "_" + prior.value
             if any(m.key == topic and m.value == event for m in self.store.list(db, req.profile_id)):
                 event = None
-        state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
-                               parent=prior.id if event and prior else None, interpret_text=decision is None,
-                               contested=bool(decision and decision.contested))
-        if decision and decision.mind and self.mode == "FullSystem":
+        reflecting = decision and decision.mind and self.mode == "FullSystem"
+        # With no objective event, react would only replay the entire profile
+        # before replaying it again immediately after the new impression.
+        if not reflecting or event:
+            state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
+                                   parent=prior.id if event and prior else None, interpret_text=decision is None,
+                                   contested=bool(decision and decision.contested))
+        if reflecting:
             reflection(db, self.store, req, decision, self.provider.notes)
             state = self.psy.state(db, req.profile_id)
         expression = self.psy.express(state)
