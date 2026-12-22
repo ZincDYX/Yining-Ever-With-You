@@ -418,3 +418,167 @@ def test_batch_omitted_topic_requires_known_value(tmp_path):
         assert effects["fact"] == "詩集"
         assert effects["claims"][0]["owner"] == "我表姊"
         assert not cli.get("/v1/memories", params=dict(profile_id="case")).json()["items"]
+
+
+def test_name_recovery_is_verified_then_recalled_from_a_reopened_store(tmp_path):
+    path = tmp_path / "memory.db"
+    model = Writer()
+    statement = "我拿舊椅腳做的衣架叫候鳥。"
+    opening = "候鳥，聽起來隨時會飛走。"
+
+    async def batch(jobs):
+        if len(jobs) == 2:
+            assert jobs[0][1] == {"原話": statement}
+            assert jobs[1][1]["台詞"] == opening
+            return ["yes", "ok"]
+        assert len(jobs) == 6
+        if jobs[4][1]["player"] == statement:
+            return batch_result([], opening, period='["name","衣架","候鳥"]')
+        assert "候鳥" in jobs[5][1]["已知資料"]["e0"][1]
+        return batch_result([], "叫候鳥。", ["e0"], 'recall')
+
+    model.turn_batch = batch
+    req = body()
+    req["input"]["text"] = statement
+    with TestClient(create_app(path, provider=model)) as cli:
+        assert cli.post("/v1/turns", json=req).json()["speech_before"] == opening
+        rows = cli.get("/v1/memories", params=dict(profile_id="case")).json()["items"]
+        notes = [m for m in rows if m["kind"] == "note"]
+        assert [(m["key"], m["value"]) for m in notes] == [("topic_衣架", statement)]
+    req = body()
+    req["session_id"] = "new"
+    req["input"]["text"] = "我的衣架取了什麼名字？"
+    with TestClient(create_app(path, provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req).json()
+        assert result["speech_before"] == "叫候鳥。"
+        assert result["memory_refs"] == [notes[0]["id"]]
+
+
+@pytest.mark.parametrize("word,auth", [
+    ("我的畫叫夜曲嗎？", None),
+    ("假如我的畫叫夜曲。", None),
+    ("她說我的畫叫夜曲。", None),
+    ("我的畫叫序曲。", None),
+    ("我的畫叫夜曲。", "no"),
+    ("我朋友的畫叫夜曲。", "no"),
+    ("我的畫並沒有叫夜曲。", "no"),
+    ("我的畫叫夜曲。", "maybe"),
+])
+def test_suggested_name_is_not_authority_to_write(tmp_path, word, auth):
+    model = Writer()
+    model.opening[-1] = False
+    reviewed = []
+
+    async def batch(jobs):
+        if len(jobs) == 2:
+            reviewed.append(True)
+            return [auth, "ok"]
+        return batch_result([], "好別緻的名字。", period='["name","畫","夜曲"]')
+
+    model.turn_batch = batch
+    req = body()
+    req["input"]["text"] = word
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req).json()
+        if auth is not None:
+            assert reviewed and result["provider"].startswith("fallback:")
+        items = cli.get("/v1/memories", params=dict(profile_id="case")).json()["items"]
+        assert not any(m["kind"] == "note" for m in items)
+
+
+@pytest.mark.parametrize("issue,flags,accepted", [
+    ("unsupported", "[false,true,false]", True),
+    ("missing", "[true,true,false]", False),
+    ("owner", "[false,true,false]", False),
+    ("ooc", "[false,true,false]", False),
+    ("unsupported", "[false,true,true]", False),
+    ("unsupported", "[false,false,false]", False),
+    ("unsupported", "[0,1,0]", False),
+    ("unsupported", "我沒印象。", False),
+    ("unsupported", "[false,true,false,true]", False),
+])
+def test_batch_second_opinion_cannot_clear_claim_or_ownership_error(issue, flags, accepted):
+    model = Writer()
+    model.approvals = ["invalid"]
+
+    async def batch(jobs):
+        assert len(jobs) == 2
+        assert jobs[1][1]["candidate"] == "我沒印象。"
+        assert "changes" not in jobs[0][1]
+        return [issue, flags]
+
+    model.turn_batch = batch
+    packet = dict(proposal={}, detail="", question="誰？", evidence=[], recent=[], player="誰？",
+                  draft=dict(speech="我沒印象。", refs=[]), character=dict(past=[]),
+                  scene=dict(objects=[], pointing="", senses={}, comic={}, told=[]))
+    review = asyncio.run(live.verify(model, packet))
+    assert review.supported is accepted
+    if accepted:
+        assert not model.checked
+
+
+def test_fast_batch_can_finish_without_sending_a_primary_request(tmp_path):
+    model = Writer()
+
+    async def batch(jobs):
+        return batch_result(["mine", .97, "紅茶", "add"], "紅茶啊，那我記得了。")
+
+    batch.grace_seconds = 1
+    model.turn_batch = batch
+    req = body()
+    req["input"]["text"] = "我最喜歡喝紅茶。"
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        result = cli.post("/v1/turns", json=req).json()
+        assert result["speech_before"] == "紅茶啊，那我記得了。"
+        assert model.calls == 0
+        assert model.checked[0]["changes"]["fact"] == "紅茶"
+
+
+def test_old_value_can_be_generated_without_an_active_draft():
+    model = Writer()
+
+    async def batch(jobs):
+        job, = jobs
+        assert list(job[1]["records"]) == ["m4"]
+        return ['{"speech":"那時是紅茶。","refs":[4],"tone":"fond","face":"happy","gesture":"nod"}']
+
+    model.turn_batch = batch
+    packet = dict(window="former", player="改之前呢？", revision="",
+                  evidence=[dict(ref="m4", time="過去", status="superseded", address="你喝紅茶")])
+    line = asyncio.run(live.recollect(model, None, packet))
+    assert line.refs == ["m4"] and line.tone == "fond" and model.calls == 0
+
+
+def test_second_reader_can_reject_an_unsupported_claim_despite_first_approval():
+    model = Writer()
+
+    async def batch(jobs):
+        return ["ok", "[false,false,true]"]
+
+    model.turn_batch = batch
+    packet = dict(proposal={}, purpose="recall", question="哪裡？", evidence=[], recent=[], player="哪裡？",
+                  draft=dict(speech="在車站啊。", refs=[]), character=dict(past=[]),
+                  scene=dict(objects=[], pointing="", senses={}, comic={}, told=[]))
+    review = asyncio.run(live.verify(model, packet))
+    assert not review.supported and review.issue == "unsupported"
+
+
+@pytest.mark.parametrize("kind", ["share", "advice"])
+def test_creative_rewrite_discards_speculative_citation_and_still_gets_reviewed(tmp_path, kind):
+    model = Writer()
+
+    async def batch(jobs):
+        if len(jobs) == 6:
+            return batch_result([], "你去過了。", ["e97"], kind)
+        job, = jobs
+        assert "已知資料" not in job[1]
+        return ["我想畫一隻快遲到的貓。"]
+
+    model.turn_batch = batch
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        req = body()
+        req["input"]["text"] = "妳想畫什麼？"
+        result = cli.post("/v1/turns", json=req).json()
+        assert result["speech_before"] == "我想畫一隻快遲到的貓。"
+        assert result["memory_refs"] == []
+        assert model.checked[0]["draft"]["speech"] == result["speech_before"]

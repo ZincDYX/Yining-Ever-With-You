@@ -5,7 +5,7 @@ import re
 from time import perf_counter
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, PrivateAttr
 
 from . import attribution, dates, recall, semantic
 from .contracts import Data, Intent, Proposal, Unit
@@ -18,6 +18,8 @@ from .working import intentions
 
 
 class Reading(Data):
+    # Derived only by the local scope reader. Never a provider-writable field.
+    _named_object: bool = PrivateAttr(default=False)
     claims: list[attribution.Claim] = Field(default_factory=list, max_length=4)
     feeling: Feeling | None = None
     speaker: Literal["self", "question", "other", "hypothetical", "unclear"]
@@ -471,6 +473,8 @@ async def draft(dialogue, req, trace, check):
         scores = trace.get("scores", [])
         shared["personal_recall"] = bool(scores and scores[0] >= .4)
         shared["window"] = window
+    if decision.note and reading._named_object:
+        shared["proposal"]["named_object"] = True
     if decision.notes or decision.statement.value:
         updates = [f"你的偏好是{decision.statement.value}"] if decision.statement.value else []
         for n in decision.notes:
@@ -502,7 +506,8 @@ async def draft(dialogue, req, trace, check):
             packet["evidence"] = [e for e in evidence if e["kind"] != "preference"]
         p = live.bind(draft, candidates, decision, frame.historical) if draft and not attempt else None
         joint = p is not None
-        if (not joint and draft and packet.get("question") and packet["evidence"]
+        if (not joint and (draft or period and period.window != "current")
+                and packet.get("question") and packet["evidence"]
                 and (packet.get("historical") or rejected in (
                     "wrong_speaker", "contradicted_preference", "ambiguous_attribution"))
                 and all(e["kind"] in ("note", "preference") for e in packet["evidence"])):
@@ -560,7 +565,11 @@ async def draft(dialogue, req, trace, check):
                     shared["proposal"]["action"] = decision.action.model_dump() if decision.action else None
                 validate(req, proposal, candidates)
             started = perf_counter()
-            review = await provider.perform(Review, CHECK, dict(shared, draft=p.model_dump()))
+            review_input = dict(shared, draft=p.model_dump())
+            if joint and draft.purpose:
+                review_input["purpose"] = draft.purpose
+                trace["batch_purpose"] = draft.purpose
+            review = await provider.perform(Review, CHECK, review_input)
             trace["verify_ms"] = round((perf_counter() - started)*1000)
             if not review.authorize:
                 raise ValueError("review_unwanted")
