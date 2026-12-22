@@ -169,12 +169,16 @@ class MemoryStore(Database):
         _remember(db, profile_id, "learn", ref, op)
         return op
 
-    def remember_note(self, db, profile, session, turn, key, quote, op):
+    def remember_note(self, db, profile, session, turn, key, quote, op, *, report=None):
         """Store only a bounded, exact player excerpt. No assistant-written biography."""
+        if report and (not key.startswith("report_") or report.owner not in quote):
+            raise ValueError("unattributed_note")
         active = [m for m in self.list(db, profile) if m.kind == "note" and m.key == key]
         if any(m.value == quote for m in active):
             return "NO_OP"
         now = self.now()
+        if report and report.preference and active and op == "ADD":
+            return "NO_OP" if any(m.report == report for m in active) else "CLARIFY"
         if op in ("CORRECT", "UPDATE"):
             if len(active) > 1:
                 return "CLARIFY"
@@ -184,7 +188,7 @@ class MemoryStore(Database):
         reported = key.startswith("report_")
         attribution = "玩家轉述" if reported else "玩家自述"
         record = MemoryRecord(id=_id(), profile_id=profile, session_id=session, turn_id=turn,
-                              kind="note", key=key, value=quote, content=f"{attribution}「{quote}」",
+                              kind="note", report=report, key=key, value=quote, content=f"{attribution}「{quote}」",
                               source_kind="reported_statement" if reported else "attributed_user_statement",
                               source_ref=turn,
                               created_at=now, updated_at=now, valid_from=now, confidence=.9, importance=.75)

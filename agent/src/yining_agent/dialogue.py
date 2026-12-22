@@ -86,7 +86,7 @@ class Dialogue:
 
     async def draft(self, req, trace):
         core = self.core
-        if req.world.senses is not None and core.mode == "FullSystem":
+        if req.world.senses is not None and core.mode in ("FullSystem", "NoMemory"):
             from . import acting
             return await acting.draft(self, req, trace, check_pending)
         passive = req.input.source in ("point", "gaze")
@@ -275,11 +275,12 @@ class Dialogue:
             core.pending.pop(key, None)
         with core.store.transaction() as db:
             check_pending(db, req)
-            before = core.psy.state(db, req.profile_id)
+            before = (core.psy.updater.initial(core.store.now()) if core.mode == "NoMemory"
+                      else core.psy.state(db, req.profile_id))
             if trace["error"]:
                 op, state, expression = "NO_OP", before, core.psy.express(before)
             else:
-                active = {m.id for m in core.store.list(db, req.profile_id)}
+                active = {m.id for m in core.store.list(db, req.profile_id)} if candidates else set()
                 if any(m.status == "active" and m.id not in active for m in candidates):
                     trace["error"] = "expired_evidence"
                     label = "fallback:expired_evidence"
@@ -297,7 +298,8 @@ class Dialogue:
                     plan.speech_before = ""
                 if trace.get("look"):
                     plan.gaze.kind, plan.gaze.target_id = "object", trace["look"]
-                self.working.add(req, plan, decision)
+                if core.mode != "NoMemory":
+                    self.working.add(req, plan, decision)
             changes = {k: round(v - before.relationship[k], 5) for k, v in state.relationship.items()}
             trace.update(provider=label, operation=op, strategy=expression.strategy,
                          relationship_delta=changes, story_event=decision.event, constraint=decision.reason,

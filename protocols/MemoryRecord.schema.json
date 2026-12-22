@@ -261,10 +261,44 @@
       ],
       "title": "Perspective",
       "type": "object"
+    },
+    "ReportSubject": {
+      "additionalProperties": false,
+      "description": "Exact subject from a consented statement, never a resolved real identity.",
+      "properties": {
+        "owner": {
+          "maxLength": 20,
+          "minLength": 1,
+          "title": "Owner",
+          "type": "string"
+        },
+        "preference": {
+          "default": "",
+          "maxLength": 32,
+          "title": "Preference",
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner"
+      ],
+      "title": "ReportSubject",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "properties": {
+    "report": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ReportSubject"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "perspective": {
       "anyOf": [
         {

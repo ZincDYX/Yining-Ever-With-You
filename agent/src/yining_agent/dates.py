@@ -77,14 +77,15 @@ def edition(records, day):
 def snapshot(core, db, profile):
     BOOK, _, _, DATES = ACTIVE.get()
     day, phase, code = position(db, profile)
-    records = core.store.list(db, profile)
-    state = core.psy.state(db, profile)
+    blind = core.mode == "NoMemory"
+    records = [] if blind else core.store.list(db, profile)
+    state = core.psy.updater.initial(core.store.now()) if blind else core.psy.state(db, profile)
     trust = state.relationship["trust"]
     known = heard_records(records)
     line = DATES.firstLine if day <= 1 else DATES.return_line
     if day > 1 and trust <= DATES.edge:
         line = DATES.fragile
-    elif day > 1 and "return" not in BOOK.finals and book_pending(core, db, profile):
+    elif not blind and day > 1 and "return" not in BOOK.finals and book_pending(core, db, profile):
         line = "上次說好一起看書，今天要挑一本嗎？想做別的也可以。"
     elif day > 1 and known and "return" not in BOOK.finals:
         line = "你來啦。還想聊聊之前提過的" + CATALOG[known[0].value].name + "嗎？"
@@ -104,7 +105,7 @@ def snapshot(core, db, profile):
 def transition(core, db, cmd):
     p = cmd.profile_id
     day, phase, code = position(db, p)
-    if core.mode != "FullSystem":
+    if core.mode not in ("FullSystem", "NoMemory"):
         raise HTTPException(409, "date_requires_full_system")
     if cmd.day != day:
         raise HTTPException(409, "stale_day")
@@ -116,9 +117,11 @@ def transition(core, db, cmd):
         day, phase = 1, "playing"
     elif cmd.command == "next" and phase == "ended":
         day, phase, code = day + 1, "playing", ""
-        core.psy.react(db, p, cmd.session_id, uuid4().hex, "", story_event="overnight", topic="calendar")
+        if core.mode == "FullSystem":
+            core.psy.react(db, p, cmd.session_id, uuid4().hex, "", story_event="overnight", topic="calendar")
     elif cmd.command == "end" and phase == "playing":
-        code = outcome(core.psy.state(db, p), core.store.list(db, p))
+        code = (outcome(core.psy.state(db, p), core.store.list(db, p)) if core.mode == "FullSystem"
+                else outcome(core.psy.updater.initial(core.store.now()), []))
         phase = "finished" if code == "goodbye" else "ended"
     else:
         raise HTTPException(409, "invalid_date_transition")

@@ -31,6 +31,8 @@ class Actor:
                        agency=.8, coping=.7, intensity=.7, threat=0., reserve=.2, belief="也許在趕稿",
                        goal="請他看草圖", open_question="這一格怎麼改", page_choice="none")
             row.update(self.read)
+        elif schema.__name__ == "TimeScope":
+            row = dict(window=self.read.get("historical") and "former" or "current")
         elif schema.__name__ == "Testimony":
             row = dict(affirmed=bool(self.clause), clause=self.clause)
         elif schema.__name__ == "Performance":
@@ -265,7 +267,7 @@ def test_old_semantic_match_reaches_ranker():
     result = asyncio.run(recall.retrieve(Ranker(), "還記得嗎", frame, semantic.Decision(),
                                          records, trace, expanded=True))
     assert trace["pool_size"] == 40
-    assert result[0].id == "39"
+    assert [record.id for record in result] == ["39"]
 
 
 def test_compact_silence_is_a_model_choice_with_no_speaker(game, monkeypatch):
@@ -662,3 +664,294 @@ def test_year_repair_keeps_unmodified_input_for_independent_review(game):
     assert actor.calls[-1][0] == "Review"
     assert actor.calls[-1][1]["player"] == "是前年出版的嗎？"
     assert "前年" not in actor.calls[-2][1]["player"]
+
+
+
+def claim(index, owner, preference="", operation="add", topic="飲品"):
+    return dict(index=index, owner=owner, preference=preference, topic=topic, operation=operation)
+
+
+def test_each_person_has_independent_versions_and_source_date(game):
+    actor, client, play, who = game
+    actor.read["claims"] = [claim(0, "我堂弟", "奶茶"), claim(1, "我", "水")]
+    play("我堂弟愛喝奶茶，我喜歡水。")
+    facts = [m for m in memories(client) if m["kind"] in ("note", "preference")]
+    assert len(facts) == 2
+    other = next(m for m in facts if m["kind"] == "note")
+    assert other["value"] == "我堂弟愛喝奶茶"
+    assert other["report"] == {"owner": "我堂弟", "preference": "奶茶"}
+    assert other["source_kind"] == "reported_statement"
+    assert next(m for m in facts if m["kind"] == "preference")["value"] == "水"
+    tomorrow(client, who)
+    actor.read.update(speaker="other", claims=[claim(0, "我堂弟", "咖啡", "update")])
+    play("我堂弟現在改喝咖啡了。", day=2)
+    actor.read.clear()
+    play("我和堂弟現在喝什麼？", day=2)
+    evidence = actor.calls[-1][1]["evidence"]
+    assert {e["address"] for e in evidence} == {"你堂弟的偏好是咖啡（由對方轉述）", "你的飲品偏好是水"}
+    assert not any("奶茶" in e["content"] for e in evidence)
+    actor.read.update(historical=True)
+    play("堂弟以前喝什麼？", day=2)
+    prior = next(e for e in actor.calls[-1][1]["evidence"] if "奶茶" in e["content"])
+    assert prior["status"] == "superseded" and prior["time"] == "第1次約會（過往）"
+
+
+def test_multi_owner_needs_consent_and_exact_spans(game):
+    actor, client, play, _ = game
+    actor.notes = False
+    actor.read.update(claims=[claim(0, "我同事", "奶茶"), claim(1, "我", "綠茶")])
+    play("我同事只喝奶茶，我喜歡綠茶。")
+    assert [m["value"] for m in memories(client) if m["kind"] != "reflection"] == ["綠茶"]
+    actor.notes = True
+    actor.read.update(claims=[claim(0, "我表弟", "奶茶"), claim(1, "我", "奶茶", "update")])
+    play("我同事只喝奶茶，我喜歡綠茶。")
+    assert [m["value"] for m in memories(client) if m["kind"] != "reflection"] == ["綠茶"]
+
+
+@pytest.mark.parametrize("line", ["我同事不喜歡咖啡", "假如我同事喜歡咖啡", "我同事喜歡咖啡嗎？"])
+def test_qualification_must_not_be_cut_from_other_people(game, line):
+    actor, client, play, _ = game
+    actor.read.update(speaker="other", claims=[claim(0, "我同事", "咖啡")])
+    play(line)
+    assert not any(m["kind"] in ("note", "preference") for m in memories(client))
+
+
+def test_discarded_response_cannot_commit_part_of_a_bundle(game):
+    actor, client, play, _ = game
+    actor.read["claims"] = [claim(0, "我學長", "咖啡"), claim(1, "我", "綠茶")]
+    actor.approval.update(authorize=False)
+    assert play("我學長只喝咖啡，我喜歡綠茶。")["provider"].startswith("fallback:")
+    assert not memories(client)
+
+
+def test_deleted_sibling_fact_does_not_erase_owner_or_date(game):
+    actor, client, play, who = game
+    actor.read["claims"] = [claim(0, "我學長", "咖啡"), claim(1, "我", "綠茶")]
+    play("我學長只喝咖啡，我喜歡綠茶。")
+    note = next(m for m in memories(client) if m["kind"] == "note")
+    assert client.delete("/v1/memories/" + note["id"] + "?profile_id=reader").is_success
+    tomorrow(client, who)
+    actor.read.clear()
+    play("我自己喜歡什麼？", day=2)
+    evidence = actor.calls[-1][1]["evidence"]
+    assert len(evidence) == 1 and evidence[0]["time"] == "第1次約會（過往）"
+    assert "綠茶" in evidence[0]["content"]
+    assert "學長" not in json.dumps(actor.calls[-1][1], ensure_ascii=False)
+
+
+def test_inverted_owner_is_rejected_before_review(game):
+    actor, client, play, who = game
+    actor.read.update(claims=[claim(0, "我同學", "咖啡"), claim(1, "我", "水")])
+    play("我同學愛喝咖啡，我只喝水。")
+    tomorrow(client, who)
+    actor.read.clear()
+    actor.act.update(speech="我同學愛喝咖啡，你喜歡水。")
+    assert play("我和同學喝什麼？", day=2)["provider"].startswith("fallback:")
+    assert "只談對方" in actor.calls[-1][1]["revision"]
+
+
+def test_no_memory_runs_the_same_actor_without_any_prior_context(tmp_path):
+    provider = Actor()
+    provider.read.update(change="add", fact="紅茶")
+    app = create_app(tmp_path / "blind.sqlite", provider=provider, mode="NoMemory", source="mock_world")
+    with TestClient(app) as client:
+        who = dict(profile_id="reader", session_id="start")
+        client.post("/v1/dates", json=dict(who, day=0, command="start")).raise_for_status()
+        for day, line in [(1, "我愛喝紅茶。"), (1, "你記得嗎？"), (2, "我最喜歡喝什麼？")]:
+            if day == 2:
+                tomorrow(client, who)
+            req = json.loads((ROOT / "protocols/turn.json").read_bytes())
+            req.update(who, turn_id=uuid4().hex, request_id=uuid4().hex, date_number=day)
+            req["world"]["senses"] = {}
+            req["input"] = dict(text=line, source="text")
+            result = client.post("/v1/turns", json=req).json()
+            assert result["provider"] == provider.name and not result["memory_refs"]
+            assert [name for name, _ in provider.calls[-3:]] == ["Reading", "Performance", "Review"]
+            packet = provider.calls[-1][1]
+            assert not (packet["evidence"] or packet["recent"] or packet["earlier"] or memories(client))
+            assert not packet["continuity"]["recent"] and not packet["continuity"]["relationships"]
+            provider.read.clear()
+
+
+@pytest.mark.parametrize("consent", [True, False])
+def test_compact_claim_format_does_not_need_an_extra_model_call(game, consent):
+    import asyncio
+    from yining_agent.acting import Reading
+    from yining_agent.compact import compact
+
+    actor, client, play, _ = game
+    actor.notes = consent
+    line = "我室友想喝奶茶，我愛喝綠茶。"
+    play(line)
+    packet = actor.calls[0][1]
+
+    async def generate(*args):
+        pytest.fail("did not expect a fourth inference")
+
+    async def batch(jobs):
+        assert jobs[0][1]["clauses"] == ["我室友想喝奶茶", "我愛喝綠茶"]
+        return ['[["facts",0.95,[0,"我室友","奶茶","口味","add"],[1,"我","綠茶","口味","add"]]]',
+                "[5,0,8,3,6,1,0,0,0,0,0,0,0,0,0,0]", '["","",""]']
+
+    generate.batch = batch
+    generate.batch_width = 3
+    result = asyncio.run(compact(Reading, "", packet, generate))
+    actor.read.update(result.model_dump())
+    play(line)
+    rows = memories(client)
+    assert [m["value"] for m in rows if m["kind"] == "preference"] == ["綠茶"]
+    assert any(m["source_kind"] == "reported_statement" for m in rows) == consent
+    assert actor.calls[-1][1]["proposal"]["new_facts"][0] == "你的偏好是綠茶"
+
+
+def test_owner_corrects_only_their_own_fact_and_old_correction_stays_hidden(game):
+    actor, client, play, who = game
+    actor.read.update(speaker="other", claims=[claim(0, "我大哥", "奶茶"), claim(1, "我二哥", "咖啡")])
+    play("我大哥愛喝奶茶，我二哥愛喝咖啡。")
+    actor.read.update(claims=[claim(0, "我大哥", "紅茶", "correct")])
+    play("我大哥其實愛喝紅茶。")
+    tomorrow(client, who)
+    actor.read.clear()
+    actor.read.update(historical=True, speaker="question")
+    play("他們以前喜歡什麼？", day=2)
+    rows = actor.calls[-1][1]["evidence"]
+    assert len(rows) == 2
+    assert all("奶茶" not in r["content"] for r in rows)
+    assert any("你大哥" in r["address"] and "紅茶" in r["address"] for r in rows)
+    assert any("你二哥" in r["address"] and "咖啡" in r["address"] for r in rows)
+    assert not any(m["kind"] == "preference" for m in memories(client))
+
+
+@pytest.mark.parametrize("wrong", [True, False])
+def test_multiple_scopes_cannot_promote_a_report_to_an_event(game, wrong):
+    actor, client, play, _ = game
+    actor.read.update(speaker="other", claims=[claim(0, "我", "咖啡") if wrong else claim(0, "我同事", "咖啡")])
+    play("我同事愛喝咖啡。")
+    assert all(m["kind"] not in ("relationship", "preference") for m in memories(client))
+    assert any(m["kind"] == "note" for m in memories(client)) != wrong
+
+
+@pytest.mark.parametrize("approval,speech,allowed,supported", [
+    ("no", "ok", False, True), ("yes", "unsupported", True, False), ("yes", "ok", True, True)])
+def test_write_authority_and_spoken_line_have_independent_checks(game, approval, speech, allowed, supported):
+    import asyncio
+    from yining_agent.acting import Review
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    actor.read.update(claims=[claim(0, "我學長", "水"), claim(1, "我", "奶茶")])
+    play("我學長喜歡水，我喜歡奶茶。")
+    packet = actor.calls[-1][1]
+
+    async def generate(*args):
+        pytest.fail("expected independent batch")
+
+    async def batch(jobs):
+        assert len(jobs) == 2
+        assert jobs[0][1]["待核對"] == [dict(主詞="我學長", 選擇="水"), dict(主詞="我", 選擇="奶茶")]
+        assert packet["draft"]["speech"] not in str(jobs[0])
+        assert packet["draft"]["speech"] in str(jobs[1])
+        return [approval, speech]
+
+    generate.batch = batch
+    result = asyncio.run(compact(Review, "", packet, generate))
+    assert result.authorize is allowed and result.supported is supported
+
+
+def test_actor_view_preserves_title_and_original_note(game):
+    actor, client, play, who = game
+    actor.read.update(change="add", subject="演出")
+    line = "我這週去看《我的新世界》"
+    play(line)
+    tomorrow(client, who)
+
+    actor.read.clear()
+    actor.read.update(speaker="question")
+    play("記得我看哪一部？", day=2)
+    entry = actor.calls[-1][1]["evidence"][0]
+    assert "你這週去看《我的新世界》" in entry["address"]
+    assert line in entry["content"]
+
+
+
+@pytest.mark.parametrize("question,period,old", [
+    ('[["ask","爵士樂",false],["ask","流行樂",false]]', "now", False),
+    ('[["question","閱讀",false]]', "before", True),
+    ('[["ask","短篇",true]]', "none", True),
+])
+def test_query_terms_never_authorize_facts_and_can_request_history(game, question, period, old):
+    import asyncio
+    from yining_agent.acting import Reading
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    play("哪一種？")
+
+    async def generate(*args):
+        pytest.fail("no repair needed")
+
+    async def batch(jobs):
+        return [question, "[7,5,8,4,5,6,0,1,0,0,0,0,0,0,0,0]", json.dumps(["", "", "", period])]
+
+    generate.batch = batch
+    generate.batch_width = 3
+    r = asyncio.run(compact(Reading, "", actor.calls[0][1], generate))
+    assert r.speaker == "question" and r.historical == old
+    assert not r.claims and not r.fact and r.action == r.change == "none"
+
+
+def test_hedged_shared_trip_still_requires_evidence(game):
+    actor, client, play, _ = game
+    actor.read.update(speaker="question")
+    actor.act.update(speech="不太確定耶，只記得那天你還一直在拍照。")
+    result = play("那次出門是幾點？")
+    assert result["provider"].startswith("fallback:")
+    assert not memories(client)
+
+
+def test_time_scope_never_receives_an_obsolete_value_as_a_hint(game):
+    actor, client, play, who = game
+    actor.read.update(change="add", fact="水")
+    play("我平常喝水。")
+    actor.read.update(change="update", fact="咖啡")
+    play("我最近改喝咖啡。")
+    tomorrow(client, who)
+    actor.read.clear()
+    actor.read.update(speaker="question", historical=True)
+    play("改口味以前我喝什麼？", day=2)
+    packets = [p for k, p in actor.calls if k == "TimeScope"]
+    assert packets == [dict(player="改口味以前我喝什麼？")]
+    assert [e["status"] for e in actor.calls[-1][1]["evidence"]] == ["superseded"]
+    actor.read.update(historical=False)
+    play("那現在呢？", day=2)
+    assert [e["status"] for e in actor.calls[-1][1]["evidence"]] == ["active"]
+
+
+@pytest.mark.parametrize("numbers,accepted", [
+    ([.8,.6,.7,.2,.8,.3,.1,.4,.1,.0,.0,.0,.0,.0,.0,.0], True),
+    ([.8,6,7,2,8,3,1,4,1,0,0,0,0,0,0,0], False),
+])
+def test_normalized_affect_does_not_drop_an_independent_factual_update(game, numbers, accepted):
+    import asyncio
+    from yining_agent.acting import Reading
+    from yining_agent.compact import compact
+
+    actor, _, play, _ = game
+    play("我同事改喝紅茶。")
+
+    async def generate(*args):
+        pytest.fail("unexpected retry")
+
+    async def batch(jobs):
+        return ['["facts",0.95,[0,"我同事","紅茶","飲料","update"]]',
+                json.dumps(numbers), '["","","","none"]']
+
+    generate.batch = batch
+    generate.batch_width = 3
+    call = compact(Reading, "", actor.calls[0][1], generate)
+    if accepted:
+        result = asyncio.run(call)
+        assert result.claims[0].owner == "我同事" and result.feeling.joy == 1
+    else:
+        with pytest.raises(ValueError, match="invalid_axes"):
+            asyncio.run(call)

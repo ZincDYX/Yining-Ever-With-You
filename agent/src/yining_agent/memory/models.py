@@ -112,7 +112,14 @@ class Perspective(StrictModel):
     date: int = Field(ge=0)
 
 
+class ReportSubject(StrictModel):
+    """Exact subject from a consented statement, never a resolved real identity."""
+    owner: str = Field(min_length=1, max_length=20)
+    preference: str = Field(default="", max_length=32)
+
+
 class MemoryRecord(StrictModel):
+    report: ReportSubject | None = None
     perspective: Perspective | None = None
     id: Identifier
     profile_id: Identifier

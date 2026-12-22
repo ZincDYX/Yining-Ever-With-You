@@ -17,7 +17,7 @@ def eligible(records, frame, decision, now, notes):
             if (notes or m.kind != "note") and m.valid_from <= now
             and (not m.expires_at or m.expires_at > now)
             and (m.status == "active" or (
-                frame.historical and not decision.replaces and m.kind == "preference"
+                frame.historical and not decision.replaces and (m.kind == "preference" or m.report is not None)
                 and m.status == "superseded" and m.expires_at is None))]
 
 
@@ -62,12 +62,17 @@ async def retrieve(provider, player, frame, decision, records, trace, *, expande
             raise ValueError("invalid_ranking")
         ordered = sorted(zip(pool, scores), key=lambda pair: pair[1], reverse=True)
         trace.update(retriever="rerank", scores=[round(s, 4) for _, s in ordered[:CONTEXT_LIMIT]])
-        pool = [m for m, s in ordered if s >= .01 or any(priority(m))]
+        # The expanded actor treats a strong direct question differently
+        # from a fragmentary follow-up. Exclude weak off-topic distractors.
+        direct = expanded and getattr(frame, "speaker", None) == "question" and ordered[0][1] >= .4
+        cutoff = .1 if direct else .01
+        pool = [m for m, s in ordered if s >= cutoff or any(priority(m))]
     if decision.prior and decision.prior in records:
         pool = [decision.prior] + [m for m in pool if m.id != decision.prior.id]
     if expanded:
-        # Keep temporal order available to the writer even on a weak lexical match.
-        for m in records[:4]:
+        # Never put unrelated, low-score records back into a ranked result.
+        # Without a reranker retain the recent fallback for short follow-ups.
+        for m in ([] if callable(rerank) and query else records[:4]):
             if m not in pool[:8]:
                 pool.insert(min(len(pool), 6), m)
         return list({m.id: m for m in pool}.values())[:10]

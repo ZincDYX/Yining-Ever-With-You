@@ -8,7 +8,7 @@ from pydantic import Field, StrictBool, StrictFloat, StrictStr
 from . import dates
 from .contracts import CATALOG, Data, Intent, Proposal
 from .memory import MemoryRecord, Statement, normalize
-from .memory.models import POLICY, Perspective
+from .memory.models import POLICY, Perspective, ReportSubject
 from .memory.statements import canonical_value
 from .planning import allowed, reference
 from .story import ACTIVE, norm
@@ -52,8 +52,17 @@ class Verdict(Data):
     verdict: Literal["ok", "unsupported", "premature", "misattributed", "unwanted"]
 
 
+@dataclass(frozen=True)
+class NoteWrite:
+    key: str
+    quote: str
+    operation: str
+    report: ReportSubject | None = None
+
+
 @dataclass
 class Decision:
+    notes: tuple[NoteWrite, ...] = ()
     mind: Perspective | None = None
     direction: dict | None = None
     links: tuple[str, ...] = ()
@@ -70,7 +79,8 @@ class Decision:
 
     @property
     def replaces(self):
-        return self.statement.operation in ("UPDATE", "CORRECT") or self.event in ("denial", "clarification")
+        return (self.statement.operation in ("UPDATE", "CORRECT") or self.event in ("denial", "clarification")
+                or any(n.operation in ("UPDATE", "CORRECT") for n in self.notes))
 
 
 STORY_EVENTS = ("recall", "forgot", "mistake")
@@ -233,8 +243,8 @@ def reply(reaction, decision, records, player="", *, cited_canon=False):
     for value in facts | ({decision.statement.value} if decision.statement.value else set()):
         values = [value] + [k for k, v in POLICY.aliases.items() if v == value]
         choices = "|".join(re.escape(norm(v)) for v in values)
-        if re.search(r"我(?:最|很|也|比較|平常|平時|一直|本來就|自己)?"
-                     r"(?:(?:喜歡|偏愛|愛喝|愛吃|愛看|愛聽|愛)[^，。？！你]{0,10}|喝)(?:" + choices + ")", norm(line)):
+        if re.search(r"我(?:現在|以前|之前)?(?:最常|最|很|也|比較|平常|平時|一直|本來就|自己)?"
+                     r"(?:(?:喜歡|偏愛|偏好|愛喝|愛吃|愛看|愛聽|愛)[^，。？！你]{0,10}|喝(?:的是)?)(?:" + choices + ")", norm(line)):
             raise ValueError("wrong_speaker")
         if value in facts and not any(norm(v) in norm(line) for v in values):
             raise ValueError("unused_preference")
