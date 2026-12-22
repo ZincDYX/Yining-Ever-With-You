@@ -329,9 +329,8 @@ namespace Yining
             }
         }
 
-        async Task Converse(TurnRequest request, CancellationToken token)
+        void ValidateReply(TurnRequest request, TurnPlan plan, CancellationToken token)
         {
-            var plan = await bridge.Turn(request, token);
             token.ThrowIfCancellationRequested();
             if (plan.protocol_version != "1.0" || plan.turn_id != request.turn_id ||
                 plan.world_revision != request.world.revision || string.IsNullOrEmpty(plan.plan_id) ||
@@ -345,18 +344,10 @@ namespace Yining
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
                 throw new AgentException(plan.speech_before + " (" + Provider.Substring(9) + ")");
-            if (plan.actions.Length > 0 && Room) await Room.PrepareAction(token);
-            else Room?.Intent(plan);
-            if (Ambient)
-            {
-                LastInitiative = plan.initiative;
-                if (plan.initiative == "wait")
-                {
-                    if (Date != null) Date = await bridge.ReadDate(profile, token);
-                    return;
-                }
-            }
-            if (plan.initiative == "offer") Offered?.Invoke();
+        }
+
+        void DirectReply(TurnPlan plan)
+        {
             if (plan.expression != null)
                 character.SetExpression(plan.expression.preset, plan.expression.weight, plan.expression.transition_seconds);
             RoomItem target = world.Find(plan.gaze?.target_id);
@@ -364,33 +355,80 @@ namespace Yining
             else if (target && target.Available) character.LookAt(target.LookPoint);
             else if (plan.gaze?.kind == "away") character.LookAway();
             else character.LookAtPlayer();
-            if (string.IsNullOrEmpty(plan.speech_before))
+        }
+
+        async Task Converse(TurnRequest request, CancellationToken token)
+        {
+            TurnPlan plan = null;
+            string opening = "";
+            int delivered = 0;
+            bool acknowledge = false, complete = false;
+
+            async Task PresentOpening(TurnPlan first)
             {
-                if (plan.gesture != "none") character.PlayGesture(plan.gesture);
-                await Task.Delay(1150, token);
+                ValidateReply(request, first, token);
+                plan = first;
+                acknowledge = true;
+                opening = first.speech_before;
+                Room?.Intent(first);
+                DirectReply(first);
+                await Speak(opening, first.speech_style, token, first.gesture);
+                if (!SubtitleOnly || subtitles)
+                    delivered = System.Text.Encoding.UTF32.GetByteCount(opening) / 4;
             }
-            else
+
+            try
             {
-                bool presented = false;
-                try
+                plan = request.world.senses != null && !Ambient && !subtitles
+                    ? await bridge.SpokenTurn(request, PresentOpening, token)
+                    : await bridge.Turn(request, token);
+                ValidateReply(request, plan, token);
+                if (opening.Length == 0)
                 {
-                    await Speak(plan.speech_before, plan.speech_style, token, plan.gesture);
-                    presented = !token.IsCancellationRequested && (!SubtitleOnly || subtitles);
-                }
-                finally
-                {
-                    if (request.world.senses != null)
+                    if (plan.actions.Length > 0 && Room) await Room.PrepareAction(token);
+                    else Room?.Intent(plan);
+                    if (Ambient)
                     {
-                        // No phoneme timestamps: don't claim an unheard suffix was delivered.
-                        var receipt = new Presentation
+                        LastInitiative = plan.initiative;
+                        if (plan.initiative == "wait")
                         {
-                            profile_id = profile, session_id = sessionId, turn_id = plan.turn_id,
-                            complete = presented,
-                            characters = presented ? System.Text.Encoding.UTF32.GetByteCount(plan.speech_before) / 4 : 0
-                        };
-                        try { await bridge.Presented(receipt, lifetime.Token); }
-                        catch (Exception) { /* Missing acknowledgment stays unpresented. */ }
+                            if (Date != null) Date = await bridge.ReadDate(profile, token);
+                            return;
+                        }
                     }
+                    if (plan.initiative == "offer") Offered?.Invoke();
+                    DirectReply(plan);
+                }
+
+                if (string.IsNullOrEmpty(plan.speech_before))
+                {
+                    if (plan.gesture != "none") character.PlayGesture(plan.gesture);
+                    await Task.Delay(1150, token);
+                }
+                else
+                {
+                    acknowledge = true;
+                    string remaining = plan.speech_before.Substring(opening.Length);
+                    if (remaining.Length > 0)
+                        await Speak(remaining, plan.speech_style, token, opening.Length == 0 ? plan.gesture : null);
+                    complete = !token.IsCancellationRequested && (!SubtitleOnly || subtitles);
+                    if (complete)
+                        delivered = System.Text.Encoding.UTF32.GetByteCount(plan.speech_before) / 4;
+                    if (opening.Length > 0) Subtitle = plan.speech_before;
+                }
+            }
+            finally
+            {
+                // A cut during the suffix only credits the fully heard opening.
+                if (acknowledge && request.world.senses != null)
+                {
+                    var receipt = new Presentation
+                    {
+                        profile_id = profile, session_id = sessionId, turn_id = request.turn_id,
+                        complete = complete, characters = delivered
+                    };
+                    try { await bridge.Presented(receipt, lifetime.Token); }
+                    catch (Exception) { /* Missing acknowledgment stays unpresented. */ }
                 }
             }
             int revision = plan.world_revision;

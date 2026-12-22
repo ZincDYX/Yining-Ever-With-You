@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Threading;
@@ -43,6 +44,60 @@ namespace Yining
 
         public Task<TurnPlan> Turn(TurnRequest request, CancellationToken token) =>
             Send<TurnPlan>("POST", "/v1/turns", request, token);
+
+        // A plain JSON reply remains a single plan. A streamed reply carries
+        // one approved opening, then the same plan with an optional suffix.
+        public async Task<TurnPlan> SpokenTurn(TurnRequest body, Func<TurnPlan, Task> opening,
+                                               CancellationToken token)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/turns");
+            request.Headers.Accept.ParseAdd("application/x-ndjson");
+            request.Content = new StringContent(JsonUtility.ToJson(body), Encoding.UTF8, "application/json");
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            if (!response.IsSuccessStatusCode)
+                throw new AgentException("Agent HTTP " + (int)response.StatusCode);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(50));
+            using var abort = timeout.Token.Register(response.Dispose);
+            if (response.Content.Headers.ContentType?.MediaType != "application/x-ndjson")
+            {
+                await response.Content.LoadIntoBufferAsync(2 * 1024 * 1024);
+                token.ThrowIfCancellationRequested();
+                return JsonUtility.FromJson<TurnPlan>(await response.Content.ReadAsStringAsync())
+                    ?? throw new AgentException("Agent 回傳空資料");
+            }
+            using var stream = await response.Content.ReadAsStreamAsync();
+            using var input = new StreamReader(stream, new UTF8Encoding(false, true));
+            var first = await ReadPlan(input, token);
+            if (first.actions == null || first.actions.Length != 0 || first.initiative != "speak" ||
+                string.IsNullOrWhiteSpace(first.speech_before))
+                throw new AgentException("無效的首句");
+            await opening(first);
+            var final = await ReadPlan(input, token);
+            ValidateExtension(first, final);
+            return final;
+        }
+
+        static async Task<TurnPlan> ReadPlan(StreamReader input, CancellationToken token)
+        {
+            var line = await input.ReadLineAsync();
+            token.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(line) || line.Length > 65536)
+                throw new AgentException("回應不完整");
+            return JsonUtility.FromJson<TurnPlan>(line) ?? throw new AgentException("Agent 回傳空資料");
+        }
+
+        static void ValidateExtension(TurnPlan first, TurnPlan final)
+        {
+            string text = final.speech_before;
+            if (string.IsNullOrEmpty(text) || text.Length > 1200 ||
+                !text.StartsWith(first.speech_before, StringComparison.Ordinal))
+                throw new AgentException("續句與首句不符");
+            final.speech_before = first.speech_before;
+            if (JsonUtility.ToJson(first) != JsonUtility.ToJson(final))
+                throw new AgentException("續句改動了原始動作或演出");
+            final.speech_before = text;
+        }
 
         public Task<ActionReceipt> Report(ActionResult result, CancellationToken token) =>
             Send<ActionReceipt>("POST", "/v1/actions/results", result, token);

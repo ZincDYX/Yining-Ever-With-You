@@ -11,6 +11,39 @@ namespace Yining.Tests
 {
     public sealed class CharacterContractTests
     {
+        [TestCase("你好。", "a", 1, true)]
+        [TestCase("你好。過來坐。", "a", 1, true)]
+        [TestCase("別過來。", "a", 1, false)]
+        [TestCase("你好。再見。", "b", 1, false)]
+        [TestCase("你好。再見。", "a", 2, false)]
+        public void ContinuationIsAppendOnly(string text, string id, int revision, bool valid)
+        {
+            var plan = Type.GetType("Yining.TurnPlan, Assembly-CSharp", true);
+            var bridge = Type.GetType("Yining.AgentBridge, Assembly-CSharp", true);
+            var check = bridge.GetMethod("ValidateExtension",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            object Make(string line, string key, int world)
+            {
+                object value = Activator.CreateInstance(plan);
+                plan.GetField("speech_before").SetValue(value, line);
+                plan.GetField("plan_id").SetValue(value, key);
+                plan.GetField("world_revision").SetValue(value, world);
+                return value;
+            }
+            object second = Make(text, id, revision);
+            var args = new[] { Make("你好。", "a", 1), second };
+            if (valid)
+            {
+                check.Invoke(null, args);
+                Assert.AreEqual(text, plan.GetField("speech_before").GetValue(second));
+            }
+            else
+            {
+                var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => check.Invoke(null, args));
+                Assert.AreEqual("AgentException", error.InnerException.GetType().Name);
+            }
+        }
+
         const string Prefab = "Assets/Prefabs/Character/YiningCharacter.prefab";
         const string Controller = "Assets/Animations/Controllers/Yining.controller";
         static string Fixture => File.ReadAllText(Path.Combine(Application.dataPath, "../../../protocols/turn.json"));
