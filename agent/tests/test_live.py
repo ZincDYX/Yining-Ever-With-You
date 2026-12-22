@@ -161,16 +161,32 @@ def test_cached_opening_cannot_grow_after_receipt(tmp_path):
     asyncio.run(stream())
 
 
-def test_uncertainty_recheck_cannot_override_a_fact_denial(tmp_path):
+@pytest.mark.parametrize("issue", ["unsupported", "missing"])
+def test_uncertainty_recheck_for_readonly_answer(tmp_path, issue):
     model = Writer()
     model.opening[0] = "我沒印象耶。"
     model.opening[-1] = False
-    model.approvals = ["unsupported", "unsure"]
+    model.approvals = [issue, "unsure"]
     with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
         response = cli.post("/v1/turns", json=body())
         assert response.json()["speech_before"] == model.opening[0]
         assert len(model.checked) == 2
         assert "changes" not in model.checked[0]
+        assert model.checked[1]["scene"]["comic"]["title"] == "請勿翻頁"
+        assert model.checked[1]["recent"] == model.checked[0]["recent"]
+
+
+def test_disputed_missing_answer_is_rechecked_by_primary_without_relaxing_write_controls(tmp_path):
+    model, auxiliary = Writer(), Writer()
+    model.reviewer = auxiliary
+    model.opening[0] = "我不記得。"
+    model.opening[-1] = False
+    auxiliary.approvals = ["missing"]
+    model.approvals = ["unsure"]
+    with TestClient(create_app(tmp_path / "case.db", provider=model)) as cli:
+        assert cli.post("/v1/turns", json=body()).json()["speech_before"] == model.opening[0]
+        assert len(auxiliary.checked) == len(model.checked) == 1
+        assert model.checked[0]["draft"]["speech"] == model.opening[0]
 
 
 def test_fact_guard_does_not_allow_an_old_preference_to_hide_behind_a_roommate():
@@ -179,6 +195,8 @@ def test_fact_guard_does_not_allow_an_old_preference_to_hide_behind_a_roommate()
     other = SimpleNamespace(report=SimpleNamespace(preference="咖啡"), kind="note")
     own = SimpleNamespace(report=None, kind="preference", value="奶茶")
     verify_values("你室友喝咖啡，你愛奶茶。", ["m0", "m1"], [other, own])
+    with pytest.raises(ValueError, match="ambiguous_attribution"):
+        verify_values("奶茶、咖啡。", ["m0", "m1"], [other, own])
     with pytest.raises(ValueError, match="contradicted_preference"):
         verify_values("你室友喝咖啡，你愛綠茶。", ["m0", "m1"], [other, own])
 

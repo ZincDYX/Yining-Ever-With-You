@@ -319,12 +319,13 @@ async def draft(dialogue, req, trace, check):
         return "本次會話" if req.session_id == m.session_id else "其他會話"
 
     feedback = next((m for m in rows if m.perspective and m.perspective.page_choice != "none"), None)
-    scene["comic"] = dict(edition=dates.edition(rows, req.date_number),
+    scene["comic"] = dict(title="請勿翻頁", author="沈以寧", kind="三頁畫稿",
+                          edition=dates.edition(rows, req.date_number),
                           player_feedback=(dict(when=when(feedback), speaker="玩家", page=2,
                                                suggestion={"keep": "保留留白", "revise": "重新繪製"}[
                                                    feedback.perspective.page_choice]) if feedback else None),
                           earlier_feedback=feedback.perspective.page_choice if feedback else "none",
-                          pages=["末班車，女孩與貓", "無字留白，修改版可能畫有貓腳印", "女孩與貓並排等車"])
+                          pages=["末班車快來了，貓還沒決定要不要上車", "無字留白，修改版可能畫有貓腳印", "女孩與貓並排等車"])
     # Every call receives the same speaker scope, context and author card.
     # A short, attributed cross-date digest is rebuilt from live records after every edit.
     digest = [dict(kind=m.kind, time=when(m), text=m.content[:100])
@@ -500,7 +501,8 @@ async def draft(dialogue, req, trace, check):
         p = live.bind(draft, candidates, decision, frame.historical) if draft and not attempt else None
         joint = p is not None
         if (not joint and draft and packet.get("question") and packet["evidence"]
-                and (packet.get("historical") or rejected in ("wrong_speaker", "contradicted_preference"))
+                and (packet.get("historical") or rejected in (
+                    "wrong_speaker", "contradicted_preference", "ambiguous_attribution"))
                 and all(e["kind"] in ("note", "preference") for e in packet["evidence"])):
             p = await live.recollect(provider, draft, packet)
         elif not joint:
@@ -590,6 +592,8 @@ async def draft(dialogue, req, trace, check):
                 correction = "不能把問題預設視為真的。只說對整件事沒有印象，不提地點、人名或任何細節。"
             if rejected == "unsupported_recollection" and evidence:
                 correction = "需要引用編號。先核對相應人物、選出正確編號填 refs，再說出該筆的具體內容。"
+            if rejected == "ambiguous_attribution":
+                correction = "分別說出你和另一位的偏好，每一項都要明說主詞，不能只列值。"
             if rejected == "contradicted_preference":
                 correction = "依照每個編號的 address 說明對應人物及具體值，不可替換成其他偏好。"
             if rejected == "unused_preference":

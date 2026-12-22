@@ -167,6 +167,11 @@ def verify_values(speech, refs, candidates):
     if not values:
         return
     text = norm(speech)
+    personal = {m.value for m in selected if m.kind == "preference"}
+    reported = {m.report.preference for m in selected if m.report and m.report.preference}
+    if personal and reported and len(values) > 1 and not any(p in text for p in ("你", "妳")):
+        # Listing only the two values can silently invert the order in the question.
+        raise ValueError("ambiguous_attribution")
     present = {v for v in semantic.PREFERENCES if norm(v) in text}
     present.update(value for alias, value in aliases.items() if norm(alias) in text)
     for category in semantic.POLICY.values.values():
