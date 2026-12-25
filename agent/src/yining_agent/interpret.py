@@ -116,7 +116,8 @@ async def restore_subject(provider, text, reading, notes):
     from .memory.subjects import bound_to
 
     parts = attribution.clauses(text)
-    if (not notes or len(parts) != 1 or not reading.claims or reading.speaker != "self"
+    rename = attribution.rename_continuation(text, parts)
+    if (not notes or (not rename and (len(parts) != 1 or not reading.claims)) or reading.speaker != "self"
             or reading.event != "none" or reading.action != "none" or reading.page_choice != "none"
             or reading.quote != text or reading.confidence < .88 or len(text) > 96
             or semantic.AMBIGUOUS.search(text) or semantic.PRIVATE.search(text)
@@ -135,6 +136,8 @@ async def restore_subject(provider, text, reading, notes):
     if (not all(isinstance(x, str) and 2 <= len(x) <= 16 and x.isalnum() and text.count(x) == 1
                 for x in (topic, literal)) or text.index(topic) + len(topic) > text.index(literal)
             or result.get("operation") not in ("add", "update", "correct")):
+        return None
+    if rename and (topic not in parts[0] or literal not in parts[1] or result["operation"] == "add"):
         return None
     claim = attribution.Claim(index=0, owner="我", preference="", topic=topic, operation=result["operation"])
     return reading.model_copy(update={"claims": [claim]})

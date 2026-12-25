@@ -167,9 +167,12 @@ def _decode(row, packet):
         if claim.preference and claim.preference not in semantic.PREFERENCES:
             # A model may copy a literal object name or colour into the enum
             # slot. Retain only the attested clause, never a generated value.
-            if claim.index >= len(packet["clauses"]) or claim.preference not in packet["clauses"][claim.index]:
+            note = claim.model_copy(update={"preference": ""})
+            spans = (attribution.source_parts(packet["player"], [note])
+                     if len(row["facts"]) == 1 else packet["clauses"])
+            if claim.index >= len(spans) or claim.preference not in spans[claim.index]:
                 continue
-            claim = claim.model_copy(update={"preference": ""})
+            claim = note
         claims.append(claim)
     speaker = row["who"]
     event = row["event"]
@@ -177,7 +180,8 @@ def _decode(row, packet):
             and not claims and row["action"] == "none"):
         # Asking for a personal fact is not proof of remembering a story.
         event = "none"
-    if len(claims) == len(packet["clauses"]) == 1 and claims[0].owner == "我":
+    if (len(claims) == 1 and claims[0].owner == "我" and (len(packet["clauses"]) == 1
+            or attribution.rename_continuation(packet["player"], packet["clauses"]))):
         clause = packet["clauses"][0]
         # The owner span and the leading subject must agree. Possessives
         # and coordinated subjects are still vetoed before any mutation.

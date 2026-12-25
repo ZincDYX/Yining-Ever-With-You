@@ -452,8 +452,11 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
         if reading is None:
             reading = await provider.perform(Reading, instruction, packet)
     frame, decision = resolve(req, reading, rows, now, provider.notes)
-    if (direct_live and not blind and decision.reason == "ambiguous_owners"
-            and not trace.get("reading_retry_field")):
+    if (direct_live and not blind and not trace.get("reading_retry_field")
+            and (decision.reason == "ambiguous_owners" or (
+                not decision.reason and not decision.notes and not decision.statement.value
+                and not decision.note and not decision.event and not decision.action
+                and attribution.rename_continuation(text, attribution.clauses(text))))):
         from .interpret import restore_subject
         try:
             repaired = await restore_subject(provider, text, reading, provider.notes)

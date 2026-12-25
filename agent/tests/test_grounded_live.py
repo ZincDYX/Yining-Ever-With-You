@@ -266,3 +266,21 @@ def test_unrelated_or_uncertain_second_clause_stays_out_of_claim(suffix):
     from yining_agent.attribution import Claim, source_parts
     claim = Claim(index=0, owner="我", preference="", topic="風箏", operation="update")
     assert source_parts("我給風箏換了個名字，" + suffix, [claim])[0] == "我給風箏換了個名字"
+
+
+@pytest.mark.parametrize("mistake", ["missing", "misplaced", "unattested"])
+def test_rename_does_not_lose_a_literal_across_reader_and_binder(tmp_path, mistake):
+    model = Direct()
+    with TestClient(create_app(tmp_path / "p.db", provider=model)) as client:
+        ask(client, model, "我的風箏叫橘子。", reading(facts=[[0, "我", "", "風箏", "add"]]))
+        model.checked.clear()
+        text = "我給風箏換了個名字，現在改叫流星。"
+        facts = [[0, "我", "流星", "風箏", "update"]] if mistake == "misplaced" else []
+        if not facts:
+            name = "其他" if mistake == "unattested" else "流星"
+            model.approvals = [json.dumps(dict(owner="我", object="風箏", value=name, operation="update")), "ok"]
+        _, tr = ask(client, model, text, reading(facts=facts))
+        assert bool(tr.get("subject_rebound")) == (mistake == "missing")
+        assert len(model.checked) == (1 if facts else 2)
+        assert (tr["operation"] == "UPDATE") == (mistake != "unattested")
+        assert any(r["value"] == text[:-1] for r in records(client)) == (mistake != "unattested")

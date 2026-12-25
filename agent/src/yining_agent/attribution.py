@@ -23,6 +23,20 @@ def clauses(line):
     return [s.strip() for s in re.split(r"[，,。；;！!\n]", line) if s.strip()]
 
 
+def same_subject(line, parts):
+    return (len(parts) == 2
+            and "我" not in parts[1] and bound_to("我", parts[0])
+            and not re.search(r"[他她你妳們们]|(?<!小)[說说]|朋友|室友|同學|同学|家人|同事|表妹|妹妹", line)
+            and not re.search(r"[。！？!;；]", line.rstrip("。！!")))
+
+
+def rename_continuation(line, parts):
+    # This only identifies an evidence boundary. A model must propose the edit.
+    return (same_subject(line, parts)
+            and re.fullmatch(r"(?:現在|现在|如今)?(?:改叫|改名為|改名为|改成叫|改叫做)\w{1,16}", parts[1])
+            and re.search(r"(?:名字|名稱|名称|改名|取名|更名)", parts[0]))
+
+
 def source_parts(line, claims):
     """Locate model-selected boundaries in a transcript without punctuation.
 
@@ -30,10 +44,7 @@ def source_parts(line, claims):
     Keep every character, including negation and qualifiers, in the source.
     """
     parts = clauses(line)
-    if (len(parts) == 2 and len(claims) == 1 and claims[0].owner == "我"
-            and "我" not in parts[1] and bound_to("我", parts[0])
-            and not re.search(r"[他她你妳們们]|(?<!小)[說说]|朋友|室友|同學|同学|家人|同事|表妹|妹妹", line)
-            and not re.search(r"[。！？!;；]", line.rstrip("。！!"))):
+    if len(claims) == 1 and claims[0].owner == "我" and same_subject(line, parts):
         # Keep a name-bearing continuation with the object. The reader can
         # select either the noun or its new value. Never infer another claim.
         full = line.rstrip("。！!")
@@ -41,8 +52,7 @@ def source_parts(line, claims):
         if claim.index == 1:
             return [parts[0], full]
         if (claim.index == 0 and not claim.preference and claim.operation in ("add", "update", "correct")
-                and re.fullmatch(r"(?:現在|现在|如今)?(?:改叫|改名為|改名为|改成叫|改叫做)\w{1,16}", parts[1])
-                and re.search(r"(?:名字|名稱|名称|改名|取名|更名)", parts[0])):
+                and rename_continuation(line, parts)):
             return [full, parts[1]]
     if len(parts) != 1 or len(claims) < 2 or not parts[0].startswith(claims[0].owner):
         return parts
