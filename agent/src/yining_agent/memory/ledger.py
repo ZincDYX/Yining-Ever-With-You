@@ -1,0 +1,126 @@
+"""Consent-scoped attributes with identity, replacement provenance and valid time."""
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import timedelta
+
+from .models import Binding, MemoryRecord, POLICY
+from .statements import normalize
+from .store import _id, _write
+
+
+@dataclass(frozen=True)
+class Assertion:
+    subject: str
+    attribute: str
+    literal: str
+    operation: str
+    previous: str = ""
+    category: str = ""
+
+
+def identity(text):
+    name = normalize(text)
+    if name == "我":
+        return name
+    return name.removeprefix("我").removeprefix("的")
+
+
+def slot(record):
+    return record.binding.slot if record.binding else record.key
+
+
+def apply(store, db, req, fact, consent):
+    """A model can propose a link, never silently reassign an existing owner."""
+    profile = req.profile_id
+    now = store.now()
+    subject = identity(fact.subject)
+    if not subject:
+        return "CLARIFY"
+    if not consent and not fact.category:
+        return "CONSENT"
+    rows = store.list(db, profile, history=True)
+    known = [m for m in rows if m.binding and identity(m.binding.subject) == subject]
+    entities = {m.binding.entity for m in known}
+    if len(entities) > 1:
+        return "CLARIFY"
+    entity = next(iter(entities), _id())
+    active = [m for m in rows if m.status == "active" and not m.expires_at]
+    prior = next((m for m in active if m.id == fact.previous), None)
+    # A closed vocabulary is useful for consent-free, canonical preferences only.
+    if fact.category:
+        if subject != "我" or fact.literal not in POLICY.values.get(fact.category, []):
+            return "CLARIFY"
+        key = fact.category
+        matches = [m for m in active if m.kind == "preference" and m.key == key]
+    else:
+        matches = [m for m in active if m.binding and m.binding.entity == entity
+                   and normalize(m.binding.attribute) == normalize(fact.attribute)]
+        if prior and prior.binding and prior.binding.entity == entity and prior.kind == "note":
+            if matches and prior not in matches:
+                return "CLARIFY"
+            matches = [prior]
+        key = matches[0].key if matches else "field_" + _id()
+    if fact.previous and (not prior or prior not in matches):
+        return "CLARIFY"
+    temporary = fact.operation == "temporary"
+    if len(matches) > 1:
+        return "CLARIFY"
+    old = matches[0] if matches and not temporary else None
+    if old and (old.binding.literal if old.binding else old.value) == fact.literal:
+        return "NO_OP"
+    if old and fact.operation == "add":
+        return "CLARIFY"
+    if fact.operation == "correct" and not old:
+        return "CLARIFY"
+    attribute = old.binding.attribute if old and old.binding else fact.attribute
+    revision = "ADD"
+    if old:
+        correction = fact.operation == "correct"
+        revision = "CORRECT" if correction else "UPDATE"
+        changes = {"updated_at": now, "status": "corrected" if correction else "superseded"}
+        if old.binding:
+            changes["binding"] = old.binding.model_copy(update={"until": req.date_number})
+        _write(db, old.model_copy(update=changes), revision, req.session_id, req.turn_id)
+        if correction:
+            store._forget_estimates(db, profile)
+    binding = Binding(entity=entity, slot=key, subject=fact.subject,
+                      attribute=attribute, literal=fact.literal)
+    # Never retain the message text in the preference-only consent mode.
+    quote = req.input.text.strip()
+    value = fact.literal if fact.category or len(quote) > 128 else quote
+    record = MemoryRecord(id=_id(), profile_id=profile, session_id=req.session_id, turn_id=req.turn_id,
+                          kind="preference" if fact.category else "note", key=key, value=value,
+                          content=f"{fact.subject} · {attribute} · {fact.literal}",
+                          binding=binding, day=req.date_number, created_at=now, updated_at=now,
+                          source_ref=req.turn_id, valid_from=now, importance=.8, confidence=.95,
+                          source_kind="attributed_user_statement", supersedes_id=old.id if old else None,
+                          expires_at=now + timedelta(seconds=store.policy.temporary_seconds) if temporary else None)
+    _write(db, record, revision, req.session_id, req.turn_id)
+    return revision
+
+
+def at(rows, period, day=0):
+    """Rows are in reverse insertion order. Never equate correction with history."""
+    groups = defaultdict(list)
+    for row in rows:
+        if row.status in ("active", "superseded") and row.kind in ("note", "preference"):
+            groups[slot(row)].append(row)
+    selected = set()
+    for versions in groups.values():
+        current = [m for m in versions if m.status == "active"]
+        older = [m for m in versions if m.status == "superseded"]
+        if period == "day":
+            result = [m for m in versions if m.day and m.day <= day and not m.expires_at
+                      and (m.binding and (m.binding.until is None or m.binding.until > day)
+                           or not m.binding and m.status == "active")]
+        elif period == "first":
+            result = (older or current)[-1:]
+        elif period == "former":
+            result = older[:1]  # no evidence for a previous version if there was no change
+        elif period == "history":
+            result = versions
+        else:
+            result = current
+        selected.update(m.id for m in result)
+    return [m for m in rows if m.id in selected or m.kind not in ("preference", "note")
+            and (period != "day" or m.day and m.day <= day)]

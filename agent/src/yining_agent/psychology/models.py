@@ -90,6 +90,8 @@ class PsychologicalState(Layers):
 
 
 class Appraisal(StrictModel):
+    requires_appraisal: bool = False
+    reliability: int | None = Field(default=None, ge=-9, le=9)
     feeling: Feeling | None = None
     beside: bool = False
     perceived_threat: Unit = 0

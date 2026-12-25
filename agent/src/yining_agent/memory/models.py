@@ -110,6 +110,14 @@ class Perspective(StrictModel):
     open_question: str = Field(max_length=90)
     page_choice: Literal["none", "keep", "revise"]
     date: int = Field(ge=0)
+    # Optional for existing saves. Evidence and subjective effects stay separate.
+    reliability: Signed | None = None
+    initiative: str = Field(default="", max_length=90)
+    opportunity: str = Field(default="", max_length=80)
+    deadline: int = Field(default=0, ge=0)
+    delivered: bool = False
+    task_ref: str = Field(default="", max_length=128)
+    progress: Literal["none", "propose", "pursue", "defer", "drop"] = "none"
 
 
 class ReportSubject(StrictModel):
@@ -118,7 +126,20 @@ class ReportSubject(StrictModel):
     preference: str = Field(default="", max_length=32)
 
 
+class Binding(StrictModel):
+    """One version of an attributed property. Identifiers never leave the store."""
+    entity: Identifier
+    slot: Identifier
+    subject: str = Field(min_length=1, max_length=40)
+    attribute: str = Field(min_length=1, max_length=40)
+    literal: str = Field(min_length=1, max_length=96)
+    until: int | None = Field(default=None, ge=0)
+
+
 class MemoryRecord(StrictModel):
+    binding: Binding | None = None
+    day: int = Field(default=0, ge=0)
+    linked: bool = False
     report: ReportSubject | None = None
     perspective: Perspective | None = None
     id: Identifier

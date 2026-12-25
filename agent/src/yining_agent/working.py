@@ -8,7 +8,7 @@ from time import monotonic
 from . import semantic
 from .story import ACTIVE, norm
 from .memory.models import Perspective, MemoryRecord
-from .memory.store import _id, _write
+from .memory.store import MemoryStore, _id, _write
 
 
 def _compact(text):
@@ -136,9 +136,17 @@ class WorkingSet:
                     n = receipt.characters
                     if n > size or receipt.complete and n != size:
                         return False
-                    if (db is not None and receipt.complete and n and row["player"]
-                            and row["source"] in ("text", "asr")):
+                    if db is not None and receipt.complete and n:
                         index_delivery(db, receipt, entry[0][2], row["player"])
+                        if row["thought"] and row["thought"].progress == "pursue":
+                            # Receipt outlives the bounded anti-repetition index.
+                            for item in MemoryStore._all(db, receipt.profile_id):
+                                if (item.turn_id == receipt.turn_id and item.session_id == receipt.session_id
+                                        and item.perspective and item.perspective.progress == "pursue"):
+                                    heard = item.perspective.model_copy(update={"delivered": True})
+                                    _write(db, item.model_copy(update={"perspective": heard}),
+                                           "UPDATE", receipt.session_id, receipt.turn_id)
+                                    break
                     row.update(pending=False, said=row["proposed"][:n], cut=not receipt.complete)
                     return True
             return False
@@ -170,7 +178,8 @@ def reflection(db, store, req, decision, consent):
     if not mind:
         return
     if not consent:
-        mind = mind.model_copy(update=dict(belief="", goal="", open_question="", excerpt=""))
+        mind = mind.model_copy(update=dict(belief="", goal="", open_question="", excerpt="",
+                                           initiative="", opportunity="", task_ref="", progress="none"))
     if not mind.feeling and not decision.event and not mind.intensity and mind.page_choice == "none" and not mind.goal and not mind.belief:
         return
     now = store.now()
@@ -180,6 +189,8 @@ def reflection(db, store, req, decision, consent):
     sources = [m.id for m in parents]
     # Deletion must invalidate both cited facts and the current source.
     sources.extend(decision.links)
+    if mind.task_ref:
+        sources.append(mind.task_ref)
     m = MemoryRecord(id=_id(), profile_id=req.profile_id, session_id=req.session_id,
                      turn_id=req.turn_id, kind="reflection", key="appraisal", value="impression",
                      perspective=mind, source_kind="model_estimate", source_ref=req.turn_id,
@@ -229,6 +240,7 @@ def relationship_arc(records, day, notes):
         p = minds[m.turn_id]
         shifts = p.feeling.model_dump(exclude={"closeness", "persistence"})
         moves = sorted(shifts, key=lambda k: abs(shifts[k]), reverse=True)[:2]
-        arc.append(dict(day=p.date, source=(p.excerpt if notes else "") or m.content[:100],
+        source = m.value if m.kind == "relationship" else m.content[:100]
+        arc.append(dict(day=p.date, source=(p.excerpt if notes else "") or source,
                         shift={k: shifts[k] for k in moves if shifts[k]}))
     return arc, chosen

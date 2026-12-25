@@ -61,6 +61,9 @@ class StateUpdater:
         g = self.config.gains
         relation = dict(state.relationship)
         trait = state.traits["attachment_anxiety"]
+        if event.requires_appraisal and not event.evaluated:
+            # No invented affect if the reviewer confirmed only the event.
+            return self._next(state, state.updated_at, relation, dict(state.affect), event.event_id)
         if event.kind == "overnight":
             # One explicit chapter transition, independent of the real time spent offline.
             k = DATES.recovery * (1 - state.persistence)
@@ -79,14 +82,24 @@ class StateUpdater:
         loss = evidence * max(0, -event.goal_congruence)
         confirmed = event.status == "confirmed" and bool(event.evidence_refs)
         repair = positive if confirmed and event.kind in ("clarification", "denial", "apology") else 0
-        if confirmed:
+        # New appraisals separate a change in reliability from felt relief.
+        # An apology can acknowledge harm but cannot by itself prove follow-through.
+        if confirmed and event.reliability is not None:
+            change = event.reliability / 9
+            if event.kind in ("breach", "betrayal"):
+                change = min(0., change)
+            if event.kind in ("apology", "promise"):
+                change = 0.
+            relation["trust"] = _clip(relation["trust"] + g.trust * evidence * change)
+        elif confirmed:
+            # Replay pre-episode saves without reinterpreting old decisions.
             delta = {"betrayal": -.31, "recall": .055, "apology": .025}.get(event.kind, 0.)
             if event.evaluated:
                 # Evidence places a ceiling on trust impact, subjective appraisal
                 # determines its magnitude. Unconfirmed perceptions cannot move trust.
                 delta *= .4 + .6 * evidence
             relation["trust"] = _clip(relation["trust"] + delta)
-        if confirmed and event.kind in ("breach", "fulfillment"):
+        if confirmed and event.reliability is None and event.kind in ("breach", "fulfillment"):
             # Subjective relief at hearing an admission is not evidence of
             # reliability. Repair has its own linked event. Keep the full
             # model affect below, including relief and mixed emotions.

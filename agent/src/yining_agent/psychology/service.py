@@ -13,6 +13,8 @@ from .update import StateUpdater
 
 def _single(open_items, record, day):
     """Only uniquely scoped evidence can discharge one earlier commitment."""
+    if record.linked and not record.observation and not record.related_event_ids:
+        return None
     matches = []
     for key, (promise, start) in open_items.items():
         if promise.key.startswith("next_") and day <= start:
@@ -45,7 +47,8 @@ def _timeline(records: list[MemoryRecord]) -> list[Appraisal]:
             appraisal = dict(relationship_relevance=p.relevance, goal_congruence=p.valence,
                              certainty=p.certainty, perceived_responsibility=p.agency,
                              coping_potential=p.coping, intensity=p.intensity,
-                             perceived_threat=p.threat, evaluated=True, feeling=p.feeling, beside=p.beside)
+                             perceived_threat=p.threat, evaluated=True, feeling=p.feeling, beside=p.beside,
+                             reliability=p.reliability)
             if events and events[-1].turn_id == m.turn_id and events[-1].session_id == m.session_id:
                 # Keep the verified event and its references. Replace all of the
                 # default evaluation dimensions rather than applying emotion twice.
@@ -147,7 +150,7 @@ class Psychology:
 
     def react(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
               text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None,
-              interpret_text=True, contested=False) -> PsychologicalState:
+              interpret_text=True, contested=False, linked=False, day=0) -> PsychologicalState:
         """Admit at most one claim. In ablations, read no history and persist no state."""
         if mode not in ("NoMemory", "NaiveMemory", "StructuredMemory", "FullSystem"):
             raise ValueError("unknown_memory_mode")
@@ -161,18 +164,23 @@ class Psychology:
             return self.state(db, profile_id) if persist else self.updater.initial(now)
         if persist:
             records = self.store.list(db, profile_id)
-            if kind == "denial" and not contested:
+            if kind == "denial" and not contested and not linked:
                 issue = next((m for m in records if m.value in ("betrayal", "attraction", "denial")), None)
                 if not issue or issue.value == "denial":
                     return self.state(db, profile_id)
                 self.store.delete(db, profile_id, issue.id)
-            if kind == "apology":
+            if kind == "apology" and linked:
+                addressed = {key for m in records if m.value == "apology" for key in m.related_event_ids}
+                if parent in addressed or not any(m.id == parent and m.kind == "relationship"
+                                                 and m.value in ("breach", "betrayal", "mistake") for m in records):
+                    return self.state(db, profile_id)
+            elif kind == "apology":
                 last = next((m for m in records if m.value in ("breach", "betrayal", "mistake",
                              "apology", "clarification", "denial")), None)
                 if not last or last.value not in ("breach", "betrayal", "mistake"):
                     return self.state(db, profile_id)
                 parent = last.id
-            if kind == "clarification" and not contested:
+            if kind == "clarification" and not contested and not linked:
                 # Only retract the nearest open issue. A denial never erases world evidence.
                 issue = next((m for m in records if m.kind in ("relationship", "hypothesis")
                               and m.value in ("uncertainty", "breach", "clarification")), None)
@@ -188,7 +196,7 @@ class Psychology:
             id=_id(), profile_id=profile_id, session_id=session_id, turn_id=turn_id,
             kind="hypothesis" if hypothesis else "relationship",
             key=topic or ("commitment" if kind in ("promise", "fulfillment", "breach") else "context"),
-            related_event_ids=[parent] if parent else [],
+            related_event_ids=[parent] if parent else [], day=day, linked=linked,
             value=kind, content=LABELS[kind], created_at=now, updated_at=now, valid_from=now,
             expires_at=now + timedelta(seconds=lifetime) if hypothesis else None,
             status="unconfirmed" if hypothesis else "active", confidence=0.2 if hypothesis else 1,

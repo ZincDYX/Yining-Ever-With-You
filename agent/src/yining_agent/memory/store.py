@@ -101,8 +101,9 @@ class MemoryStore(Database):
         # Remove free text conservatively. Preserve numeric replay and chosen page.
         for item in MemoryStore._all(db, profile_id):
             p = item.perspective
-            if p and (p.goal or p.belief or p.open_question or p.excerpt):
-                clean = p.model_copy(update=dict(goal="", belief="", open_question="", excerpt=""))
+            if p and (p.goal or p.belief or p.open_question or p.excerpt or p.initiative or p.opportunity):
+                clean = p.model_copy(update=dict(goal="", belief="", open_question="", excerpt="",
+                                             initiative="", opportunity="", task_ref="", progress="none"))
                 revised = item.model_copy(update=dict(perspective=clean))
                 db.execute("UPDATE mem_records SET payload=? WHERE id=? AND profile_id=?",
                            (revised.model_dump_json(), item.id, profile_id))
