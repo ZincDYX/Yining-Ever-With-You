@@ -29,7 +29,7 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 
 ## 臥室移動與就座
 
-[RoomCompanion](../unity/Yining-Ever-With-You/Assets/Scripts/Client/RoomCompanion.cs) 在首次入場時嘗試從門內行至床沿。沒有通路或玩家佔住落腳處時會取消。導航根節點停在床前，姿勢控制器讓骨盆移向床墊，並在坐下和起身時混合四肢姿勢。場景快照在就座時按人物實際位置檢查視線。茶几和導航障礙需同步移動，修改房間佈局後要檢查入口到床前的雙向路徑。
+[RoomCompanion](../unity/Yining-Ever-With-You/Assets/Scripts/Client/RoomCompanion.cs) 在首訪讀取定稿的 window_arrival。窗邊可落腳、與玩家距離足夠且能走到床邊時，以寧會先面向玩家停留 2.2 秒，再走向床沿。窗邊不可用時會嘗試原來的入口。沒有通路或玩家佔住落腳處時會取消。導航根節點停在床前，姿勢控制器讓骨盆移向床墊，並在坐下和起身時混合四肢姿勢。場景快照在就座時按人物實際位置檢查視線。茶几和導航障礙需同步移動，修改房間佈局後要檢查入口到床前的雙向路徑。
 
 | 操作 | 效果 |
 | --- | --- |

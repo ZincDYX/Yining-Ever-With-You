@@ -16,7 +16,7 @@ WINE = "#893c52"
 MUTED = "#735f65"
 GREEN = "#236459"
 FONT = "Microsoft YaHei UI"
-OUTPUT = {"JSON 对象": "json_object", "流式对话 SSE": "live", "严格 JSON Schema": "json_schema", "纯文本 JSON": "text"}
+OUTPUT = {"流式对话 SSE": "live", "JSON 对象": "json_object", "严格 JSON Schema": "json_schema", "纯文本 JSON": "text"}
 
 
 class Window:
@@ -97,7 +97,7 @@ class Window:
                 saved = local.PROFILE.exists()
                 cfg = local.load() if saved else local_services.defaults()
                 if not cfg:
-                    cfg = dict(url=self.base.get(), model="", key="", output="json_object", legacy_limit=False)
+                    cfg = dict(url=self.base.get(), model="", key="", output="live", legacy_limit=False)
                 self.base.set(cfg["url"])
                 self.model.set(cfg["model"])
                 self.output.set(next(k for k, v in OUTPUT.items() if v == cfg["output"]))

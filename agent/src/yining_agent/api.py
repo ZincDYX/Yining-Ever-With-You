@@ -1,5 +1,6 @@
 """Loopback HTTP service factory used by Uvicorn and isolated integration tests."""
 
+from contextlib import AsyncExitStack, asynccontextmanager
 import json
 import os
 import base64
@@ -70,7 +71,16 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     selected = provider or configured_provider()
     store = MemoryStore(path or os.getenv("YINING_DB") or ROOT / "runtime/chat.sqlite3", clock)
     core = Coordinator(store, selected, mode, source)
-    app = FastAPI(title="Yining", version="1.0")
+    @asynccontextmanager
+    async def lifespan(app):
+        async with AsyncExitStack() as stack:
+            if getattr(selected, "connections", None):
+                await stack.enter_async_context(selected.connections())
+            if core.preview:
+                stack.callback(core.preview.close)
+            yield
+
+    app = FastAPI(title="Yining", version="1.0", lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
     app.state.core = core
     voice = BoundedSemaphore(1)
@@ -81,6 +91,11 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
 
     if local_voice_enabled and speech.installed():
         speech.preload()
+        if (getattr(selected, "output", None) == "live"
+                and not getattr(selected, "speech_streamer", None)
+                and not getattr(selected, "speech_renderer", None)):
+            from .preview import SpeechPreview
+            core.preview = SpeechPreview()
 
     @app.post("/v1/speech")
     def speak(body: LocalSpeech, request: Request):
@@ -112,8 +127,12 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                     pass
             if speech.installed():
                 try:
-                    chunks = speech.render(body)
-                    first = next(chunks)
+                    ready = core.preview.take(body) if core.preview else None
+                    if ready:
+                        first, chunks = ready
+                    else:
+                        chunks = speech.render(body)
+                        first = next(chunks)
                     if framed and len(list(speech.phrases(body.text))) > 1:
                         response = LocalStream(first, chunks, voice, "kokoro")
                         transfer = True
@@ -205,7 +224,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     @app.post("/v1/turns")
     async def turn(body: TurnRequest, request: Request) -> TurnPlan:
         if (request.headers.get("accept") == "application/x-ndjson" and getattr(selected, "output", "") == "live"
-                and mode == "FullSystem" and body.world.senses is not None and body.input.source in ("text", "asr")):
+                and mode in ("FullSystem", "NoMemory") and body.world.senses is not None and body.input.source in ("text", "asr")):
             from .live import delivery
             plan, frames = await delivery(core, body)
             if frames is not None:

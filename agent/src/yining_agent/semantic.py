@@ -68,6 +68,7 @@ class Decision:
     mind: Perspective | None = None
     direction: dict | None = None
     links: tuple[str, ...] = ()
+    preview: tuple | None = field(default=None, repr=False)
     commitment: str = ""
     contested: bool = False
     embodied: bool = False

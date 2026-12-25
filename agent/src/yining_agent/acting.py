@@ -19,6 +19,8 @@ from .working import intentions, phrasing, relationship_arc, repeated
 
 class Reading(Data):
     # Derived only by the local scope reader. Never a provider-writable field.
+    _period: str = PrivateAttr(default="")
+    _personal_query: bool = PrivateAttr(default=False)
     _named_object: bool = PrivateAttr(default=False)
     _personal_moment: bool = PrivateAttr(default=False)
     claims: list[attribution.Claim] = Field(default_factory=list, max_length=4)
@@ -168,6 +170,9 @@ def resolve(req, read, records, now, notes):
     if not trusted:
         return frame, semantic.Decision(reason="unreliable_input", embodied=True)
     if not sensor and read.claims and read.event == "none" and read.action == "none":
+        # A spurious page suggestion cannot suppress an unrelated attributed fact.
+        if not (visible.page == 2 and visible.focus == "comic"):
+            read = read.model_copy(update={"page_choice": "none"})
         decision = attribution.resolve(read, req, frame, now, notes)
     decision.embodied = True
     # Conflicting testimony is not an erasure request. Even a model-classified
@@ -383,6 +388,9 @@ async def draft(dialogue, req, trace, check):
     draft = period = None
     deferred_recall = False
     packet = dict(shared, vocabulary=semantic.PREFERENCES, clauses=attribution.clauses(text))
+    if provider.notes and not blind:
+        packet["known_topics"] = list(dict.fromkeys(
+            m.key[6:] for m in rows if m.kind == "note" and m.key.startswith("topic_")))[:16]
     if getattr(provider, "output", "") == "live" and text and safe_text(text):
         from . import live
         scope = recall.current(rows, now, provider.notes)
@@ -400,6 +408,8 @@ async def draft(dialogue, req, trace, check):
 
         reading, draft, period = await live.prepare(provider, shared, scope, when, understand, packet, trace)
         deferred_recall = draft is None and period is not None and period.window != "current"
+        if reading._period and period is None:
+            period = TimeScope(window=reading._period)
         trace["joint_rejected"] = draft is None
     else:
         instruction = READ
@@ -520,7 +530,9 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
             and not options and not decision.notes and not decision.statement.value and not decision.note):
         shared["question"] = frame.search or text
         scores = trace.get("scores", [])
-        shared["personal_recall"] = bool(scores and scores[0] >= .4)
+        shared["personal_recall"] = reading._personal_query or bool(scores and scores[0] >= .4)
+        if reading._personal_query:
+            shared["requires_source"] = True
         shared["window"] = window
     if decision.note and reading._named_object:
         shared["proposal"]["named_object"] = True
@@ -625,6 +637,9 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
                 if (not refs and not decision.detail and not grounded_in_context(p.speech, shared)
                         and re.search(r"(?:只|還|就|一直|都)?記得(?:那天|當時|那晚|那次|你曾)|那天.{0,12}(?:我們|你還|咱倆)", p.speech)):
                     raise ValueError("unsupported_recollection")
+                if (reading._personal_query and not refs and not grounded_in_context(p.speech, shared)
+                        and any(v in semantic.norm(p.speech) for v in semantic.PREFERENCES if len(v) > 1)):
+                    raise ValueError("unsupported_recollection")
                 reaction = semantic.Reaction(accept=True, speech=p.speech, refs=refs)
                 # Recent speech and authored history are legitimate sources, never write permissions.
                 decision, proposal = semantic.reply(reaction, decision, candidates, text,
@@ -635,6 +650,8 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
                     proposal.actions = [decision.action] if decision.action else []
                     shared["proposal"]["action"] = decision.action.model_dump() if decision.action else None
                 validate(req, proposal, candidates)
+            if core.preview and text and not proposal.actions and p.move == "speak":
+                decision.preview = core.preview.start(p.speech, direct(p, decision.mind))
             started = perf_counter()
             review_input = dict(shared, draft=p.model_dump())
             if joint and draft.purpose:

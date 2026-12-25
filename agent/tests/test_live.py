@@ -945,3 +945,77 @@ def test_two_participant_quote_does_not_collapse_addressee_into_player():
     evidence = described(record)
     assert statement in evidence
     assert "我指玩家" in evidence and "你指以寧" in evidence
+
+
+@pytest.mark.parametrize("mode", ["FullSystem", "NoMemory"])
+def test_live_transport_does_not_depend_on_memory(tmp_path, mode):
+    model = Writer()
+    app = create_app(tmp_path / "case.db", mode=mode, provider=model)
+    with TestClient(app) as cli:
+        result = cli.post("/v1/turns", json=body(), headers=HEADERS)
+        assert result.headers["content-type"].startswith("application/x-ndjson")
+        opening, final = map(json.loads, result.text.splitlines())
+        assert final["speech_before"] == opening["speech_before"] + model.tail
+        if mode == "NoMemory":
+            assert not app.state.core.dialogue.working.profiles
+            assert not cli.get("/v1/memories?profile_id=case").json()["items"]
+
+
+@pytest.mark.parametrize("vote", ["ok", "unauthorized"])
+def test_cpu_preview_is_unavailable_until_approved_and_consumed_once(tmp_path, monkeypatch, vote):
+    from yining_agent import speech
+    from yining_agent.api import LocalSpeech
+    monkeypatch.setattr(speech, "installed", lambda: True)
+    monkeypatch.setattr(speech, "preload", lambda: None)
+    rendered = []
+
+    def chunks(body):
+        rendered.append(body.text)
+        yield bytes(512)
+
+    monkeypatch.setattr(speech, "render", chunks)
+    model = Writer()
+    model.approvals = [vote]
+    app = create_app(tmp_path / "case.db", provider=model, local_voice=True)
+    with TestClient(app) as cli:
+        preview = app.state.core.preview
+        plan = cli.post("/v1/turns", json=body()).json()
+        assert preview.last.result(timeout=2)[0] == bytes(512)
+        assert rendered == [model.opening[0]]
+        if vote != "ok":
+            assert not preview.approved
+            assert plan["provider"].startswith("fallback:")
+            return
+        voice = plan["speech_style"]
+        audio = LocalSpeech(text=plan["speech_before"], tone=voice["tone"], locale="zh-CN",
+                            rate=voice["rate"], pitch=voice["pitch"])
+        assert preview.take(audio.model_copy(update={"tone": "still"})) is None
+        assert preview.take(audio)[0] == bytes(512)
+        assert preview.take(audio) is None
+    assert preview.approved is None and preview.last is None
+
+
+def test_direct_reader_validates_subject_timing_and_signed_affect():
+    out = dict(who="other", event="none", confidence=.99, window="current", personal=False, search="飲品",
+               facts=[[0, "我同學小竹", "水", "飲品", "add"]], action="none", target="", page="none",
+               appraisal=[5, -2, 9, 1, 8, 2, 0, 0], feeling=[0, -2, 1, 0, 3, 4, 0, 1],
+               intent=["", "聊天", ""])
+    model = Writer()
+
+    async def complete(job):
+        return json.dumps(out, ensure_ascii=False)
+
+    model._complete = complete
+    packet = dict(player="我同學小竹愛喝水", clauses=["我同學小竹愛喝水"], vocabulary=["水"], state={},
+                  continuity={}, recent=[], character={"limits": []},
+                  scene={k: [] for k in ("objects", "pointing", "senses", "day", "told")})
+    result = asyncio.run(live.read_turn(model, packet))
+    assert result.claims[0].owner == "我同學小竹" and result.quote == packet["player"]
+    assert result.feeling.anger == -2 and result._period == "current"
+    out["facts"] = [[0, "我自己", "咖啡", "飲品", "add"]]
+    packet.update(player="我自己喜歡咖啡", clauses=["我自己喜歡咖啡"])
+    result = asyncio.run(live.read_turn(model, packet))
+    assert result.claims[0].owner == "我" and result.speaker == "self"
+    out["feeling"][2] = 99
+    with pytest.raises(ValueError):
+        asyncio.run(live.read_turn(model, packet))

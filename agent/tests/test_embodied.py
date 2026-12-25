@@ -1149,3 +1149,12 @@ def test_equivalent_labels_retire_previous_value(game):
     play("我現在改叫清泉了。", day=2)
     rows = [m for m in memories(client) if m["kind"] == "note"]
     assert len(rows) == 1 and "清泉" in rows[0]["value"] and rows[0]["supersedes_id"]
+
+
+def test_unseen_comic_cannot_suppress_roommate_fact(game):
+    actor, client, play, _ = game
+    actor.read.update(speaker="other", claims=[claim(0, "我室友芝芝", "奶茶")], page_choice="keep")
+    play("我室友芝芝最喜歡喝奶茶。")
+    rows = [m for m in memories(client) if m["kind"] in ("note", "preference")]
+    assert len(rows) == 1 and rows[0]["key"] == "report_室友芝芝.drink"
+    assert rows[0]["report"]["owner"] == "我室友芝芝"

@@ -1,4 +1,5 @@
 """OpenAI-compatible Chat Completions. No implicit requests, redirects or paid retries."""
+from contextlib import asynccontextmanager
 import json
 import os
 import re
@@ -148,6 +149,27 @@ class ChatProvider:
             self.budget = 135
         self.limit_field = "max_tokens" if legacy_limit else "max_completion_tokens"
         self.name = "chat:" + model
+        self._pool = None
+
+    @asynccontextmanager
+    async def connections(self):
+        """A separate connection pool per application lifespan, never across test loops."""
+        if self._pool is not None:
+            raise RuntimeError("provider_already_in_use")
+        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.budget) as client:
+            self._pool = client
+            try:
+                yield
+            finally:
+                self._pool = None
+
+    @asynccontextmanager
+    async def _http(self):
+        if self._pool is not None:
+            yield self._pool
+        else:
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.budget) as client:
+                yield client
 
     async def _call(self, schema, system, data):
         spec = schema.model_json_schema()
@@ -195,7 +217,7 @@ class ChatProvider:
 
     async def _complete(self, payload):
         headers = {"Authorization": "Bearer " + self.key} if self.key else {}
-        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.budget) as client:
+        async with self._http() as client:
             response = await client.post(self.url, json=payload, headers=headers)
             response.raise_for_status()
             if len(response.content) > 512_000:
@@ -217,13 +239,17 @@ class ChatProvider:
         """Consume only public content from bounded Chat Completions SSE."""
         headers = {"Authorization": "Bearer " + self.key} if self.key else {}
         headers["Accept"] = "text/event-stream"
-        async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=self.budget) as client:
+        async with self._http() as client:
             async with client.stream("POST", self.url, json=dict(payload, stream=True), headers=headers) as res:
                 res.raise_for_status()
                 async for piece in streamed_text(res):
                     yield piece
 
     async def perform(self, schema, instruction, packet):
+        if (self.output == "live" and schema.__name__ == "Reading" and packet.get("player")
+                and self.reader is None and self.turn_batch is None):
+            from .live import read_turn
+            return await read_turn(self, packet)
         if self.output == "live" and schema.__name__ == "TimeScope":
             from .live import payload
             judge = self.reviewer or self

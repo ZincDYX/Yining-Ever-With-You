@@ -59,6 +59,7 @@ def digest(model):
 class Coordinator:
     def __init__(self, store: MemoryStore, provider, mode: str, source: str):
         migrate(store)
+        self.preview = None
         self.store, self.provider, self.mode, self.source = store, provider, mode, source
         self.psy = Psychology(store)
         self.pending = {}

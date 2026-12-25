@@ -310,4 +310,6 @@ class Dialogue:
             if (not trace["error"] and not decision.embodied and req.input.source in ("text", "asr")
                     and decision.reason not in ("review_declined", "unreliable_input")):
                 self.remember(req, plan, decision)
-            return plan
+        if core.preview and not trace["error"]:
+            core.preview.commit(decision.preview, plan)
+        return plan

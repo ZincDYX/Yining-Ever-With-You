@@ -64,7 +64,7 @@ Unity 的 [DialogueView](../unity/Yining-Ever-With-You/Assets/Scripts/Client/Man
 
 ### 首句播放與後續說明
 
-模型連接視窗可選「流式对话 SSE」，或在本機配置 `YINING_OUTPUT=live`。端點需要支援 Chat Completions、`stream=true` 與 JSON 物件輸出。留空推理參數即採用服務預設值。只有端點相容時才選 `none`（`reasoning_effort`）或 `disabled`（`thinking.type`）。一般 JSON 模式仍可使用。程式預設由同一個服務進行不同任務，部署端也可向 `ChatProvider` 注入獨立的 `reader` 與 `reviewer`。請只使用允許接收對話和記憶的服務。並行、核對、續句與重寫可能增加計費。
+模型連接視窗第一次使用預設「流式对话 SSE」，已保存的設定優先。亦可在本機配置 `YINING_OUTPUT=live`。端點需要支援 Chat Completions、`stream=true` 與 JSON 物件輸出。留空推理參數即採用服務預設值。只有端點相容時才選 `none`（`reasoning_effort`）或 `disabled`（`thinking.type`）。一般 JSON 模式仍可使用。程式預設由同一個服務進行不同任務，部署端也可向 `ChatProvider` 注入獨立的 `reader` 與 `reviewer`。請只使用允許接收對話和記憶的服務。並行、核對、續句與重寫可能增加計費。
 
 [並行對話](../agent/src/yining_agent/live.py)對具身文字和確認後的語音輸入，同時發起語意與心理評價，以及第一句候選台詞。演出模型看到當前心理狀態、角色、房間、近期對話和最多十二筆有效事實。尚未判讀時間前不交給它已替代的資料。台詞模型沒有寫入記憶或執行動作的權限。候選編號必須重新綁定到本輪仍可用的證據。查過去、需要執行動作或涉及關係事件時，放棄預先生成的台詞，依核實後的狀態重新生成。獨立核對通過後才提交首句，原始模型片段不直接進入喇叭。
 
@@ -168,3 +168,15 @@ Unity 在 `POST /v1/turns` 上以 `Accept: application/x-ndjson` 表示可以分
 電腦使用螢幕畫布。切換到頭戴裝置後，簡短提示跟隨視線，開場、選單與手記打開時固定在前方 1.25 公尺，讓玩家轉頭閱讀。右手射線與畫布平面相交後只接受目前頁面的可用按鈕。清除需再次確認。手記查詢可加 `choices=true`，由服務端從同一份偏好策略提供選項，控制器能前後切換並送出更正。服務端重新驗證類型與紀錄狀態。更正後重新讀檔，已失效的資料不再用作事實。
 
 [PostcardArt](../unity/Yining-Ever-With-You/Assets/Scripts/Client/PostcardArt.cs) 直接繪製本作的雙貓、黃昏天際線和操作圖示。章節式入口參考 [Moss 的開發回顧](https://blog.playstation.com/2021/10/13/moss-creators-reflect-on-five-years-of-ps-vr/)，收起低頻操作參考 [Vacation Simulator 的背包交互](https://owlchemylabs.com/faq)。文字尺寸和對比度參考 [Microsoft 的混合實境排版說明](https://learn.microsoft.com/en-us/windows/mixed-reality/design/typography)。實際可讀性取決於頭顯、視力和渲染解析度。
+
+## 以定稿和觀察為依據的約會
+
+編輯者的生平和故事示例透過 [acting.card](../agent/src/yining_agent/acting.py) 傳給具身回合和串流初稿。這些資料不能證明玩家作過承諾。定稿中的 staging 保存開場站位、畫稿梗概與兩種道別。修改 farewell 的敘事說明時，須同步校對 staging 下的兩句可演出台詞。
+
+Unity 在閱讀器前景按頁累積停留時間，每頁連續至少 0.8 秒才記一位。結束時 DateCommand.read_pages 攜帶三位遮罩。FullSystem 僅在三位齊全時記一筆玩家觀察，沒有替玩家選擇第二頁的權限。首次約會的 quiet 和 warm 結局保留標題，台詞按是否看過三頁決定。其他結局保留關係狀態對應的告別。這是閱讀器顯示的證據，無法證明玩家理解了畫稿。
+
+## 核驗與首句交付
+
+在未接本機批次工作器的 live 路徑，[read_turn](../agent/src/yining_agent/live.py) 把時間範圍、說話人、分句、事件、行動和兩組心理數值放到一次結構化請求。它不讀候選台詞。提議經型別檢查、證據約束、試算和獨立核驗後才能提交。FullSystem 和 NoMemory 都能接收相同的分句協議，後者不保留工作記憶。
+
+[SpeechPreview](../agent/src/yining_agent/preview.py) 只在使用本機 CPU 語音的 live 模式下，與核驗重疊處理第一段。只有通過審查並提交後，播放請求才能依完全相符的文字摘要、語氣、速率和音高取用一次。取用期限為十二秒。沒有可用結果便正常合成。外部語音服務不會收到候選草稿。相容模型端點使用應用生命週期內的 HTTP 連線池。跨多個服務或程序不能共用它。
