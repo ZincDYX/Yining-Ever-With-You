@@ -2,6 +2,62 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:yining:1.0:MemoryRecord",
   "$defs": {
+    "Binding": {
+      "additionalProperties": false,
+      "description": "One version of an attributed property. Identifiers never leave the store.",
+      "properties": {
+        "entity": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Entity",
+          "type": "string"
+        },
+        "slot": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Slot",
+          "type": "string"
+        },
+        "subject": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Subject",
+          "type": "string"
+        },
+        "attribute": {
+          "maxLength": 40,
+          "minLength": 1,
+          "title": "Attribute",
+          "type": "string"
+        },
+        "literal": {
+          "maxLength": 96,
+          "minLength": 1,
+          "title": "Literal",
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Until"
+        }
+      },
+      "required": [
+        "entity",
+        "slot",
+        "subject",
+        "attribute",
+        "literal"
+      ],
+      "title": "Binding",
+      "type": "object"
+    },
     "Feeling": {
       "additionalProperties": false,
       "description": "Model-proposed changes, never direct writes to the player's save.",
@@ -242,6 +298,61 @@
           "minimum": 0,
           "title": "Date",
           "type": "integer"
+        },
+        "reliability": {
+          "anyOf": [
+            {
+              "maximum": 9,
+              "minimum": -9,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reliability"
+        },
+        "initiative": {
+          "default": "",
+          "maxLength": 90,
+          "title": "Initiative",
+          "type": "string"
+        },
+        "opportunity": {
+          "default": "",
+          "maxLength": 80,
+          "title": "Opportunity",
+          "type": "string"
+        },
+        "deadline": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Deadline",
+          "type": "integer"
+        },
+        "delivered": {
+          "default": false,
+          "title": "Delivered",
+          "type": "boolean"
+        },
+        "task_ref": {
+          "default": "",
+          "maxLength": 128,
+          "title": "Task Ref",
+          "type": "string"
+        },
+        "progress": {
+          "default": "none",
+          "enum": [
+            "none",
+            "propose",
+            "pursue",
+            "defer",
+            "drop"
+          ],
+          "title": "Progress",
+          "type": "string"
         }
       },
       "required": [
@@ -288,6 +399,28 @@
   },
   "additionalProperties": false,
   "properties": {
+    "binding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Binding"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "day": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Day",
+      "type": "integer"
+    },
+    "linked": {
+      "default": false,
+      "title": "Linked",
+      "type": "boolean"
+    },
     "report": {
       "anyOf": [
         {

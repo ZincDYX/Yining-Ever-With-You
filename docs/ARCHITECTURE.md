@@ -31,9 +31,25 @@ flowchart LR
  F --> M
 ```
 
-## 正式遊戲的感知、記憶和演出
+## 遊戲中的回合與資料提交
 
-Unity 的 [DialogueView](../unity/Yining-Ever-With-You/Assets/Scripts/Client/ManuscriptView.cs) 把 `world.senses` 附在請求中。`FullSystem` 收到此欄位後走 [acting.draft](../agent/src/yining_agent/acting.py)。場景狀態來自遊戲物件、鏡頭中心射線、稿件頁次、停留和回看等訊號。停在某頁不能證明玩家看了哪一格或喜歡它。系統沒有使用眼動儀。
+Unity 把確認後的口述、文字或環境訊號連同 `world.senses` 送進 `/v1/turns`。[dialogue.turn](../agent/src/yining_agent/dialogue.py) 先檢查同一存檔是否已有請求在執行。直接呼叫相容端點、輸出選 live、沒有額外 reader 或 turn_batch 且模式為 FullSystem 或 NoMemory 時，預設由 [episode_flow](../agent/src/yining_agent/episode_flow.py) 處理。可先看 `/health` 的 flow、notes、mode，再以該輪 trace.flow 確認實際分支。舊存檔缺少主體或日期時，不會自行補造。測試用替身無法證明遠端服務的反應速度。
+
+1. 在短交易中讀取同一份場景、工作記憶、有效版本、未解事件和自主計畫。證詞只給本輪的短代號。主觀印象、推測與計畫只提供動機，不能充當玩家做過某事的依據。
+2. [episodes](../agent/src/yining_agent/episodes.py) 定義解讀、表演、核驗三份任務。解讀與表演並行。解讀者不讀台詞，表演者不寫資料。核驗者讀兩份提案，分別判定事實索引、事件、主觀評價、動作、輸入完整度、回答依據和說話品質。預設可以是同一模型的不同請求，仍可能犯相同的錯。
+3. 非必要欄位損壞時隔離該欄。缺必要欄位可重讀一次。核驗指出漏項時可補讀，已有的確認項必須保留。當兩次判斷都漏掉同一項，系統仍會漏記。無論短答或長答，都不允許只因答出某個詞就略過核驗。
+4. 確認的輸入先留在記憶體。失敗的演出最多重寫一次。重寫失敗或逾時，已有確認的事實和評價仍可在原交易內提交，trace.phase 為 `input_only`。取消、過期證據、未通過輸入審核均不能藉此執行動作。相同請求重播不再寫第二次。依賴檢查不能替代模型對語意的判斷。
+5. [live.delivery](../agent/src/yining_agent/live.py) 在核驗通過後才交付台詞。無動作的完整雙句可先發首句，再發同一計畫的全文。本機 CPU 可在核驗期間預合成。這能減少核驗之後的語音準備時間，核驗前的模型 token 不能直接播放。只有播放回執和動作結果能證明演出進度。
+
+### 自主行為的邊界
+
+[agenda](../agent/src/yining_agent/agenda.py) 以已授權的意圖重建尚未完成的計畫。模型可提出、延後、放棄或推進一件事。計畫包含時機與最早日期。每輪最多投影六項。環境回合可選等待、注視、提議或說話，不能冒充玩家陳述。推進時必須指向同一計畫，純對話須收到完整播放回執，實體操作須收到全部步驟成功。中斷、失敗和未回報分開處理，下一輪仍可重新考量。不會在遊戲關閉後自行運行，也不會創建 Unity 未提供的操作。詳見[心理回放](PSYCHOLOGY.md)和[版本資料](MEMORY.md)。
+
+[Generative Agents](https://arxiv.org/abs/2304.03442) 的[計畫程式](https://github.com/joonspk-research/generative_agents/blob/main/reverie/backend_server/persona/cognitive_modules/plan.py#L850) 將已有計畫和當前刺激一併考慮。[MemoryArena](https://arxiv.org/abs/2602.16313) 另檢驗多段任務中記憶如何影響行動。這裡採用可被 Unity 回執推翻的短期計畫，沒有移植模擬城鎮的日程引擎。
+
+## 相容流程的感知、記憶和演出
+
+Unity 的 [DialogueView](../unity/Yining-Ever-With-You/Assets/Scripts/Client/ManuscriptView.cs) 把 `world.senses` 附在請求中。選用 classic 的 `FullSystem` 收到此欄位後走 [acting.draft](../agent/src/yining_agent/acting.py)。場景狀態來自遊戲物件、鏡頭中心射線、稿件頁次、停留和回看等訊號。停在某頁不能證明玩家看了哪一格或喜歡它。系統沒有使用眼動儀。
 
 1. [WorkingSet](../agent/src/yining_agent/working.py) 依存檔、會話、約會日和劇本版本隔離，閒置 30 分鐘失效。記憶體內每份最多 48 回合。模型看最近至多 12 回合，正文加預留開銷合計 2700 字元，另取較早六段玩家原話的短摘錄。這是字元預算，實際 token 數因模型而異。播放器經 `POST /v1/presentation` 確認呈現後，以寧說過的部分才會成為對話上下文。播放中按 V 可以打斷。沒有逐字對時時，Unity 保守地回報已呈現零字。
 2. `Reading` 結合角色資料、現場、近期對話與未決目標，估計事件、歸屬、引句、搜尋線索、主觀理解、下一步打算和未解問題。模型評估相關性、利弊、確定程度、責任、應對能力、強度、威脅和掩飾程度。沒有已命名事件也能改變即時感受。猜測與玩家證詞分開存放，猜測不能作為事實檢索。
@@ -175,15 +191,15 @@ Unity 在 `POST /v1/turns` 上以 `Accept: application/x-ndjson` 表示可以分
 
 Unity 在閱讀器前景按頁累積停留時間，每頁連續至少 0.8 秒才記一位。結束時 DateCommand.read_pages 攜帶三位遮罩。FullSystem 僅在三位齊全時記一筆玩家觀察，沒有替玩家選擇第二頁的權限。首次約會的 quiet 和 warm 結局保留標題，台詞按是否看過三頁決定。其他結局保留關係狀態對應的告別。這是閱讀器顯示的證據，無法證明玩家理解了畫稿。
 
-## 核驗與首句交付
+## 相容流程的核驗與首句交付
 
 在未接本機批次工作器的 live 路徑，[read_turn](../agent/src/yining_agent/live.py) 把時間範圍、說話人、分句、事件、行動和兩組心理數值放到一次結構化請求。它不讀候選台詞。提議經型別檢查、證據約束、試算和獨立核驗後才能提交。FullSystem 和 NoMemory 都能接收相同的分句協議，後者不保留工作記憶。
 
 [SpeechPreview](../agent/src/yining_agent/preview.py) 只在使用本機 CPU 語音的 live 模式下，與核驗重疊處理第一段。只有通過審查並提交後，播放請求才能依完全相符的文字摘要、語氣、速率和音高取用一次。取用期限為十二秒。沒有可用結果便正常合成。外部語音服務不會收到候選草稿。相容模型端點使用應用生命週期內的 HTTP 連線池。跨多個服務或程序不能共用它。
 
-## 結構解讀與兩種核驗路徑
+## classic 的結構解讀與兩種核驗路徑
 
-直接呼叫相容 API 的 live 模式會同時執行玩家輸入解讀和台詞生成。兩個請求可以看到相同的已篩選證據，並各自選擇引用。解讀器看不到台詞，生成器也看不到解讀器的答案。
+在選擇 classic 時，直接呼叫相容 API 的 live 模式會同時執行玩家輸入解讀和台詞生成。兩個請求可以看到相同的已篩選證據，並各自選擇引用。解讀器看不到台詞，生成器也看不到解讀器的答案。
 
 * [interpret.py](../agent/src/yining_agent/interpret.py) 保留欄位語義。只轉換無損的數值格式和具名向量，非必要的意圖說明可留空。關係事件不得夾帶偏好寫入。缺少置信度、非法維度或其他必要欄位錯誤時，從原始輸入獨立重讀一次。重讀仍失敗就不寫入。追蹤只列失敗欄位類別，不保留未驗證輸出。
 * [grounding.exact](../agent/src/yining_agent/grounding.py) 僅處理無動作、無事實變更、無關係事件的單一短答案。獨立解讀和台詞必須引用相同的有效記錄，答案必須是該來源中的字面值，且符合人物和時間限制。一般心理感受仍使用已驗證的評估向量。兩次呼叫可能使用同一模型，仍可能有相關誤差。

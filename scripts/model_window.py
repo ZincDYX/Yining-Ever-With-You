@@ -1,5 +1,8 @@
 """Local-only configuration window. Never puts model credentials in the browser or Unity."""
 import asyncio
+import json
+import sqlite3
+from contextlib import closing
 import queue
 import sys
 import threading
@@ -19,11 +22,47 @@ FONT = "Microsoft YaHei UI"
 OUTPUT = {"流式对话 SSE": "live", "JSON 对象": "json_object", "严格 JSON Schema": "json_schema", "纯文本 JSON": "text"}
 
 
+def fact_status(trace):
+    """Show categories only. Never echo text, provider messages or identifiers."""
+    if trace.get("flow") != "episodes" or trace.get("source") not in ("text", "asr"):
+        return ""
+    parts = []
+    if trace.get("error"):
+        parts.append("台词未通过，保留已确认输入" if trace.get("confirmed_input") else "本轮未通过，未写入")
+    if trace.get("incomplete_input"):
+        parts.append("解读可能不完整")
+    if trace.get("invalid_claims"):
+        parts.append("部分事实格式异常")
+    labels = {"unbound": "未找到原文依据", "ambiguous": "归属有歧义", "unconfirmed": "未确认",
+              "consent": "未授权生活摘录", "ADD": "新增", "UPDATE": "更新", "CORRECT": "更正",
+              "CLARIFY": "需要澄清", "NO_OP": "未变化", "CONSENT": "未授权生活摘录"}
+    codes = trace.get("claims", []) + trace.get("fact_results", [])
+    if not codes and not parts:
+        parts.append("未提取新事实")
+    parts.extend(labels[code] for code in codes if code in labels)
+    return "生活记忆 · " + "、".join(parts) if parts else ""
+
+
+def latest_turn(path):
+    """Read the last local result without blocking the game or creating a new DB."""
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0)) as db:
+            row = db.execute("SELECT turn,trace FROM turns WHERE status='done' AND trace IS NOT NULL "
+                             "ORDER BY rowid DESC LIMIT 1").fetchone()
+            if row:
+                return row[0], fact_status(json.loads(row[1]))
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError):
+        pass
+    return None, ""
+
+
 class Window:
     def __init__(self, root, restore=True):
         self.root = root
         self.queue = queue.Queue()
         self.session = None
+        self.last_turn = None
+        self.ticks = 0
         self.services = local_services.Services()
         self.mic = tk.BooleanVar(value=True)
         self.audio = tk.BooleanVar(value=True)
@@ -80,7 +119,7 @@ class Window:
         self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
         self.checkbox(self.form, "允许跨约会保存生活原话摘录和角色对它的推测、打算", self.notes).pack(anchor="w")
-        self.label("游玩时，所选服务会收到玩家本轮输入、近期对话与记忆、\n角色定稿、场景与心理状态。流式模式分句核验，续句和纠错会额外调用，远端可能计费。", 9, MUTED).pack_configure(pady=(8, 10))
+        self.label("不开摘录仍可保存标准偏好与关系事件，人物、物品和计划需授权。\n模型会收到输入、近期对话、相关记忆、角色和场景状态。核验与重试可能计费。", 9, MUTED).pack_configure(pady=(8, 10))
         area = tk.Label(self.form, bg="#f1e8e5", fg=INK, textvariable=self.status,
                         anchor="w", justify="left", padx=13, pady=9, height=3, width=58,
                         wraplength=500, font=(FONT, 10))
@@ -246,6 +285,8 @@ class Window:
             if mic:
                 self.services.speech()
             service = local.Session(provider, path, local_voice=audio and not self.azure)
+            service.trace_path = path
+            self.last_turn = latest_turn(path)[0]
             try:
                 service.start()
             except OSError:
@@ -264,12 +305,20 @@ class Window:
         try:
             self.session, detail = self.queue.get_nowait()
             self.status.set(detail)
+            self.launch_message = detail
             self.lock(False)
         except queue.Empty:
             if self.session and not self.session.thread.is_alive():
                 self.session = None
                 self.status.set("本机 Agent 已退出。")
                 self.lock(False)
+        self.ticks += 1
+        if self.session and self.ticks % 15 == 0:
+            turn, message = latest_turn(self.session.trace_path)
+            if turn and turn != self.last_turn:
+                self.last_turn = turn
+                if message:
+                    self.status.set(self.launch_message + "\n" + message)
         self.root.after(100, self.poll)
 
     def stop(self):

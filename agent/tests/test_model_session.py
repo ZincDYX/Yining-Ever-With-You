@@ -115,3 +115,22 @@ def test_credential_roundtrip_and_integrity(monkeypatch, tmp_path):
     local.PROFILE.write_bytes(raw[:-2])
     with pytest.raises(OSError):
         local.load()
+
+
+def test_local_turn_status_never_displays_dialogue_and_does_not_create_a_save(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    import model_window
+
+    path = tmp_path / "存档.db"
+    assert model_window.latest_turn(path) == (None, "") and not path.exists()
+    trace = dict(flow="episodes", source="asr", claims=["unbound", "consent", "confirmed"],
+                 fact_results=["UPDATE"], error="review_missing", confirmed_input=True, player="私人原话")
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE turns(turn TEXT, status TEXT, trace TEXT)")
+        db.execute("INSERT INTO turns VALUES('turn1','done',?)", (json.dumps(trace),))
+        db.commit()
+    turn, text = model_window.latest_turn(path)
+    assert turn == "turn1" and "私人原话" not in text
+    assert all(s in text for s in ("更新", "未授权", "保留已确认输入", "未找到原文"))
+    assert not model_window.fact_status({**trace, "source": "ambient"})

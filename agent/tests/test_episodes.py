@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import pytest
 from fastapi.testclient import TestClient
 
+from test_api import feedback
 from test_live import body
 from yining_agent import agenda, episodes
 from yining_agent.api import create_app
@@ -54,14 +55,14 @@ def command(c, day, cmd):
 
 def ask(c, m, text, *, day=1, event="none", link="", facts=(), spoken="我聽到了，讓我想想。", refs=(),
         verdict="ok", source="text", who="self", plan=None, task="", update=None, receipt=False,
-        action="none", target="", recall=False, grounded="present", approved=True):
+        action="none", target="", recall=False, grounded="present", approved=True, move="speak"):
     req = body()
     req.update(date_number=day, input=dict(text=text, source=source))
     m.input = dict(who=who, confidence=.99, event=event, link=link, facts=list(facts), recall=recall,
                    select=list(refs), appraisal=[9, -8, 9, 7, 5, 7, 5, 2], feeling=[0, 5, 0, 1, 0, 7, 0, 1],
                    reliability=-6, plan=plan or ["none", "", "", "", 0], action=action, target=target)
     m.input.update(update or {})
-    m.line = dict(speech=spoken, refs=list(refs), move="speak", tone="soft", face="neutral",
+    m.line = dict(speech=spoken, refs=list(refs), move=move, tone="soft", face="neutral",
                   strength=.5, gesture="nod", gaze="player", movement="stay", task=task)
     m.review = dict(facts=list(range(len(facts))) if approved else [], event=approved, mind=approved,
                     speech=verdict, action=approved, coverage=True, grounded=grounded)
@@ -193,3 +194,70 @@ def test_plan_needs_a_receipt_and_persists_beyond_wording_cache(tmp_path, comple
             assert not plans
         else:
             assert plans["g0"]["progress"] == "interrupted" and plans["g0"]["attempts"] == 1
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed"])
+def test_action_goal_waits_for_world_outcome_not_delivery(status):
+    with app() as (c, m):
+        ask(c, m, "等一下陪我翻第一本書。", plan=["propose", "", "翻書", "得空時", 1])
+        tr, frames, req = ask(c, m, "現在就看第一本。", plan=["pursue", "g0", "", "", 1],
+                              task="g0", spoken="那就看看吧。", receipt=True,
+                              action="inspect", target="book_01")
+        assert not tr["error"] and frames[-1]["actions"]
+        result = feedback(frames[-1], status=status)
+        result.update(profile_id=req["profile_id"], session_id=req["session_id"])
+        assert c.post("/v1/actions/results", json=result).json()["status"] == status
+        ask(c, m, "後來呢？", who="question")
+        assert bool(m.packet["continuity"]["opportunities"]) == (status != "succeeded")
+        assert any(x["kind"] == "episode" for x in memories(c)) == (status == "succeeded")
+
+
+@pytest.mark.parametrize("move", ["offer", "watch", "wait"])
+def test_ambient_discretion_cannot_create_player_testimony(move):
+    with app() as (c, m):
+        tr, frames, req = ask(c, m, "…", source="ambient", who="self", event="betrayal",
+                              action="lamp_on", target="lamp_01", move=move,
+                              spoken="你想聽聽我的點子嗎？" if move == "offer" else "")
+        assert not tr["error"] and frames[0]["initiative"] == move
+        assert not frames[0]["actions"] and not tr["story_event"]
+        assert not [x for x in memories(c) if x["kind"] != "reflection"]
+
+
+def test_malformed_fact_preserves_confirmed_sibling_and_review_indices():
+    with app() as (c, m):
+        tr, _, _ = ask(c, m, "我叫這棵樹星野。", facts=[["bad"], ["樹", "名字", "星野", "add", ""]])
+        assert tr["invalid_claims"] == [0]
+        assert tr["fact_results"] == ["ADD"] and tr["coverage_retry"]
+
+
+@pytest.mark.parametrize("notes,mode", [(False, "FullSystem"), (True, "NoMemory")])
+def test_no_unconsented_open_notes_or_goals(notes, mode):
+    with app(notes=notes, mode=mode) as (c, m):
+        tr, _, _ = ask(c, m, "我把這隻鴨叫石筆。", facts=[["鴨", "名字", "石筆", "add", ""]],
+                       plan=["propose", "", "問石筆", "午飯後", 2])
+        assert tr["claims"] == ["consent"]
+        assert "石筆" not in str(memories(c))
+        if mode == "NoMemory":
+            ask(c, m, "你叫牠什麼？", who="question")
+            assert not m.packet["recent"] and not m.packet["evidence"] and not memories(c)
+
+
+def test_verified_stream_does_not_turn_a_prefix_into_completed_speech():
+    with app() as (c, m):
+        text = "我本來想給你看的。剛好現在有空。"
+        tr, frames, _ = ask(c, m, "有畫給我看嗎？", spoken=text, receipt=True)
+        assert [f["speech_before"] for f in frames] == ["我本來想給你看的。", text]
+        assert len({f["plan_id"] for f in frames}) == 1
+        assert not tr["error"]
+
+
+def test_writer_transport_failure_cannot_erase_confirmed_input():
+    async def broken(job):
+        raise TimeoutError
+        yield  # asynchronous generator, no partial text
+
+    with app() as (c, m):
+        m.events = broken
+        tr, _, _ = ask(c, m, "新歌叫做大潮。", facts=[["新歌", "名字", "大潮", "add", ""]])
+        assert tr["phase"] == "input_only" and tr["fact_results"] == ["ADD"]
+        assert tr["error"] == "timeout" and not any(r["kind"] == "episode" for r in memories(c))
