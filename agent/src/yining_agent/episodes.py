@@ -148,6 +148,19 @@ tone gentle/fond/soft/bright/questioning/relieved/clinging/still/serious
 face neutral/happy/angry/sad/relaxed/surprised，gesture none/nod/head_tilt/look_away，gaze player/away 或可見物件 id，
 movement stay/follow/approach/bed。"""
 
+INITIATIVE = BOUNDARY + """
+你是沈以寧。現在是房間感知回合，玩家在這一刻沒有開口，過往對話都已經結束。先選你自己想做的事，可以什麼都不說。
+根據 scene.senses 的實際位置、注視、停留、翻頁、打斷、距離和先前的反應，考慮你的情緒及還沒完成的計畫。
+這是一個決定行為的請求。每個欄位都必須填入 JSON，先決定 move 和 movement，再決定是否需要說話。
+move 可用 wait 安靜陪伴、watch 看向感興趣的地方或跟隨、offer 主動邀請、speak 主動搭話。
+movement 可用 follow 跟隨、approach 走到注視的物件、bed 回床、stay 留在原地。
+gaze 可用物件 id、player 或 away。approach 必須指定可見物件。任務 task 只填這一刻實際推進的 g 代號，否則空字串。
+有機會才主動說，不重複已說過的關心或提問，不承諾房間能力以外的行動。對方移動或看別處時考慮改變視線和位置。
+watch 或 wait 時 speech 必須為空字串，refs 為空陣列。offer 或 speak 才用台灣口語講一句。提及舊事時 refs 列出 e 代號。
+其餘鍵 tone 取 gentle/fond/soft/bright/questioning/relieved/clinging/still/serious，face 取 neutral/happy/angry/sad/relaxed/surprised，
+gesture 取 none/nod/head_tilt/look_away，strength 為 0 到 1 的數字。"""
+
+
 REVIEW = BOUNDARY + """
 獨立審核各欄，輸入的判定不能取決於台詞好壞。只回答
 {"facts":[],"subjects":{},"retractions":[],"event":"none","parent":"","mind":true,"action":false,"coverage":true,"roles":"aligned","grounded":"present","speech":"ok"}

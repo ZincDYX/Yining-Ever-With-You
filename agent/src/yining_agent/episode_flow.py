@@ -93,7 +93,12 @@ async def read_input(model, packet, trace, recovery=""):
 
 async def perform(provider, packet, trace):
     start = perf_counter()
-    raw = await request(provider, episodes.SPEAK, perspective.actor(packet), 360, stream=True)
+    view = perspective.actor(packet)
+    system = episodes.SPEAK
+    if packet["scene"]["source"] == "ambient":
+        system = episodes.INITIATIVE
+        view["initiative"] = packet["initiative"]
+    raw = await request(provider, system, view, 360, stream=True)
     trace["response_ms"] = elapsed(start)
     result = json.loads(raw)
     if isinstance(result, dict):
@@ -140,6 +145,8 @@ async def assess(model, base, book, read, p, trace):
     review = perspective.review(base, book, read, p, eligible_packet(base, book, read))
     try:
         system = episodes.REVIEW
+        if base["scene"]["source"] == "ambient":
+            system += "\n環境觀察沒有玩家的問題，安靜與移動都是完整的反應。無言時 grounded=present。"
         if read.event != "none":
             # Show both possible labels. The proposal is a closed enum, never player text.
             system += (f"\n待核事件為 {read.event}。event 只能填 {read.event} 或 none。"
@@ -220,9 +227,17 @@ async def run(dialogue, req, trace, confirmed):
                   player=packet["player"])
     # The speech request has no authority to change memory. A transport or schema
     # failure there still allows independent verification of the input.
+    ambient = req.input.source == "ambient"
+    if ambient:
+        # No player is waiting for a spoken answer. Give the behavior planner
+        # the current appraisal before it chooses silence, movement or speech.
+        read = await read_input(model, reader, trace)
+        base["initiative"] = dict(plan=read.plan, feeling=read.feeling, goal=read.mind[1])
+        trace["policy"] = "initiative"
     voice = asyncio.create_task(perform(model, base, trace))
     try:
-        read = await read_input(model, reader, trace)
+        if not ambient:
+            read = await read_input(model, reader, trace)
         try:
             line = await asyncio.wait_for(voice, timeout=min(9., model.budget * .35))
         except (ValueError, TypeError, OSError, httpx.HTTPError, asyncio.TimeoutError):
@@ -264,13 +279,13 @@ async def run(dialogue, req, trace, confirmed):
         issue = checked_references(line, read, book, packet)
         if not issue and (verdict.grounded == "unsupported" or
                           (verdict.grounded == "memory" and not line.refs) or
-                          (read.recall and not line.refs and verdict.grounded != "unknown")):
+                          (read.recall and not ambient and not line.refs and verdict.grounded != "unknown")):
             issue = "unsupported"
         if not issue and verdict.roles == "swapped":
             issue = "owner"
         if not issue and verdict.speech != "ok":
             issue = verdict.speech
-        if not issue and not read.recall and line.speech and (
+        if not issue and (ambient or not read.recall) and line.speech and (
                 norm(line.speech) == norm(packet["player"]) or working.repeated(line.speech, previous)):
             issue = "echo"
         if not issue:

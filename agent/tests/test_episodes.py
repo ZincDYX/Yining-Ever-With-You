@@ -36,6 +36,8 @@ class Stage(ChatProvider):
 
     async def events(self, job):
         self.requests += 1
+        self.actor_policy = job["messages"][0]["content"]
+        self.actor_input = json.loads(job["messages"][-1]["content"])
         yield json.dumps(self.line)
 
 
@@ -218,6 +220,9 @@ def test_ambient_discretion_cannot_create_player_testimony(move):
         tr, frames, req = ask(c, m, "…", source="ambient", who="self", event="betrayal",
                               action="lamp_on", target="lamp_01", move=move,
                               spoken="你想聽聽我的點子嗎？" if move == "offer" else "")
+        assert tr["policy"] == "initiative" and m.actor_policy == episodes.INITIATIVE
+        assert m.actor_input["initiative"]["feeling"] == m.input["feeling"]
+        assert "玩家剛說" not in m.actor_input
         assert not tr["error"] and frames[0]["initiative"] == move
         assert not frames[0]["actions"] and not tr["story_event"]
         assert not [x for x in memories(c) if x["kind"] != "reflection"]
