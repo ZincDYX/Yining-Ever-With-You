@@ -207,6 +207,9 @@ def short_jobs(jobs, packet):
                  信任=packet["state"]["relationship"]["trust"], 當前感受=packet["state"]["affect"])
     if mood.get("關係歷程"):
         pulse["先前經過與當時感受"] = mood["關係歷程"]
+    pending = packet.get("continuity", {}).get("unresolved")
+    if pending:
+        pulse["未解事項並非新事件"] = pending[:2]
     if mood["最近"]:
         pulse["上句"] = mood["最近"][-1]["player"]
     if not packet["player"] or mood["現場"].get("seat") == "bed":
@@ -451,6 +454,9 @@ async def prepare(provider, packet, scope, when):
     context = dict(當前心情=packet["state"]["affect"], 已知資料=draft_data["evidence"])
     if packet.get("continuity", {}).get("arc"):
         context["心情背景非證據"] = packet["continuity"]["arc"][-1]["shift"]
+    pending = packet.get("continuity", {}).get("unresolved")
+    if pending:
+        context["仍在意的事_不能重複歸責"] = pending[:2]
     if packet.get("avoid_phrasing"):
         context["用過的台詞"] = packet["avoid_phrasing"]
     context["玩家對你說"] = packet["player"]

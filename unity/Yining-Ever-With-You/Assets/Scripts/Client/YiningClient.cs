@@ -31,6 +31,9 @@ namespace Yining
         public bool Interrupted { get; private set; }
         public event Action Offered;
         public Func<Senses> Sense;
+        public Func<int> VisiblePage;
+        int lastPage, readPages;
+        float pageSeconds;
         public Transform Manuscript;
         bool resumeMic;
 
@@ -152,6 +155,14 @@ namespace Yining
 
         void Update()
         {
+            int page = Date?.phase == "playing" && Application.isFocused ? VisiblePage?.Invoke() ?? 0 : 0;
+            if (page != lastPage) { pageSeconds = 0; lastPage = page; }
+            if (page >= 1 && page <= 3)
+            {
+                // Ignore accidental flips and long stalls. Each page needs its own dwell.
+                pageSeconds += Mathf.Min(.1f, Time.unscaledDeltaTime);
+                if (pageSeconds >= .8f) readPages |= 1 << (page - 1);
+            }
             if (State == DialogueState.Listening && Time.realtimeSinceStartupAsDouble > listenStart + 20)
             {
                 CancelTurn();
@@ -189,11 +200,13 @@ namespace Yining
             {
                 Date = command == "" ? await bridge.ReadDate(profile, lifetime.Token) :
                     await bridge.ChangeDate(new DateCommand { profile_id = profile, session_id = sessionId,
-                        day = Date?.day ?? 0, command = command }, lifetime.Token);
+                        day = Date?.day ?? 0, command = command, read_pages = command == "end" ? readPages : 0 }, lifetime.Token);
                 if (command == "start" || command == "next")
                 {
                     ClearView();
                     SelectTarget("");
+                    readPages = lastPage = 0;
+                    pageSeconds = 0;
                     Room?.BeginVisit(Date.day);
                     if (Date.live_arrival && Sense != null)
                     {

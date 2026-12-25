@@ -125,7 +125,7 @@ def test_positive_promise_plus_shared_book_counts_only_once(pair):
         assert promise.relationship["trust"] == initial.relationship["trust"]
         episode = store.observe(
             db, "p", "s", "3", event_id="event", action_id="action", actor="yining",
-            target_id="book_02", action="point_at", participants=["player", "yining"],
+            target_id="book_02", action="inspect", participants=["player", "yining"],
             world_revision=2, content="一起看書", source_kind="fixture",
         )
         success = psy.state(db, "p")

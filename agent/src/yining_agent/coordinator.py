@@ -112,7 +112,7 @@ class Coordinator:
                 op = next(code for code in ("CORRECT", "UPDATE", "CLARIFY", "ADD", "NO_OP") if code in ops)
         if op in ("DELETE", "CORRECT") or kind in ("clarification", "denial"):
             scrub(db, req.profile_id, req.turn_id)
-        topic = ""
+        topic = decision.commitment if decision and event == "promise" else ""
         if event and prior:
             topic = "d" + str(req.date_number) + "_" + prior.value
             if any(m.key == topic and m.value == event for m in self.store.list(db, req.profile_id)):

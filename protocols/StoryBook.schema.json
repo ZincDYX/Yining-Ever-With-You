@@ -1,8 +1,81 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:yining:1.0:StoryBook",
+  "$defs": {
+    "Staging": {
+      "additionalProperties": false,
+      "properties": {
+        "window_arrival": {
+          "default": false,
+          "title": "Window Arrival",
+          "type": "boolean"
+        },
+        "pages": {
+          "default": [
+            "末班車快來了，貓還沒決定要不要上車",
+            "無字留白，修改版可能畫有貓腳印",
+            "女孩與貓並排等車"
+          ],
+          "maxItems": 3,
+          "minItems": 3,
+          "prefixItems": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          ],
+          "title": "Pages",
+          "type": "array"
+        },
+        "goodbye_unread": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Goodbye Unread"
+        },
+        "goodbye_read": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Goodbye Read"
+        }
+      },
+      "title": "Staging",
+      "type": "object"
+    }
+  },
   "additionalProperties": false,
   "properties": {
+    "staging": {
+      "$ref": "#/$defs/Staging"
+    },
     "format": {
       "const": "yining.canon.v1",
       "title": "Format",

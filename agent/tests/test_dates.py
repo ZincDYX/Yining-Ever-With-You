@@ -194,3 +194,16 @@ def test_private_and_invalid_fields_are_rejected():
     hero, scene, dates = compile_book(book)
     assert hero.identity.hometown == "台南" and hero.identity.occupation == "設計師"
     assert scene.canonical_backstory == ["虛構前史"] and dates.firstLine == "嗨！"
+
+
+@pytest.mark.parametrize("mask", [0, 4, 5, 7])
+def test_first_visit_farewell_requires_dwell_on_all_three_pages(mask):
+    with TestClient(create_app(":memory:", source="mock_world", provider=MockProvider())) as c:
+        assert date(c, "start")["window_arrival"]
+        response = c.post(DATES_API, json=dict(BASE, command="end", day=1, read_pages=mask))
+        assert response.status_code == 200
+        expected = BOOK.staging.goodbye_read if mask == 7 else BOOK.staging.goodbye_unread
+        assert response.json()["line"] == date(c)["line"] == expected
+        seen = [m for m in c.get(MEM).json()["items"] if m["key"] == "read_pages"]
+        assert len(seen) == int(mask == 7)
+        assert not date(c, "next", 1)["window_arrival"]

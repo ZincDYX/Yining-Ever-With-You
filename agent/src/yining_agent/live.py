@@ -93,6 +93,8 @@ def material(shared, records, when):
     scene = {k: shared["scene"][k] for k in ("day", "pointing", "objects", "senses", "told", "comic")}
     character = {k: shared["character"][k] for k in ("identity", "interests", "limits", "voice", "past",
                                                       "delivery", "vulnerability", "routine", "aspiration")}
+    character.update({k: shared["character"][k] for k in ("author", "bio", "motive", "anchor")
+                      if k in shared["character"]})
     packet = dict(character=character, state=shared["state"], scene=scene,
                   avoid_phrasing=shared.get("avoid_phrasing", []),
                   continuity=shared["continuity"], plans_not_facts=shared["plans_not_facts"],

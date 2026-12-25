@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from .contracts import CATALOG, RULES, Intent, Receipt
 from .memory import MemoryRecord
 from .memory.store import _write
+from .memory.models import ObservedEvent
 from .planning import CLARIFY, MISSING, allowed, reference, say
 from .story import ACTIVE, DATES, DateView, fingerprint, norm
 
@@ -29,10 +30,9 @@ def heard_records(records):
 
 
 def book_pending(core, db, profile):
-    for event in reversed(core.psy.events(db, profile)):
-        if event.kind in ("promise", "fulfillment", "breach", "betrayal"):
-            return event.kind == "promise"
-    return False
+    from .psychology.service import unresolved
+    return any(p["event"] == "promise" and p["target"].removeprefix("next_") in (
+        "book", "book_01", "book_02", "commitment") for p in unresolved(core.store.list(db, profile)))
 
 
 def mood(state):
@@ -92,14 +92,35 @@ def snapshot(core, db, profile):
     title = ""
     if code:
         title, line = DATES.endings[code].split("｜", 1)
+        if code in ("quiet", "warm") and day == 1:
+            read = any(m.kind == "episode" and m.key == "read_pages" and m.value == "comic"
+                       for m in records)
+            sendoff = BOOK.staging.goodbye_read if read else BOOK.staging.goodbye_unread
+            if sendoff:
+                line = sendoff
     live = (day > 1 and phase == "playing" and state.model_affect
             and core.mode == "FullSystem" and getattr(core.provider, "semantic", False))
-    return DateView(affinity=round(state.affinity, 4), live_arrival=live,
+    return DateView(window_arrival=BOOK.staging.window_arrival and day == 1,
+                    affinity=round(state.affinity, 4), live_arrival=live,
                     edition=edition(records, day), day=day, phase=phase, opening=DATES.opening,
                     line="" if live else line, ending=title,
                     emotion=state.active_emotion, trust=round(trust, 4), mood=mood(state),
                     concern=round(state.relationship["cognitive_jealousy"], 4),
                     linger=DATES.linger, stories=len({m.value for m in known}), revision=BOOK.revision)
+
+
+def _read_comic(core, db, cmd):
+    """An explicit visit receipt. No inferred comprehension, consent or promise."""
+    stamp, ref = core.store.now(), uuid4().hex
+    observed = ObservedEvent(event_id=ref, action_id=ref, actor="player", action="read_pages",
+                             target_id="comic", participants=["player"], world_revision=cmd.day,
+                             timestamp=stamp, source_kind=core.source)
+    item = MemoryRecord(id=ref, profile_id=cmd.profile_id, session_id=cmd.session_id, turn_id=ref,
+                        kind="episode", key="read_pages", value="comic",
+                        content=f"第{cmd.day}次約會，玩家逐頁停留看過三頁畫稿，未表示是否讀懂或同意。",
+                        source_kind=core.source, source_ref=ref, observation=observed, object_ids=["comic"],
+                        created_at=stamp, updated_at=stamp, valid_from=stamp, confidence=1, importance=.8)
+    _write(db, item, "ADD", cmd.session_id, ref)
 
 
 def transition(core, db, cmd):
@@ -120,6 +141,8 @@ def transition(core, db, cmd):
         if core.mode == "FullSystem":
             core.psy.react(db, p, cmd.session_id, uuid4().hex, "", story_event="overnight", topic="calendar")
     elif cmd.command == "end" and phase == "playing":
+        if cmd.read_pages == 7 and core.mode == "FullSystem":
+            _read_comic(core, db, cmd)
         code = (outcome(core.psy.state(db, p), core.store.list(db, p)) if core.mode == "FullSystem"
                 else outcome(core.psy.updater.initial(core.store.now()), []))
         phase = "finished" if code == "goodbye" else "ended"

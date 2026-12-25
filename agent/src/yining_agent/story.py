@@ -60,7 +60,17 @@ class DateSettings(Data):
 DEFAULTS = DateSettings.model_validate_json((ROOT / "config/dates.json").read_bytes())
 
 
+class Staging(Data):
+    window_arrival: bool = False
+    pages: tuple[Line, Line, Line] = (
+        "末班車快來了，貓還沒決定要不要上車", "無字留白，修改版可能畫有貓腳印", "女孩與貓並排等車",
+    )
+    goodbye_unread: Line | None = None
+    goodbye_read: Line | None = None
+
+
 class StoryBook(Data):
+    staging: Staging = Field(default_factory=Staging, exclude_if=lambda s: s == Staging())
     format: Literal["yining.canon.v1"]
     revision: StrictInt = Field(ge=0)
     finals: dict[Id, Note]
@@ -126,11 +136,14 @@ def fingerprint(target):
 
 
 class DateCommand(Session):
+    # Three independent dwell receipts. Turning directly to page 3 yields only bit 2.
+    read_pages: StrictInt = Field(default=0, ge=0, le=7)
     day: StrictInt = Field(ge=0)
     command: Literal["start", "end", "next"]
 
 
 class DateView(Data):
+    window_arrival: bool = False
     live_arrival: bool = False
     affinity: float = .5
     edition: Literal["original", "keep", "revise"] = "original"

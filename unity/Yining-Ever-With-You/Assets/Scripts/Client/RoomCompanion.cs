@@ -12,6 +12,7 @@ namespace Yining
     {
         static readonly Vector3 BedHip = new(.912f, .673f, -.592f);
         static readonly Vector3 Dock = new(.318f, 0, -.598f);
+        static readonly Vector3 WindowSide = new(.37f, 0, -1.86f);
         static readonly Vector3 Entry = new(-.96f, 0, 1.31f);
         NavMeshPath path;
         YiningClient client;
@@ -24,7 +25,7 @@ namespace Yining
         Transform watch;
         Vector3 destination, lastPlayer;
         bool pendingSeat, walking, sitting, manual, automatic, opening;
-        float blend, nextPlan, together, observeAt;
+        float blend, nextPlan, together, observeAt, greetingUntil;
         int day, invited;
         string travel = "idle";
 
@@ -71,6 +72,17 @@ namespace Yining
             day = visit;
             // Both anchors are inside the room. Never warp across a wall
             // on a resumed visit or through a player's current location.
+            bool window = visit == 1 && client.Date?.window_arrival == true;
+            if (window && Sample(WindowSide, .46f, out var spot) && Distance(eye.position, spot) > .61f
+                && NavMesh.CalculatePath(spot, Dock, agent.areaMask, path)
+                && path.status == NavMeshPathStatus.PathComplete && agent.Warp(spot))
+            {
+                actor.transform.rotation = Quaternion.LookRotation(Vector3.ProjectOnPlane(eye.position - spot, Vector3.up));
+                actor.LookAtPlayer();
+                greetingUntil = Time.unscaledTime + 2.2f;
+                opening = true;
+                return;
+            }
             if (visit == 1 && Sample(Entry, .38f, out var entry) && Distance(eye.position, entry) > .61f)
             {
                 agent.Warp(entry);
@@ -86,7 +98,7 @@ namespace Yining
             if (walking) nav.StopMoving();
             manual = automatic = pendingSeat = opening = sitting = walking = false;
             watch = null;
-            together = blend = 0;
+            together = blend = greetingUntil = 0;
             day = invited = 0;
             travel = "idle";
             if (pose) pose.Sit(BedHip, 0);
@@ -243,6 +255,12 @@ namespace Yining
             if (!client || !player || !actor || client.Date?.phase != "playing") return;
             if (!player.PoseReady) { together = 0; return; }
             if (client.State == DialogueState.Acting) return;
+            if (opening && greetingUntil > 0)
+            {
+                if (Time.unscaledTime < greetingUntil) return;
+                greetingUntil = 0;
+                GoToBed();
+            }
             if (walking && !nav.IsMoving)
             {
                 walking = false;

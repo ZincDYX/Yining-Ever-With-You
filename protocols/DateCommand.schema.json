@@ -13,6 +13,13 @@
       "title": "Session Id",
       "type": "string"
     },
+    "read_pages": {
+      "default": 0,
+      "maximum": 7,
+      "minimum": 0,
+      "title": "Read Pages",
+      "type": "integer"
+    },
     "day": {
       "minimum": 0,
       "title": "Day",

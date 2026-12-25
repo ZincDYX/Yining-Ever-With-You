@@ -11,9 +11,31 @@ from .models import DEFAULT, Appraisal, Expression, PsychologicalState, Psycholo
 from .update import StateUpdater
 
 
+def _single(open_items, record, day):
+    """Only uniquely scoped evidence can discharge one earlier commitment."""
+    matches = []
+    for key, (promise, start) in open_items.items():
+        if promise.key.startswith("next_") and day <= start:
+            continue
+        target = promise.key.removeprefix("next_")
+        if record.observation:
+            if target == "comic":
+                if record.value != target or record.key != "read_pages":
+                    continue
+            elif (target not in ("commitment", "book", record.value)
+                  or record.value not in ("book_01", "book_02") or record.key != "inspect"
+                  or not {"yining", "player"} <= set(record.observation.participants)):
+                continue
+        elif record.related_event_ids and key not in record.related_event_ids:
+            continue
+        matches.append(key)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _timeline(records: list[MemoryRecord]) -> list[Appraisal]:
     events = []
-    commitment = None
+    pending = {}
+    day = 1
     # Preserve insertion order for equal timestamps and clock rollbacks.
     for m in reversed(records):
         if m.perspective:
@@ -34,25 +56,49 @@ def _timeline(records: list[MemoryRecord]) -> list[Appraisal]:
                     timestamp=m.created_at, session_id=m.session_id, turn_id=m.turn_id,
                     evidence_refs=[m.id], relation_threat="none", status="unconfirmed", **appraisal))
         elif m.kind == "episode" and m.observation:
-            if commitment and m.value in ("book_01", "book_02") and m.key in (
-                "point_at", "inspect", "show", "look_at",
-            ):
-                events.append(appraise(m, "fulfillment", commitment))
-                commitment = None
+            match = _single(pending, m, day)
+            if match:
+                events.append(appraise(m, "fulfillment", match))
+                del pending[match]
             else:
                 events.append(appraise(m, "shared"))
         elif m.kind in ("relationship", "hypothesis") and m.value in LABELS:
+            if m.value == "overnight":
+                day += 1
             if m.value == "promise":
-                commitment = m.id
-            if m.value == "fulfillment":
-                if commitment:
-                    events.append(appraise(m, m.value, commitment))
-                    commitment = None
-                continue
-            if m.value in ("breach", "betrayal"):
-                commitment = None
+                pending[m.id] = (m, day)
+            if m.value in ("fulfillment", "breach"):
+                match = _single(pending, m, day)
+                if match:
+                    events.append(appraise(m, m.value, match))
+                    del pending[match]
+                    continue
+                if m.value == "fulfillment":
+                    continue
             events.append(appraise(m, m.value))
     return events
+
+
+def unresolved(records, *, notes=False):
+    """Project live evidence into a bounded, revisable set of open threads."""
+    relevant = {"mistake", "betrayal", "breach", "promise"}
+    if not any(m.kind == "relationship" and m.value in relevant for m in records):
+        return []
+    events = _timeline(records)
+    closed = {ref for e in events if e.kind in ("fulfillment", "breach")
+              for ref in e.evidence_refs[1:]}
+    closed.update(ref for m in records if m.kind == "relationship" and m.value == "apology"
+                  for ref in m.related_event_ids)
+    views = {(m.session_id, m.turn_id): m.perspective for m in records if m.perspective}
+    result = []
+    for row in records:
+        if row.kind != "relationship" or row.value not in relevant or row.id in closed:
+            continue
+        view = views.get((row.session_id, row.turn_id))
+        result.append(dict(event=row.value, target=row.key, day=view.date if view else None,
+                           source=(view.excerpt if view and notes else "") or row.content,
+                           concern=view.open_question if view and notes else ""))
+    return result[:5] + (result[-1:] if len(result) > 5 else [])
 
 
 class Psychology:
@@ -134,9 +180,7 @@ class Psychology:
                     return self.state(db, profile_id)
                 self.store.delete(db, profile_id, issue.id)
             if kind == "fulfillment":
-                last = next((e.kind for e in reversed(_timeline(records))
-                             if e.kind in ("promise", "fulfillment", "breach", "betrayal")), None)
-                if last != "promise":
+                if not any(r["event"] == "promise" for r in unresolved(records)):
                     return self.state(db, profile_id)
         hypothesis = kind in ("uncertainty", "attraction")
         lifetime = self.config.time_seconds.hypothesis_lifetime
@@ -152,6 +196,11 @@ class Psychology:
             source_kind="hypothesis" if hypothesis else "date" if kind == "overnight" else "attributed_user_statement",
         )
         if persist:
+            if kind == "fulfillment":
+                events = _timeline([m, *records])
+                if not events or events[-1].event_id != m.id:
+                    return self.state(db, profile_id)
+                m = m.model_copy(update={"related_event_ids": events[-1].evidence_refs[1:]})
             _write(db, m, "ADD", session_id, turn_id)
             _remember(db, profile_id, "psych", ref, m.id)
             return self.state(db, profile_id)

@@ -41,6 +41,7 @@ namespace Yining
             followButton = Btn(drawer, "一起走", 79, -27, 148, Sea,
                 () => { HideDrawer(); client.Room?.ToggleFollow(); }).GetComponentInChildren<Text>();
             client.Sense = Measure;
+            client.VisiblePage = () => Reading && manuscript.gameObject.activeInHierarchy && !Modal ? page : 0;
             client.Offered += () => comicTitle.text = hardware ? "看她的畫稿" : "看她的畫稿   M";
             // A physical gaze anchor in the existing reading area, independent of the HUD.
             client.Manuscript = client.World.Find("comic")?.LookPoint;

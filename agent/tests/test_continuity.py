@@ -37,3 +37,43 @@ def test_checkpoint_matches_complete_replay_across_rollback_correction_and_time(
         compare()
         store.clear(db, "p")
         compare()
+
+
+def test_pending_commitments_are_independent_and_use_verified_evidence():
+    from yining_agent.psychology.service import unresolved
+    store = MemoryStore(":memory:")
+    psy = Psychology(store)
+    with store.transaction() as db:
+        def pending():
+            return [item["target"] for item in unresolved(store.list(db, "p")) if item["event"] == "promise"]
+
+        def on_book(action, target, token):
+            store.observe(db, "p", "s", token, event_id=token, action_id=token, actor="yining",
+                          target_id=target, action=action, participants=["player", "yining"],
+                          world_revision=1, content="共同看書")
+
+        psy.react(db, "p", "s", "a", "", story_event="promise", topic="next_book_01")
+        psy.react(db, "p", "s", "b", "", story_event="promise", topic="next_book_02")
+        on_book("inspect", "book_01", "early")
+        psy.react(db, "p", "s2", "night", "", story_event="overnight")
+        on_book("look_at", "book_01", "glance")
+        on_book("point_at", "book_01", "point")
+        assert pending() == ["next_book_02", "next_book_01"]
+        on_book("inspect", "book_01", "read")
+        assert pending() == ["next_book_02"]
+        on_book("inspect", "book_01", "read_again")
+        assert pending() == ["next_book_02"]
+        on_book("inspect", "book_02", "other")
+        assert pending() == []
+
+
+def test_repair_preserves_other_open_concern_and_deletion_reopens():
+    from yining_agent.psychology.service import unresolved
+    store = MemoryStore(":memory:")
+    psy = Psychology(store)
+    with store.transaction() as db:
+        for n, label in enumerate(("breach", "overnight", "mistake", "apology")):
+            psy.react(db, "p", "s", str(n), "", story_event=label)
+        assert [e["event"] for e in unresolved(store.list(db, "p"))] == ["breach"]
+        store.delete(db, "p", store.list(db, "p")[0].id)
+        assert [e["event"] for e in unresolved(store.list(db, "p"))] == ["mistake", "breach"]

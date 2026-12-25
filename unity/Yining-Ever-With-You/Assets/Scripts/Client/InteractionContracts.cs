@@ -62,13 +62,13 @@ namespace Yining
     public class DateCommand
     {
         public string profile_id, session_id, command;
-        public int day;
+        public int day, read_pages;
     }
 
     [Serializable]
     public class DateView
     {
-        public bool live_arrival;
+        public bool live_arrival, window_arrival;
         public int day, stories, revision;
         public float mood, trust, concern, linger, affinity;
         public string phase, line, ending, emotion, opening, edition;

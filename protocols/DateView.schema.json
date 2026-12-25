@@ -3,6 +3,11 @@
   "$id": "urn:yining:1.0:DateView",
   "additionalProperties": false,
   "properties": {
+    "window_arrival": {
+      "default": false,
+      "title": "Window Arrival",
+      "type": "boolean"
+    },
     "live_arrival": {
       "default": false,
       "title": "Live Arrival",

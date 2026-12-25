@@ -97,7 +97,7 @@ speaker 是當前話語來源。quote 只能逐字摘錄本輪玩家原句。問
 普通對話 event=none 也可以造成感受變化。自己描述日常瑣事不是 care，也不是 uncertainty。只有玩家親口承認才能 betrayal。否認與更正分開。非語言觀察不得推論玩家喜好或罪責。
 change 僅用於玩家陳述自己的穩定事實，區分更新和糾錯。fact 僅填規範喜好值，寵物名字、未來打算與具體新資訊屬於 add，其他事實留空並將原文填入 quote，
 subject 是區分人物與事情的短主題詞。提問時 change=none。search 是搜尋線索，historical 只在查過往版本時為 true。
-只有明確要求才提出可用動作，target 填物件 id 或空。注視和指向可以觀察或保持安靜。
+只有明確要求才提出可用動作，target 填物件 id 或空。僅承諾時 action=none，可在 target 標記明確約定要讀的書或畫稿。注視和指向可以觀察或保持安靜。
 valence 是事情對當下目標的利弊，範圍 -1 至 1。其餘強度 0 到 1。relevance 關係重要性，certainty 主觀把握，
 agency 對方責任，coping 自己應對能力，intensity 此刻波動，threat 關係威脅，reserve 想藏起情緒的程度。
 belief 是她尚未證實的理解，goal 是想做的下一件具體小事，open_question 是未解之處，均可空，每項不超過三十字。
@@ -172,6 +172,16 @@ def resolve(req, read, records, now, notes):
     decision.embodied = True
     # Conflicting testimony is not an erasure request. Even a model-classified
     # denial cannot delete an earlier admission, physical observation or pledge.
+    if decision.event == "promise" and read.quote and read.quote in player:
+        # Only an admitted promise can obtain a target. A promise cannot trigger an action.
+        target = read.target if read.target in ("book_01", "book_02", "comic") else "unspecified"
+        if target == "unspecified":
+            if "畫稿" in player or "漫画" in player or "漫畫" in player:
+                target = "comic"
+            elif "書" in player or "书" in player:
+                target = "book"
+        later = target == "comic" or any(t in player for t in ("下次", "下回", "明天", "改天"))
+        decision.commitment = ("next_" if later else "") + target
     if decision.event in ("denial", "clarification") and any(
             m.kind == "relationship" and m.value in ("betrayal", "breach") for m in records):
         decision.event = None
@@ -243,6 +253,10 @@ def card():
                 vulnerability=book.finals.get("flaw", "")[:220], delivery=book.finals.get("voice", "")[:160],
                 aspiration=book.finals.get("goals", "")[:250],
                 bio=book.finals.get("bio", "")[:240], past=scenario.canonical_backstory,
+                # Biography and authored examples cannot establish a player action.
+                author={k: book.finals[k][:300] for k in (
+                    "past", "meeting", "turning", "scene", "choice", "lines", "space", "audio",
+                    "drinks", "books", "door", "conflict", "repair", "arc") if k in book.finals},
                 motive=book.finals.get("invite", "")[:200], anchor=book.finals.get("anchors", "")[:200])
 
 
@@ -335,7 +349,7 @@ async def draft(dialogue, req, trace, check):
                                                suggestion={"keep": "保留留白", "revise": "重新繪製"}[
                                                    feedback.perspective.page_choice]) if feedback else None),
                           earlier_feedback=feedback.perspective.page_choice if feedback else "none",
-                          pages=["末班車快來了，貓還沒決定要不要上車", "無字留白，修改版可能畫有貓腳印", "女孩與貓並排等車"])
+                          pages=list(ACTIVE.get()[0].staging.pages))
     # Every call receives the same speaker scope, context and author card.
     # A short, attributed cross-date digest is rebuilt from live records after every edit.
     digest = [dict(kind=m.kind, time=when(m), text=m.content[:100])
@@ -356,7 +370,8 @@ async def draft(dialogue, req, trace, check):
     anchor = max(moments, key=salience, default=None)
     # Carry unresolved feelings separately. Never use a thought as testimony.
     arc, turning_points = relationship_arc(rows, req.date_number, provider.notes)
-    continuity = dict(arc=arc, affinity=round(before.affinity, 3), persistence=round(before.persistence, 3),
+    from .psychology.service import unresolved
+    continuity = dict(unresolved=unresolved(rows, notes=provider.notes), arc=arc, affinity=round(before.affinity, 3), persistence=round(before.persistence, 3),
                       recent=[dict(day=m.perspective.date, change=m.perspective.feeling.model_dump(),
                                    concern=m.perspective.open_question if provider.notes else "")
                               for m in rows if m.perspective and m.perspective.feeling][:3],
