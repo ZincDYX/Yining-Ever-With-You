@@ -208,6 +208,12 @@ class ChatProvider:
             system += "\nJSON Schema\n" + encode(spec)
         payload["messages"] = chat_messages(schema, system, data)
         content = await self._complete(payload)
+        if schema.__name__ == "Performance" and self.output == "live":
+            from .interpret import performance
+            data = json.loads(content)
+            if constrain and not refs and isinstance(data, dict):
+                data.setdefault("refs", [])
+            return performance(schema, data)
         if constrain and not refs:
             data = json.loads(content)
             if isinstance(data, dict):

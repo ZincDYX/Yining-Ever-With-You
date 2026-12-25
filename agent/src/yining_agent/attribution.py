@@ -30,6 +30,13 @@ def source_parts(line, claims):
     Keep every character, including negation and qualifiers, in the source.
     """
     parts = clauses(line)
+    if (len(parts) == 2 and len(claims) == 1 and claims[0].owner == "我"
+            and claims[0].index == 1 and "我" not in parts[1] and bound_to("我", parts[0])
+            and not re.search(r"[他她你妳們们]|(?<!小)[說说]|朋友|室友|同學|同学|家人|同事|表妹|妹妹", line)
+            and not re.search(r"[。！？!;；]", line.rstrip("。！!"))):
+        # The reader attributed the second fragment to the first speaker.
+        # Preserve the whole source, including any negation and qualifiers.
+        return [parts[0], line.rstrip("。！!")]
     if len(parts) != 1 or len(claims) < 2 or not parts[0].startswith(claims[0].owner):
         return parts
     if [c.index for c in claims] != list(range(len(claims))):

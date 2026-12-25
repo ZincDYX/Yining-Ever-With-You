@@ -190,6 +190,11 @@ class MemoryStore(Database):
             # Only accept a unique, exact mention present in both source utterances.
             linked = [m for m in notes if m.key.startswith("topic_") and len(m.key[6:]) >= 2
                       and m.key[6:] in quote and m.key[6:] in m.value]
+            if not linked and len(key[6:]) >= 3 and key[6:] in quote:
+                # A shortened noun must occur literally at both ends, e.g.
+                # the same object without its adjective. No fuzzy person merge.
+                linked = [m for m in notes if m.key.startswith("topic_")
+                          and m.key.endswith(key[6:]) and key[6:] in m.value]
             if len(linked) == 1:
                 active, key = linked, property_key(linked[0].key)
             elif linked or notes:

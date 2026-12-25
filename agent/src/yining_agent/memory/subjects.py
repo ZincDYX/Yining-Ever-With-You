@@ -19,8 +19,15 @@ def possessive(line):
 
 def bound_to(owner, clause):
     """Return the literal subject span or None. Never use an isolated substring twice."""
-    if not owner.isalnum() or clause.count(owner) != 1:
+    if not owner.isalnum():
         return None
+    if clause.count(owner) != 1:
+        # A leading subject can own the object of the same predicate.
+        # A second independent "我", a relative, or a quoted speaker cannot.
+        if not (owner == "我" and clause.startswith("我") and clause.count("我") == 2
+                and re.match(r"^我[給给把替將将拿用]我的", clause) and not possessive(clause)
+                and not re.search(r"[說说他她你妳，,。]", clause)):
+            return None
     start = clause.index(owner)
     end = start + len(owner)
     if owner == "我" and (possessive(clause) or re.match(r"(?:跟|和|與|与).{1,12}(?:都|一起)", clause[end:])):

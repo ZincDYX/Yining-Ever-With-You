@@ -25,9 +25,11 @@ class SpeechPreview:
         chunks = speech.render(body)
         return next(chunks), chunks
 
-    def start(self, text, direction):
+    def start(self, text, direction, *, reuse=None):
         style = speech.delivery(SimpleNamespace(**direction))
         body = SimpleNamespace(text=text, locale="zh-CN", tone=style.tone, rate=style.rate, pitch=style.pitch)
+        if reuse and reuse[0] == _identity(body):
+            return reuse
         with self.lock:
             if self.last is not None and not self.last.done():
                 return None

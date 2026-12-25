@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import Field, PrivateAttr
 
-from . import attribution, dates, recall, semantic
+from . import attribution, dates, grounding, recall, semantic
 from .contracts import Data, Intent, Proposal, Unit
 from .memory.models import Feeling, Perspective
 from .memory.retrieval import _tokens
@@ -20,6 +20,7 @@ from .working import intentions, phrasing, relationship_arc, repeated
 class Reading(Data):
     # Derived only by the local scope reader. Never a provider-writable field.
     _period: str = PrivateAttr(default="")
+    _selection: tuple = PrivateAttr(default=())
     _personal_query: bool = PrivateAttr(default=False)
     _named_object: bool = PrivateAttr(default=False)
     _personal_moment: bool = PrivateAttr(default=False)
@@ -323,9 +324,14 @@ async def draft(dialogue, req, trace, check):
     sensor = req.input.source in ("point", "gaze", "ambient")
     text = "" if sensor else req.input.text.strip()
     blind = core.mode == "NoMemory"
+    direct_live = (getattr(provider, "output", "") == "live" and text and safe_text(text)
+                   and provider.reader is None and not getattr(provider, "turn_batch", None))
+    bound = grounding.bounds(text) if direct_live and not blind else ""
     with core.store.transaction() as db:
         check(db, req)
         rows = [] if blind else core.store.list(db, req.profile_id)
+        versions = (core.store.list(db, req.profile_id, history=True)
+                    if bound in ("former", "both") else rows)
         now = core.store.now()
         previous_lines, avoid = (phrasing(db, req) if text and not blind and provider.notes
                                  and safe_text(text) else ([], []))
@@ -394,6 +400,12 @@ async def draft(dialogue, req, trace, check):
     if getattr(provider, "output", "") == "live" and text and safe_text(text):
         from . import live
         scope = recall.current(rows, now, provider.notes)
+        if direct_live:
+            shared["_bound"] = bound
+            scope = grounding.select(versions, bound or "current", text, now, provider.notes)
+            scoped, _ = live.material(shared, scope, when)
+            packet["_choices"] = scoped["evidence"]
+            packet["_bound"] = bound
         reader = provider.reader or provider
         async def understand():
             try:
@@ -406,7 +418,11 @@ async def draft(dialogue, req, trace, check):
                 trace["reader_retry"] = True
                 return await provider.perform(Reading, READ, packet)
 
-        reading, draft, period = await live.prepare(provider, shared, scope, when, understand, packet, trace)
+        reading, draft, period = await live.prepare(
+            provider, shared, scope, when, understand, packet, trace,
+            preview=core.preview if direct_live else None)
+        if direct_live:
+            shared.pop("_bound", None)
         deferred_recall = draft is None and period is not None and period.window != "current"
         if reading._period and period is None:
             period = TimeScope(window=reading._period)
@@ -432,6 +448,18 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
         if reading is None:
             reading = await provider.perform(Reading, instruction, packet)
     frame, decision = resolve(req, reading, rows, now, provider.notes)
+    if (direct_live and not blind and decision.reason == "ambiguous_owners"
+            and not trace.get("reading_retry_field")):
+        from .interpret import restore_subject
+        try:
+            repaired = await restore_subject(provider, text, reading, provider.notes)
+        except (ValueError, KeyError, TypeError, OSError):
+            repaired = None
+        if repaired:
+            new_frame, candidate = resolve(req, repaired, rows, now, provider.notes)
+            if len(candidate.notes) == 1 and not candidate.reason:
+                frame, decision = new_frame, candidate
+                trace["subject_rebound"] = True
     testimony = reading.quote
     if (decision.reason == "clarify_relationship" and reading.feeling is not None
             and reading.event in ("betrayal", "breach") and reading.speaker == "self"
@@ -466,10 +494,26 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
             period = await provider.perform(TimeScope, TIME_SCOPE, dict(player=text))
         window = period.window
         frame.historical = window != "current"
-    pool = recall.eligible(rows, frame, decision, core.store.now(), provider.notes)
-    if window == "former":
-        pool = [m for m in pool if m.key not in versioned or m.status == "superseded"]
+    if direct_live and question and not decision.replaces:
+        if bound and bound != window:
+            trace["time_bound_adjusted"] = True
+            window = bound
+            frame.historical = window != "current"
+        trace["time_window"] = window
+        if draft and (draft.window or "current") != window:
+            draft = None
+            deferred_recall = True
+        pool = grounding.select(rows, window, text, core.store.now(), provider.notes)
+    else:
+        pool = recall.eligible(rows, frame, decision, core.store.now(), provider.notes)
+        if window == "former":
+            pool = [m for m in pool if m.key not in versioned or m.status == "superseded"]
     candidates = await recall.retrieve(provider, text, frame, decision, pool, trace, expanded=True)
+    if direct_live and question and draft and reading._selection:
+        selected = draft.ids.get(reading._selection[0])
+        source = next((m for m in pool if m.id == selected and m.kind in ("preference", "note")), None)
+        if source and source not in candidates[:6]:
+            candidates = [source, *(m for m in candidates if m.id != source)][:10]
     # Deleting one of several claims can remove its dependent reflection.
     # The remaining claims still belong to their original visit.
     missing = {m.turn_id for m in candidates if m.turn_id not in dates_by_turn}
@@ -533,6 +577,8 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
         shared["personal_recall"] = reading._personal_query or bool(scores and scores[0] >= .4)
         if reading._personal_query:
             shared["requires_source"] = True
+            if direct_live and not blind:
+                shared["check_abstention"] = True
         shared["window"] = window
     if decision.note and reading._named_object:
         shared["proposal"]["named_object"] = True
@@ -651,13 +697,24 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
                     shared["proposal"]["action"] = decision.action.model_dump() if decision.action else None
                 validate(req, proposal, candidates)
             if core.preview and text and not proposal.actions and p.move == "speak":
-                decision.preview = core.preview.start(p.speech, direct(p, decision.mind))
+                ticket = draft.preview if joint else None
+                decision.preview = core.preview.start(p.speech, direct(p, decision.mind), reuse=ticket)
+                if ticket is not None:
+                    trace["preview_reused"] = decision.preview is ticket
             started = perf_counter()
             review_input = dict(shared, draft=p.model_dump())
             if joint and draft.purpose:
                 review_input["purpose"] = draft.purpose
                 trace["batch_purpose"] = draft.purpose
-            review = await provider.perform(Review, CHECK, review_input)
+            if (direct_live and joint and question and not proposal.actions
+                    and grounding.exact(reading, draft, p, review_input, candidates)):
+                # The selector and writer independently identified the same
+                # evidence and answer. No unconstrained sentence can use this.
+                review = Review(supported=True, in_character=True, authorize=True, issue="")
+                trace["review_path"] = "independent_extract"
+            else:
+                review = await provider.perform(Review, CHECK, review_input)
+                trace["review_path"] = "judge"
             trace["verify_ms"] = round((perf_counter() - started)*1000)
             if not review.authorize:
                 raise ValueError("review_unwanted")
