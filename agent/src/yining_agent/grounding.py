@@ -13,6 +13,37 @@ _NOW = re.compile(r"現在|现在|目前|如今|最新|當前|当前|後來|后�
 _QUERY = re.compile(r"[?？]|什[麼么]|哪(?:一|種|种|個|个|類|类)|幾|几|記得|记得|想得起|還記|还记")
 
 
+# Schema facets only constrain evidence. Never infer a preference, relationship
+# event or spoken answer from these labels. Unknown facets require a judge.
+_FACETS = {
+    "music": re.compile(r"音[樂乐]|[聽听]|曲風|曲风|樂曲|乐曲"),
+    "drink": re.compile(r"飲料|饮料|飲品|饮品|喝|茶|咖啡"),
+    "book": re.compile(r"書|书|讀|读|看(?:的|哪|什)|小說|小说|詩集|诗集|散文"),
+}
+
+
+def facet(text):
+    hits = [key for key, pattern in _FACETS.items() if pattern.search(text)]
+    return hits[0] if len(hits) == 1 else ""
+
+
+def property_of(record):
+    if record.kind == "preference":
+        return record.key
+    if record.report and record.report.preference:
+        return record.key.rsplit(".", 1)[-1]
+    if record.kind == "note":
+        return facet(record.value)
+    return ""
+
+
+def compatible(record, requested):
+    # Only disqualify explicit contradictions. Other evidence must still
+    # undergo the ordinary independent judge unless it passes exact().
+    actual = property_of(record)
+    return not requested or not actual or actual == requested
+
+
 def bounds(text):
     if not _QUERY.search(text):
         return ""
@@ -96,19 +127,21 @@ def exact(reading, draft, plan, packet, candidates):
     player = packet["player"]
     if re.search(r"[他她牠]|我們|我们|和我|跟我|各自|分別|分别", player):
         return False
+    requested = facet(player)
     if source.kind == "preference":
-        return (source.value == value and "我" in player and not possessive(player)
+        return (requested == source.key and source.value == value and "我" in player and not possessive(player)
                 and not any(m.report and attribution.person_key(m.report.owner) in player
                             for m in candidates))
     if source.kind != "note":
         return False
     if source.report:
         owner = attribution.person_key(source.report.owner)
-        return bool(source.report.preference and source.report.preference == value
-                    and any(len(word) >= 2 and word in player for word in _tokens(owner)))
+        return bool(requested and requested == property_of(source)
+                    and source.report.preference and source.report.preference == value
+                    and len(owner) >= 2 and owner[-2:] in player)
     # Open text is not a typed preference. The answer must be a literal
     # suffix of a witnessed assertion, not a subject or generated phrase.
-    return (not possessive(player) and source.key.startswith("topic_")
+    return (compatible(source, requested) and not possessive(player) and source.key.startswith("topic_")
             and source.key[6:] in player and source.value.count(value) == 1
             and source.value.rstrip("。！.了").endswith(value)
             and value not in packet["player"] and value not in source.key)

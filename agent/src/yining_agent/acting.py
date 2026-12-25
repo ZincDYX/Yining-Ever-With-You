@@ -403,6 +403,8 @@ async def draft(dialogue, req, trace, check):
         if direct_live:
             shared["_bound"] = bound
             scope = grounding.select(versions, bound or "current", text, now, provider.notes)
+            facet = grounding.facet(text) if not blind else ""
+            scope = [m for m in scope if grounding.compatible(m, facet)]
             scoped, _ = live.material(shared, scope, when)
             packet["_choices"] = scoped["evidence"]
             packet["_bound"] = bound
@@ -504,6 +506,9 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
             draft = None
             deferred_recall = True
         pool = grounding.select(rows, window, text, core.store.now(), provider.notes)
+        if facet:
+            trace["queried_property"] = facet
+            pool = [m for m in pool if grounding.compatible(m, facet)]
     else:
         pool = recall.eligible(rows, frame, decision, core.store.now(), provider.notes)
         if window == "former":
@@ -593,6 +598,8 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
         if updates:
             shared["proposal"]["new_facts"] = updates
     if decision.notes:
+        if direct_live and not blind:
+            shared["fresh_testimony"] = True
         shared["proposal"]["claims"] = [
             dict(owner=n.report.owner if n.report else "我", quote=n.quote,
                  preference=n.report.preference if n.report else "", change=n.operation) for n in decision.notes]

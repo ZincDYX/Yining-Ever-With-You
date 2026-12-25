@@ -208,3 +208,20 @@ def test_unattributed_guess_cannot_pass_as_uncertainty(tmp_path):
                           reply="好像是藍莓？")
         assert plan["provider"].startswith("fallback:") and trace["error"] == "review_unsupported"
         assert not records(client)
+
+
+def test_same_named_person_wrong_property_is_not_citable(tmp_path):
+    model = Direct()
+    with TestClient(create_app(tmp_path / "p.db", provider=model)) as client:
+        _, tr = ask(client, model, "我同學小瑾最喜歡喝綠茶。",
+                    reading(who="other", facts=[[0, "我同學小瑾", "綠茶", "飲料", "add"]]))
+        assert tr["operation"] == "ADD"
+        model.approvals = [json.dumps(dict(evidence_answers_question=False, expresses_uncertainty=True,
+                                          adds_claim=True, in_character=True))] * 2
+        plan, trace = ask(client, model, "小瑾喜歡聽什麼音樂？",
+                          reading(who="question", personal=True, search="音樂", pick=["e0", "綠茶"]),
+                          reply="綠茶。", refs=["e0"])
+        assert trace["queried_property"] == "music"
+        assert trace.get("review_path") != "independent_extract"
+        assert not plan["memory_refs"] and plan["provider"].startswith("fallback:")
+        assert "綠茶" not in plan["speech_before"]

@@ -547,6 +547,13 @@ async def verify(provider, packet):
     judge = provider.reviewer or provider
     checks = review_packet(packet)
     instruction = REVIEW
+    if packet.get("fresh_testimony") and proposal.get("claims") and not packet["draft"]["refs"]:
+        # An unrelated property of this person is not counterevidence to a
+        # newly stated fact. The current testimony must stand on its own.
+        checks["evidence"] = []
+        checks["recent"] = []
+        instruction += (" 這是首次陳述或更新，依 player 對照 claims 的主詞和屬性。"
+                        "原文足以支持當下的正確轉述，不能要求以前講過。新細節和錯誤歸屬仍須拒絕。")
     if (packet["proposal"].get("named_object") and checks["changes"].keys() == {"note"}
             and getattr(provider, "turn_batch", None) and checks["changes"]["note"] == packet["player"]):
         return await verify_excerpt(provider.turn_batch, packet, named=True)
