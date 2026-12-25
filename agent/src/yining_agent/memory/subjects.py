@@ -1,0 +1,41 @@
+"""Evidence boundaries and stable property names. These checks never invent a fact."""
+import re
+
+from .statements import normalize
+
+
+# In 我室友, 我 is a possessive, not the subject of the following predicate.
+# Veto only. Which claim to propose is always a model decision.
+_POSSESSIVE = re.compile(
+    r"我(?:的)?(?:室友|舍友|朋友|同[事學学桌屋]|同伴|家人|鄰居|邻居|學[長姊弟妹姐]|学[长姐弟妹]|"
+    r"表[兄弟姊妹姐哥]|堂[兄弟姊妹姐哥]|[男女]友|[男女]朋友|老師|老师|隊友|队友|"
+    r"哥哥?|姐姐?|姊姊?|弟弟?|妹妹?|爸爸?|媽媽?|妈妈?|[大二三小][哥姐弟妹])"
+)
+
+
+def possessive(line):
+    return bool(_POSSESSIVE.search(line))
+
+
+def bound_to(owner, clause):
+    """Return the literal subject span or None. Never use an isolated substring twice."""
+    if not owner.isalnum() or clause.count(owner) != 1:
+        return None
+    start = clause.index(owner)
+    end = start + len(owner)
+    if owner == "我" and (possessive(clause) or re.match(r"(?:跟|和|與|与).{1,12}(?:都|一起)", clause[end:])):
+        return None
+    if owner != "我" and (owner in ("他", "她", "別人", "對方", "我們", "我们")
+                          or re.match(r"(?:說|说|覺得|觉得|以為|以为)我", clause[end:])):
+        return None
+    return start, end
+
+
+def property_key(key):
+    """Only fold unambiguous schema aliases, never fuzzy-merge people's names."""
+    if not key.startswith("topic_"):
+        return key
+    label = normalize(key[6:])
+    if label in {"稱呼", "称呼", "暱稱", "昵称", "暱称", "暱稱設定", "綽號", "绰号"}:
+        return "topic_稱呼"
+    return key

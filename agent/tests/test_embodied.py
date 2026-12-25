@@ -1118,3 +1118,34 @@ def test_bounded_affect_can_reverse_after_many_positive_impulses(game):
     actor.read.update(feeling=feeling(joy=-8, persistence=3))
     play("有封信寄錯了")
     assert state(client)["affect"]["joy"] < high["affect"]["joy"]
+
+
+@pytest.mark.parametrize("text,owner", [
+    ("我室友小禾喜歡喝紅茶。", "我"),
+    ("我的表妹喜歡喝紅茶。", "我"),
+    ("我和室友都喜歡喝紅茶。", "我"),
+    ("小禾說我喜歡喝紅茶。", "小禾"),
+])
+def test_embedded_subject_has_no_authority_to_write(game, text, owner):
+    actor, client, play, _ = game
+    actor.read.update(claims=[claim(0, owner, "紅茶")])
+    play(text)
+    assert not [m for m in memories(client) if m["kind"] in ("note", "preference")]
+
+
+def test_unscoped_claim_cannot_make_my_roommate_me(game):
+    actor, client, play, _ = game
+    actor.read.update(change="add", fact="紅茶")
+    play("我的室友喜歡喝紅茶。")
+    assert not [m for m in memories(client) if m["kind"] in ("note", "preference")]
+
+
+def test_equivalent_labels_retire_previous_value(game):
+    actor, client, play, who = game
+    actor.read.update(change="add", subject="稱呼")
+    play("我想叫做青藤。")
+    tomorrow(client, who)
+    actor.read.update(change="update", subject="暱稱")
+    play("我現在改叫清泉了。", day=2)
+    rows = [m for m in memories(client) if m["kind"] == "note"]
+    assert len(rows) == 1 and "清泉" in rows[0]["value"] and rows[0]["supersedes_id"]

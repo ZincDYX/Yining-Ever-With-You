@@ -10,6 +10,7 @@ from .contracts import CATALOG, Data, Intent, Proposal
 from .memory import MemoryRecord, Statement, normalize
 from .memory.models import POLICY, Perspective, ReportSubject
 from .memory.statements import canonical_value
+from .memory.subjects import possessive
 from .planning import allowed, reference
 from .story import ACTIVE, norm
 
@@ -122,7 +123,7 @@ def scene(req, records, now):
                 told=stories, last_story=heard[0].value if heard else None)
 
 
-def decide(frame, req, records, now, allow_notes):
+def decide(frame, req, records, now, allow_notes, *, attributed=False):
     """Reject invented quotations, weak attribution and unobserved story callbacks."""
     result = Decision()
     text = "" if req.input.source in ("point", "gaze") else req.input.text.strip()
@@ -187,6 +188,8 @@ def decide(frame, req, records, now, allow_notes):
     if kind != "none":
         result.event = kind
     if frame.operation != "none" and frame.confidence >= .88:
+        if not attributed and possessive(text):
+            return Decision(reason="ambiguous_owners")
         if frame.preference:
             try:
                 key, value = canonical_value(frame.preference)

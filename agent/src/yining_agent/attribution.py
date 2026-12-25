@@ -7,6 +7,7 @@ from pydantic import Field, StrictInt
 from . import semantic
 from .contracts import Data
 from .memory.models import ReportSubject
+from .memory.subjects import bound_to
 from .story import norm
 
 
@@ -73,20 +74,21 @@ def resolve(read, req, frame, now, consent):
         indices.add(c.index)
         owner = c.owner
         clause = parts[c.index]
-        if not owner.isalnum() or owner not in clause or owner in ("他", "她", "別人", "對方", "我們"):
-            continue
+        span = bound_to(owner, clause)
+        if span is None:
+            return semantic.Decision(reason="ambiguous_owners")
         own = owner == "我"
-        if own and (read.speaker != "self" or clause.count("我") != 1):
+        if own and read.speaker != "self":
             continue
         if not own and (not consent or owner.startswith("你") or not person_key(owner)):
             continue
         if c.preference:
-            if c.preference not in semantic.PREFERENCES:
+            if c.preference not in semantic.PREFERENCES or c.preference in clause[span[0]:span[1]]:
                 continue
             scoped = frame.model_copy(update=dict(speaker="self", operation=c.operation,
                                                   preference=c.preference, quote=clause))
             source = req.model_copy(update=dict(input=req.input.model_copy(update=dict(text=clause))))
-            statement = semantic.decide(scoped, source, [], now, False).statement
+            statement = semantic.decide(scoped, source, [], now, False, attributed=True).statement
             if not statement.value:
                 continue
             category = statement.key

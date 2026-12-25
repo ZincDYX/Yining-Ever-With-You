@@ -14,6 +14,7 @@ from .models import (
 )
 from .retrieval import Candidate, rank
 from .statements import canonical_value, parse_statement
+from .subjects import property_key
 
 
 def _id() -> str:
@@ -181,7 +182,20 @@ class MemoryStore(Database):
         """Store only a bounded, exact player excerpt. No assistant-written biography."""
         if report and (not key.startswith("report_") or report.owner not in quote):
             raise ValueError("unattributed_note")
-        active = [m for m in self.list(db, profile) if m.kind == "note" and m.key == key]
+        key = property_key(key)
+        notes = [m for m in self.list(db, profile) if m.kind == "note"]
+        active = [m for m in notes if property_key(m.key) == key]
+        if op in ("CORRECT", "UPDATE") and not active and not report and key.startswith("topic_"):
+            # A changed model label may still contain the original literal object.
+            # Only accept a unique, exact mention present in both source utterances.
+            linked = [m for m in notes if m.key.startswith("topic_") and len(m.key[6:]) >= 2
+                      and m.key[6:] in quote and m.key[6:] in m.value]
+            if len(linked) == 1:
+                active, key = linked, property_key(linked[0].key)
+            elif linked or notes:
+                return "CLARIFY"
+        if active and report and any(not m.report for m in active):
+            return "CLARIFY"
         if any(m.value == quote for m in active):
             return "NO_OP"
         now = self.now()
@@ -199,6 +213,7 @@ class MemoryStore(Database):
                               kind="note", report=report, key=key, value=quote, content=f"{attribution}「{quote}」",
                               source_kind="reported_statement" if reported else "attributed_user_statement",
                               source_ref=turn,
+                              supersedes_id=active[0].id if active and op in ("UPDATE", "CORRECT") else None,
                               created_at=now, updated_at=now, valid_from=now, confidence=.9, importance=.75)
         _write(db, record, op, session, turn)
         return op

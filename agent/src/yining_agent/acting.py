@@ -189,6 +189,8 @@ def resolve(req, read, records, now, notes):
         topic = "".join(c for c in read.subject if c.isalnum())[:30]
         if topic:
             prefix = "moment_" if read._personal_moment else "topic_"
+            if semantic.possessive(player):
+                prefix = "report_"
             decision.note, decision.quote = prefix + topic, quote
             decision.statement = semantic.Statement(operation=read.change.upper())
     # A report by the player stays a report. A third party cannot change
