@@ -4,6 +4,8 @@ from typing import Literal
 from pydantic import Field, StrictBool, StrictInt
 
 from .contracts import Data
+from .memory.models import POLICY
+from .story import norm
 
 Event = Literal["none", "apology", "promise", "fulfillment", "breach", "betrayal",
                 "attraction", "uncertainty", "denial", "clarification", "care",
@@ -28,8 +30,12 @@ class InputAudit(Observation):
     subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
     retractions: list[StrictInt] = Field(default_factory=list, max_length=5)
     coverage: StrictBool
+    omission: str = Field(default="", max_length=600)
     mind: StrictBool
     action: StrictBool
+
+    def has_omission(self, text):
+        return not self.coverage and bool(self.omission.strip()) and self.omission in text
 
 
 class SpeechAudit(Data):
@@ -48,7 +54,8 @@ event 選 none/promise/fulfillment/breach/apology/betrayal/attraction/uncertaint
 event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear，quote 填能證明該行為的連續原文。無事件留空。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
 approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。subjects 將字串索引映射到原文主體，物件取名要填物件。
-retractions 僅列玩家明說舊說法本來就錯的索引。coverage 只檢查有無遺漏值得長期記住的新事實，問題、關係事件與已知資訊不算。
+retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
+不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。
 mind 檢查情緒和計畫符合情境、猜測未當成事實。action 檢查場景和要求支持動作。"""
 
 SPEECH = """
@@ -83,8 +90,10 @@ def speech_issue(audit, line, read, eligible):
         selected = set(read.select) & eligible.keys()
         if read.recall and (not set(audit.answers).issubset(line.refs)
                             or selected and not selected.intersection(line.refs)
-                            or not (selected or audit.answers)):
+                            or not audit.answers):
             return "missing"
+        if read.recall and not states_values(line, eligible):
+            return "unsupported"
     elif read.recall or line.refs:
         # A present-tense paraphrase can answer a recall question. Require
         # three independent selections and each literal in the actual line.
@@ -97,10 +106,10 @@ def speech_issue(audit, line, read, eligible):
 
 
 RELATION = """
-以第三方身份只看本句原話。不要補全對話。玩家本人現在對以寧做出了哪一個明確的言語行為？
-event=promise 新承諾、breach 承認未履約、fulfillment 明確履約、apology 為具體傷害致歉、betrayal 承認背叛。其他一律 none。
-承認造成傷害不等於為它道歉；若確實表示歉意，優先 apology。轉述、移情、推想、提問、單純回顧皆非新事件。
-parent 指唯一對應的未結原事件 e 編號。breach 和 fulfillment 連 open，apology 連 unresolved，無唯一對象留空。
+獨立記錄這一句帶來了什麼新資訊，不要猜測潛台詞。假設、轉述、共情、詢問、回顧已知事件填 none。
+先確定原事件 parent 和它的狀態。對於 open 的承諾，只判斷有沒有報告實際結果，履行填 fulfillment，沒有履行填 breach，沒說結果填 none。
+apology 僅當已經有 unresolved 的具體傷害，且玩家有向以寧明確表達歉意，quote 要含直接致歉的用語。敘述經過或感到自責不等於表達歉意。
+有新承諾用 promise，承認背叛用 betrayal，首次承認曾違約用 breach。找不到唯一的原事件時 parent 留空。
 agent=player/other/unclear，recipient=yining/other/unclear。quote 是證明事件的連續原文。
 {"event":"none","parent":"","agent":"unclear","recipient":"unclear","quote":""}"""
 
@@ -129,13 +138,31 @@ def consensus(read, audit, other, text):
 
 class Uncertainty(Data):
     stance: Literal["abstention", "assertion", "other"]
+    answerable: StrictBool
     quote: str = Field(max_length=135)
 
     def matches(self, line):
-        return self.stance == "abstention" and self.quote == line.speech
+        return not self.answerable and self.stance == "abstention" and self.quote == line.speech
 
 
 ABSTENTION = """
 直接核查整句。若回話只表明自己不知道、記不清或請求澄清，沒有提供候選答案、猜測、描述已知過去或聲稱對方從未告知，stance=abstention。
 一句中有任何正面或負面事實主張、暗示答案、半猜半疑，都用 assertion。其他用 other。
-quote 須逐字複製完整回話。只輸出 {"stance":"other","quote":""}。"""
+evidence 必須直接支持問題所問的人、屬性和時間才算 answerable=true。僅有相關詞彙不足以回答。
+quote 須逐字複製完整回話。只輸出 {"answerable":false,"stance":"other","quote":""}。"""
+
+
+def states_values(line, eligible):
+    """A reference to an entity does not prove a different property of it."""
+    text = norm(line.speech)
+    for handle in line.refs:
+        record = eligible.get(handle)
+        if record is None:
+            return False
+        value = record.get("value")
+        if not value:  # Event excerpts and scene observations are free text.
+            continue
+        if norm(value) not in text and not any(
+                canonical == value and norm(alias) in text for alias, canonical in POLICY.aliases.items()):
+            return False
+    return True

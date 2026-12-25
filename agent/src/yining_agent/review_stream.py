@@ -17,8 +17,9 @@ async def finish(*tasks):
 class ReviewStream:
     """An early verdict is reusable only for the exact final projection."""
 
-    def __init__(self, fields, check):
+    def __init__(self, fields, check, *, aliases=None):
         self.fields = fields
+        self.aliases = aliases or {}
         self.check = check
         self.early = self.task = None
 
@@ -36,7 +37,12 @@ class ReviewStream:
             data = json.loads(text + "}")
         except ValueError:
             return
-        if isinstance(data, dict) and self.fields <= data.keys():
+        if not isinstance(data, dict):
+            return
+        for source, target in self.aliases.items():
+            if source in data and target not in data:
+                data[target] = data[source]
+        if self.fields <= data.keys():
             self.early = projection(data, self.fields)
             self.task = asyncio.create_task(self.check(self.early))
 

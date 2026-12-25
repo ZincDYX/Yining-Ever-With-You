@@ -41,6 +41,10 @@ def decode(raw, trace):
     data = json.loads(raw)
     if not isinstance(data, dict):
         raise ValueError("invalid_reading")
+    if "new_facts" in data:
+        if "facts" in data and data["facts"] != data["new_facts"]:
+            raise ValueError("invalid_reading")
+        data["facts"] = data.pop("new_facts")
     data = {k: v for k, v in data.items() if k in Reading.model_fields}
     for key in ("day", "reliability", "plan", "feeling", "appraisal"):
         items = data.get(key)
@@ -89,7 +93,7 @@ day 是第幾次見面。until 是新版本開始的日期，不含該次。不�
 READ = BOUNDARY + """
 你是場記，從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。不要代答。情緒只評估以寧。格式如下，填滿欄位。
 格式示意，實際數值與類別依資料選擇，所有鍵必填。
-{"facts":[],"appraisal":[0,0,0,0,0,0,0,0],"feeling":[0,0,0,0,0,0,0,0],"reliability":0,
+{"new_facts":[],"appraisal":[0,0,0,0,0,0,0,0],"feeling":[0,0,0,0,0,0,0,0],"reliability":0,
 "action":"none","target":"","page":"none","plan":["none","","","",0],
 "who":"self","event":"none","link":"","confidence":0.97,"recall":false,"select":[],"period":"current","day":0,"mind":["","",""]}
 照鍵順序只填必要資訊，格式緊湊。
@@ -97,11 +101,11 @@ READ = BOUNDARY + """
 若是玩家本人的承諾、失約或道歉，who 用 self，事件依本次言語行為分類。link 須為既有的 e 代號或空字串。
 第三人的習慣資訊用 other，兩位同名但身分不同的人必須分開建立，不能當成更正或澄清。原文主詞必須包含身分和人名，不能用玩家自己代替，不能將身分塞進屬性。
 who 是 self/other/question/unclear/hypothetical/sensor。普通生活陳述、改名、提問都用 event=none。
-facts 逐條保存明確且值得長期記住的生活資訊與變化，不能遺漏主詞或值。每條是五格陣列
+new_facts 只讀 player 這一句，提取本輪新增的具體愛好、人物、物件屬性、命名、狀態或變化。沒有就填 []。禁止把 evidence 或 recent 抄進 new_facts。每條是五格陣列
 [原文主體,穩定的屬性名稱,值的原文,操作,舊版本e編號或空字串]。
 玩家自身偏好用「我」，親友用包含身分和姓名的完整原文，物件以其名詞作主體。專名屬性固定為「名稱」。每項資訊只提一種表述，不拆成重複屬性。屬性與值分開，避免用值當屬性。
 屬性具體到領域，偏好的值只填實體，不要帶動詞。命名關係的主體是被命名的那件物品或作品，絕對不可填取名的人。名詞取最短且可識別的原文。主體優先填物件本身。只有主體和屬性都相同才沿用目前e編號。操作 add/update/temporary/correct，只有明說先前講錯才 correct。
-事實必須有原文，不從問題、劇情、假設或否定推論。關係事件本身不作 facts。當前輸入之外的歷史不能提取成新 facts。
+事實必須有原文，不從問題、劇情、假設或否定推論。關係事件本身不作 new_facts。問句不產生 new_facts。
 recall=true 表示要查玩家、親友或過去經歷，select 列出解答需要的 e 編號，未知留空。
 非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 現況、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。單純問以前提過的資訊不表示已換過版本，未改變仍選 current。
 event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/recall/forgot/mistake。
@@ -158,7 +162,7 @@ def same_subject(left, right):
         return True
     if min(len(a), len(b)) < 4 or a[-2:] != b[-2:]:
         return False
-    role_a, role_b = (re.sub(r"(?:的|[這那][位個名])+$", "", x[:-2]) for x in (a, b))
+    role_a, role_b = (re.sub(r"(?:的|[這那][位個名])+$", "", x[:-2].removeprefix("們")) for x in (a, b))
     return len(role_a) >= 2 and role_a == role_b
 
 
@@ -278,7 +282,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
     statuses = ["ambiguous" if s == "confirmed" and not next(unique) else s for s in statuses]
     decision.accepted = tuple(f for f, key in zip(facts, keys, strict=True) if keys.count(key) == 1)
     trace["claims"] = statuses
-    if not verdict.coverage:
+    if verdict.has_omission(text):
         trace["incomplete_input"] = True
     if read.event != "none" or verdict.event != "none":
         trace["event_check"] = "verified" if verdict.confirms(read, text) else "disagreement"

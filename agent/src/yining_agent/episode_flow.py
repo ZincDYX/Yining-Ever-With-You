@@ -197,7 +197,7 @@ def input_check(judge, packet, trace):
     def check(candidate):
         return audit(judge, adjudication.INPUT, perspective.input_review(packet, candidate),
                      InputAudit, trace, "input_review_ms")
-    return ReviewStream(perspective.INPUT_FIELDS, check)
+    return ReviewStream(perspective.INPUT_FIELDS, check, aliases={"new_facts": "facts"})
 
 
 async def reviewed_line(core, judge, base, trace, reading, previous=None):
@@ -249,7 +249,7 @@ class InputLane:
         decision = self.authorize(read, verdict, trace)
         retain(confirmed, self.book, decision)
         gaps = ("unbound", "ambiguous", "unconfirmed")
-        incomplete = (not verdict.coverage or trace.get("invalid_claims")
+        incomplete = (verdict.has_omission(self.reader["player"]) or trace.get("invalid_claims")
                       or any(s in gaps for s in trace["claims"]))
         retryable = self.notes and self.reader["player"] and not trace.get("reading_retry_field")
         if retryable and (incomplete or trace.get("mind_rejected")):
@@ -261,7 +261,7 @@ class InputLane:
                                        "\n重新依 player 原話提取。每一組的主詞和值都是現在原文的連續字串，"
                                        "親友用整個稱呼。一個事實只保留一個版本。不要重複或添加背景。")
                 second = await retry.resolve(new)
-            if second.coverage:
+            if not second.has_omission(self.reader["player"]):
                 details = {}
                 revised = self.authorize(new, second, details)
                 if ((decision.event, decision.parent) == (revised.event, revised.parent)
@@ -276,8 +276,8 @@ class InputLane:
         return read, decision
 
 
-async def check_abstention(judge, text, line, trace):
-    view = dict(玩家原話=text, 回話=line.speech)
+async def check_abstention(judge, text, line, eligible, trace):
+    view = dict(玩家原話=text, 回話=line.speech, evidence=perspective.views(eligible))
     result = await audit(judge, adjudication.ABSTENTION, view, adjudication.Uncertainty,
                          trace, "stance_review_ms")
     return result.matches(line)
@@ -334,8 +334,8 @@ async def run(dialogue, req, trace, confirmed):
             eligible = eligible_packet(packet, book, read)
             issue = adjudication.speech_issue(verdict, line, read, eligible)
             if (issue in ("unsupported", "missing") and read.recall and not line.refs
-                    and not ((set(read.select) | set(verdict.answers)) & eligible.keys())
-                    and await check_abstention(judge, packet["player"], line, trace)):
+                    and not (set(read.select) & set(verdict.answers) & eligible.keys())
+                    and await check_abstention(judge, packet["player"], line, eligible, trace)):
                 trace["abstention_verified"] = True
                 issue = ""
         if not issue and (ambient or not read.recall) and line.speech and (
@@ -356,5 +356,6 @@ async def run(dialogue, req, trace, confirmed):
             selected = read.select + (verdict.answers if verdict else [])
             requested = {h: scoped[h] for h in selected if h in scoped}
             correction.update(recent=[], earlier=[], evidence=requested or scoped,
-                              revision="重看玩家原話。回答對方時，以寧稱對方為你。沒有對應證據只說不清楚。")
+                              revision="核對所問的人、屬性和時段，只有話題相似並不足夠。若直接回答事實，"
+                                       "使用記錄的值；無對應證據只說自己不清楚，別斷言從未告知。")
         line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket)

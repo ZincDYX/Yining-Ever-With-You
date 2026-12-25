@@ -1,5 +1,6 @@
 """Use the HTTP boundary for acceptance tests. No private player material."""
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,7 @@ from yining_agent.review_stream import ReviewStream
 def test_abstention_is_about_the_whole_utterance(stance, match, blocked):
     with app() as (c, model):
         line = "我想不起來了。" if not blocked else "好像是三樓，我想不起來了。"
-        model.stance = dict(stance=stance, quote=line if match else "我想不起來了。")
+        model.stance = dict(stance=stance, answerable=False, quote=line if match else "我想不起來了。")
         tr, _, _ = ask(c, model, "我爸住幾樓？", who="question", recall=True,
                        spoken=line, grounded="unsupported", verdict="unsupported")
         assert bool(tr["error"]) == blocked
@@ -142,3 +143,39 @@ def test_present_claim_cannot_discard_an_invalid_reference():
     with app() as (c, model):
         tr, _, _ = ask(c, model, "晚餐吃麵好不好？", refs=["e999"])
         assert tr["error"] == "review_time"
+
+
+@pytest.mark.parametrize("omission,expected", [("", False), ("不存在的文字", False), ("陶藝", True)])
+def test_only_grounded_omissions_justify_reextracting_a_turn(omission, expected):
+    with app() as (c, model):
+        model.secondary = dict(coverage=False, omission=omission)
+        tr, _, _ = ask(c, model, "我一直想學陶藝。")
+        assert bool(tr.get("coverage_retry")) == expected
+
+
+def test_auditor_must_not_certify_abstention_when_evidence_answers():
+    line = SimpleNamespace(speech="這個我不記得。")
+    verdict = adjudication.Uncertainty(stance="abstention", quote=line.speech, answerable=True)
+    assert not verdict.matches(line)
+
+
+def test_new_facts_alias_has_one_unambiguous_meaning():
+    packet = dict(who="other", event="none", confidence=1, recall=False,
+                  new_facts=[["建築師", "姓氏", "簡", "add", ""]],
+                  appraisal=[0] * 8, feeling=[0] * 8, reliability=0)
+    assert episodes.decode(json.dumps(packet), {}).facts[0][:3] == ("建築師", "姓氏", "簡")
+    with pytest.raises(ValueError):
+        episodes.decode(json.dumps(dict(packet, facts=[])), {})
+
+
+@pytest.mark.parametrize("speech,answers,issue", [
+    ("是木製的。", ["e1"], ""),
+    ("是木製的。", [], "missing"),
+    ("你說有兩百公分。", ["e1"], "unsupported"),
+])
+def test_citation_of_one_field_is_not_evidence_for_another(speech, answers, issue):
+    audit = adjudication.SpeechAudit(grounded="memory", roles="aligned", answers=answers, speech="ok")
+    read = SimpleNamespace(recall=True, select=["e1"])
+    line = SimpleNamespace(speech=speech, refs=["e1"])
+    eligible = {"e1": dict(subject="櫃子", attribute="材質", value="木製")}
+    assert adjudication.speech_issue(audit, line, read, eligible) == issue
