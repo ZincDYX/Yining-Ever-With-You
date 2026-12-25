@@ -24,7 +24,7 @@ def defaults():
         return dict(model=os.environ["YINING_MODEL"], key=os.getenv("YINING_API_KEY", ""),
                     url=os.getenv("YINING_BASE_URL") or os.getenv("YINING_CHAT_URL", ""),
                     legacy_limit=os.getenv("YINING_LEGACY_LIMIT") == "1",
-                    output=os.getenv("YINING_OUTPUT", "json_object"))
+                    output=os.getenv("YINING_OUTPUT", "live"))
     if LOCAL.is_file():
         return dict(model=json.loads(LOCAL.read_bytes())["model"], key="", url=URL,
                     legacy_limit=True, output="json_schema")

@@ -253,10 +253,13 @@ def authorize(req, read, verdict, book, trace, consent, now):
         # A literal value may have been extracted with a vague grammatical
         # subject. Require a second span grounded in the same utterance.
         subject = verdict.subjects.get(str(i), "")
-        if (subject and subject != "我" and subject in text and len(subject) <= 40
-                and item[0] == "我" and item[2] not in subject):
-            item = (subject, *item[1:])
-        fact = assertion(item, text, book)
+        conflict = False
+        if subject and subject in text and len(subject) <= 40 and item[2] not in subject:
+            if item[0] == "我" and subject != "我":
+                item = (subject, *item[1:])
+            elif not same_subject(subject, item[0]):
+                conflict = True
+        fact = None if conflict else assertion(item, text, book)
         if not confident or semantic.AMBIGUOUS.search(text):
             statuses.append("confidence")
         elif read.who not in ("self", "other"):

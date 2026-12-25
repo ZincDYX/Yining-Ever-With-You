@@ -127,3 +127,18 @@ def test_stream_cancellation_joins_the_pending_critic():
                 await review.consume(pieces())
         assert complete.is_set()
     asyncio.run(run())
+
+
+def test_inconsistent_explicit_owners_cannot_cross_write():
+    with app() as (c, model):
+        model.secondary = {"subjects": {"0": "鄰居欣欣"}}
+        tr, _, _ = ask(c, model, "學伴欣欣喜歡滑雪，鄰居欣欣愛重訓。",
+                       who="other", facts=[["學伴欣欣", "運動", "重訓", "add", ""]])
+        assert tr["claims"] == ["unbound"] and tr["coverage_retry"]
+        assert not any(m.get("binding") for m in memories(c))
+
+
+def test_present_claim_cannot_discard_an_invalid_reference():
+    with app() as (c, model):
+        tr, _, _ = ask(c, model, "晚餐吃麵好不好？", refs=["e999"])
+        assert tr["error"] == "review_time"
