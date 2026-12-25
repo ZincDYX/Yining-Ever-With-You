@@ -143,11 +143,13 @@ async def assess(model, base, book, read, p, trace):
                   intentions=base["continuity"]["opportunities"], input=read.model_dump(),
                   eligible=list(eligible_packet(base, book, read)), draft=p.model_dump() if p else None)
     try:
+        system = episodes.REVIEW
         for attempt in range(2):
-            data = await request(model, episodes.REVIEW, review, 200)
+            data = await request(model, system, review, 200)
             try:
                 return episodes.Judgment.model_validate_json(data)
             except ValidationError:
+                system += "\n請重判，event 是事件代號，speech 是核驗代號。請逐欄核對型別。"
                 trace["invalid_judgment"] = True
                 if attempt:
                     raise ValueError("invalid_judgment") from None
@@ -208,7 +210,13 @@ async def run(dialogue, req, trace, confirmed):
     card.pop("motive", None)
     card["author"] = {k: author[k] for k in ("meeting", "turning", "past", "repair") if k in author}
     base = dict(packet, character=card, avoid_phrasing=avoid)
-    reader = dict(packet, limits=card["limits"], identity=card["identity"])
+    # Exclude authored examples and dialogue filler from the input analyst.
+    # The actor still receives the full bounded conversation and character.
+    reader = dict(player=packet["player"], evidence=book.evidence,
+                  day=book.day, source=packet["scene"]["source"],
+                  recent=packet["recent"][-2:], state=packet["state"],
+                  continuity=packet["continuity"], senses=packet["scene"]["senses"],
+                  objects=packet["scene"]["objects"], pointing=packet["scene"].get("pointing"))
     # The speech request has no authority to change memory. A transport or schema
     # failure there still allows independent verification of the input.
     voice = asyncio.create_task(perform(model, base, trace))
@@ -229,15 +237,23 @@ async def run(dialogue, req, trace, confirmed):
     decision = episodes.authorize(req, read, verdict, book, trace, packet["notes"], now)
     confirmed.decision = input_only(decision)
     confirmed.evidence = tuple(book.handles.values())
-    if (not verdict.coverage or trace.get("invalid_claims")) and packet["notes"] and packet["player"] and not trace.get("reading_retry_field"):
+    gaps = ("unbound", "ambiguous", "unconfirmed")
+    incomplete = (not verdict.coverage or trace.get("invalid_claims")
+                  or any(s in gaps for s in trace["claims"]))
+    if incomplete and packet["notes"] and packet["player"] and not trace.get("reading_retry_field"):
         trace["coverage_retry"] = True
-        new = await read_input(model, reader, trace, "\n漏了明確自述。重讀輸入，給完整事實，別從既有紀錄補。")
+        repair = dict(reader, recent=[], invalid=trace["claims"])
+        new = await read_input(model, repair, trace,
+                               "\n重新依 player 原話提取。每一組的主詞和值都是現在原文的連續字串，"
+                               "親友用整個稱呼。一個事實只保留一個版本。不要重複或添加背景。")
         second = await assess(judge, base, book, new, line, trace)
         if second.coverage:
-            revised = episodes.authorize(req, new, second, book, trace, packet["notes"], now)
+            details = {}
+            revised = episodes.authorize(req, new, second, book, details, packet["notes"], now)
             if ((not decision.event or (decision.event, decision.parent) == (revised.event, revised.parent))
                     and (not decision.mind or revised.mind)
                     and set(decision.accepted).issubset(revised.accepted)):
+                trace.update(details)
                 read, verdict, decision = new, second, revised
                 confirmed.decision = input_only(decision)
                 trace.pop("incomplete_input", None)

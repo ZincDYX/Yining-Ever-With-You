@@ -96,7 +96,8 @@ def directory(db, profile, rows, query, day, consent, now):
         data = dict(day=row.day or days.get(row.turn_id, 0), status=row.status)
         if row.binding:
             b = row.binding
-            data.update(subject=b.subject, attribute=b.attribute, value=b.literal, until=b.until)
+            data.update(subject=b.subject, owner="玩家本人" if identity(b.subject) == "我" else identity(b.subject),
+                        attribute=b.attribute, value=b.literal, until=b.until)
         else:
             data["source"] = attribution.described(row)
         evidence[handle] = data

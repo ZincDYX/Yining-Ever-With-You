@@ -33,7 +33,8 @@ def fact_status(trace):
         parts.append("解读可能不完整")
     if trace.get("invalid_claims"):
         parts.append("部分事实格式异常")
-    labels = {"unbound": "未找到原文依据", "ambiguous": "归属有歧义", "unconfirmed": "未确认",
+    labels = {"confidence": "置信不足", "scope": "非明确陈述",
+              "unbound": "未找到原文依据", "ambiguous": "归属有歧义", "unconfirmed": "未确认",
               "consent": "未授权生活摘录", "ADD": "新增", "UPDATE": "更新", "CORRECT": "更正",
               "CLARIFY": "需要澄清", "NO_OP": "未变化", "CONSENT": "未授权生活摘录"}
     codes = trace.get("claims", []) + trace.get("fact_results", [])

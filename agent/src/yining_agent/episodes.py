@@ -39,10 +39,11 @@ class Reading(Data):
 
 class Judgment(Data):
     facts: list[StrictInt]
-    event: StrictBool
+    event: str = Field(max_length=32)
     mind: StrictBool
     action: StrictBool
     coverage: StrictBool
+    retractions: list[StrictInt] = Field(default_factory=list, max_length=5)
     grounded: Literal["present", "memory", "unknown", "unsupported"] = "present"
     speech: Literal["ok", "owner", "time", "unsupported", "ooc", "echo", "missing", "premature"]
 
@@ -76,6 +77,11 @@ def decode(raw, trace):
             data["facts"] = [f for i, f in enumerate(data["facts"]) if i not in bad_items]
         for detail in defects:
             field = detail["loc"][0] if detail["loc"] else ""
+            if field == "reliability":
+                # A malformed confidence in reliability cannot justify a trust change.
+                data[field] = 0
+                trace["ignored_optional"] = field
+                continue
             if field == "facts" and bad_items and len(detail["loc"]) > 1:
                 continue
             if field not in ("plan", "mind", "action", "target", "page", "select", "link"):
@@ -94,27 +100,32 @@ day 是第幾次見面。until 是新版本開始的日期，不含該次。不�
 
 READ = BOUNDARY + """
 從沈以寧的立場判讀 player 的這一次輸入。不要代答。格式如下，填滿欄位。
+格式示意，實際數值與類別依資料選擇，所有鍵必填。
 {"who":"self","event":"none","link":"","confidence":0.97,"facts":[],"recall":false,"select":[],"period":"current","day":0,
 "appraisal":[0,0,0,0,0,0,0,0],"feeling":[0,0,0,0,0,0,0,0],"reliability":0,"mind":["","",""],
 "action":"none","target":"","page":"none","plan":["none","","","",0]}
+先讀 player。confidence 為對解讀的把握 (0 到 1)，明確陳述高於 0.95。不可挪用對未來是否成真的信心。
+若是玩家本人的承諾、失約或道歉，who 用 self，事件依本次言語行為分類。link 須為既有的 e 代號或空字串。
+第三人的習慣資訊用 other，兩位同名但身分不同的人必須分開建立，不能當成更正或澄清。原文主詞必須包含身分和人名，不能用玩家自己代替，不能將身分塞進屬性。
 who 是 self/other/question/unclear/hypothetical/sensor。普通生活陳述、改名、提問都用 event=none。
 facts 逐條保存明確且值得長期記住的生活資訊與變化，不能遺漏主詞或值。每條是五格陣列
 [原文主體,穩定的屬性名稱,值的原文,操作,舊版本e編號或空字串]。
-玩家自身偏好用「我」，親友用包含身分和姓名的完整原文，物件以其名詞作主體。屬性與值分開，避免用值當屬性。
-屬性具體到領域，偏好的值只填實體，不要帶動詞。主體優先填物件本身，沿用現有主體、屬性與目前e編號。操作 add/update/temporary/correct，只有明說先前講錯才 correct。
+玩家自身偏好用「我」，親友用包含身分和姓名的完整原文，物件以其名詞作主體。專名屬性固定為「名稱」。每項資訊只提一種表述，不拆成重複屬性。屬性與值分開，避免用值當屬性。
+屬性具體到領域，偏好的值只填實體，不要帶動詞。主體優先填物件本身。只有主體和屬性都相同才沿用目前e編號。操作 add/update/temporary/correct，只有明說先前講錯才 correct。
 事實必須有原文，不從問題、劇情、假設或否定推論。關係事件本身不作 facts。當前輸入之外的歷史不能提取成新 facts。
 recall=true 表示要查玩家、親友或過去經歷，select 列出解答需要的 e 編號，未知留空。
-period 為 current 現況、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。
+非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 現況、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。
 event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/recall/forgot/mistake。
 重提往事不算新事件。最後三項只用於已介紹的房內物件。link 是針對的那件未完成約定或傷害之 e 編號，語意有歧義留空。
 appraisal 八整數 0 到 9 為相關性、利弊（-9 至9）、確定度、責任、能否應對、強度、威脅、掩飾。
 feeling 八整數 -9 到9 是此刻喜悅、憤怒、悲傷、焦慮、平靜的變化，延續度（0到9）、靠近感、釋然。
-reliability 是對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。考慮未解事件、先前的感受、意圖與關係。
+reliability 必須是單一整數，表示對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。考慮未解事件、先前的感受、意圖與關係。
 mind 是當下主觀猜測、意願、未解的問題，各一句極短的摘要。不要輸出推理過程。
 plan 是以寧自己的下一步 [none/propose/defer/drop/pursue,已有g編號,具體意圖,可行時機,最早約會日]。
 值得主動做才 propose，不要重複建立。pursue 表示本輪實際說出、問起或執行，若時機不對可 defer 或 drop。
 action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。只有明確要求才改電源。
-page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。"""
+page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
+無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都是有八個整數的陣列。"""
 
 SPEAK = BOUNDARY + """
 你是沈以寧。以第一人稱用台灣日常口語和眼前的戀人說話。根據你此刻的在意、之前還沒解決的事、打算和對方的語氣決定怎麼接。
@@ -122,8 +133,10 @@ SPEAK = BOUNDARY + """
 避免只複誦名詞、總是反問、說已經記住、心理諮商腔、旁白或講解規則。親疏和遲疑用停頓、眼神與聲線表現。
 過往事實只引用所問的人、物和時段。refs 必須是字串陣列如 ["e1"]。既有事實未改變的留在 active，舊版是 superseded。
 不可用同名另一個人。無對應證據就坦白不清楚，不猜。問題問已改變的以前狀況時只回答過去的值。
-提到今天剛說的話不用引用。別宣稱動作已成功。想像、規劃和事實要分清，未完成的事不要自稱做過。
+同一輪的玩家原話不用引用。player 裡的我就是你眼前的對方；回答時一定轉成「你」。回憶不靠你親眼見過，對方以前告訴過你的資訊就足夠。
+有人物或物件事實就優先給準確、簡短的回應。不要每次都從語氣詞開始，不加無關的追問，不要提及未被問到的其他人。別宣稱動作已成功。想像、規劃和事實要分清，未完成的事不要自稱做過。
 環境輸入沒有玩家台詞。依時機自行決定等待、注視、移動、邀請或搭話。若選擇主動推進 g 計畫，在 task 填編號。
+新介紹的同名人物只要身分不同就視為不同的人，不能混用或自稱記錯。
 只接 player 的當下話題。不要自動招待、重播開場、憑空補上誰取的名字或理由，不推測他人個性。只在相關時用房間資訊。文字對話 move=speak。ambient 時可 offer，感知時可 wait/watch 並留空 speech。
 {"speech":"完整口語","refs":[],"tone":"gentle","face":"neutral","gesture":"none","gaze":"player","movement":"stay","move":"speak","strength":0.55,"task":""}
 tone gentle/fond/soft/bright/questioning/relieved/clinging/still/serious
@@ -132,8 +145,12 @@ movement stay/follow/approach/bed。"""
 
 REVIEW = BOUNDARY + """
 獨立審核各欄，輸入的判定不能取決於台詞好壞。只回答
-{"facts":[],"event":false,"mind":true,"action":false,"coverage":true,"grounded":"present","speech":"ok"}
+{"facts":[],"retractions":[],"event":"none","mind":true,"action":false,"coverage":true,"grounded":"present","speech":"ok"}
+speech 僅限一個核驗代碼 ok/owner/time/unsupported/ooc/echo/missing/premature，禁止抄寫台詞。
+先核對 player 和 input，再看 draft。event 必須輸出已確認的 input.event 原代號，不成立用 none。
+玩家現在作出的承諾足以成立 promise，不需要等到履行。breach 是玩家現在承認違約。apology 是對指定傷害的道歉，不表示已經原諒。
 facts 是輸入明確支持的每條候選的索引（從0開始）。逐項核對主體、屬性、值、既有連結和改口。只核對原話，不要因為台詞錯而否定正確的陳述。
+retractions 僅列出玩家明確說舊說法原本就是錯誤的索引。後來改變意願或名稱不屬於撤回。
 coverage 表示沒有漏掉可保存的新生活事實。event 表示這次確實有該關係事件，若需連結必須核對同一件事。不要因為玩家重提就判他再次失約。
 mind 代表情緒變化和計畫符合情境且沒有把猜測當真，action 代表場景、物件、手勢或要求支持該動作。
 grounded 判定回答中是否有聲稱記得的事或玩家資料。memory=所述有證據，必須有引用；unknown=沒有證據且台詞明確表示不確定；
@@ -149,16 +166,26 @@ def clean(value, limit=90):
 
 def assertion(item, text, book):
     subject, key, value, operation, handle = item
+    # An addition has no predecessor. The ledger will still reject an active
+    # conflicting value. Never connect homonyms through a speculative handle.
+    if operation == "add":
+        handle = ""
     prior = book.handles.get(handle)
     if (not subject or not key or not value or len(subject) > 40 or len(key) > 40 or len(value) > 96
             or not acting.safe_text(key) or value not in text or value == subject
             or not identity(subject) or (handle and (not prior or prior.status != "active"))):
         return None
     if subject not in text:
-        return None
+        # A descriptive role prefix is not part of the quoted subject.
+        original = subject.removeprefix("玩家").removeprefix("的")
+        if len(original) < 2 or original not in text:
+            return None
+        subject = original
     clauses = re.split(r"[，,。；;！？!?]", text)
     if subject == "我" and possessive(text) and not any(
             "我" in c and not possessive(c) and value in c for c in clauses):
+        return None
+    if subject != "我" and value in subject:
         return None
     if prior and prior.binding:
         if identity(subject) != identity(prior.binding.subject):
@@ -209,6 +236,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
     sensor = req.input.source in ("ambient", "point", "gaze")
     decision = semantic.Decision(embodied=True, episode=True)
     statuses = []
+    trace["input_scope"] = read.who
     if not acting.safe_text(text) or (req.input.confidence is not None and req.input.confidence < .7):
         decision.reason = "unreliable_input"
         return decision
@@ -220,8 +248,15 @@ def authorize(req, read, verdict, book, trace, consent, now):
     confident = read.confidence >= .88 and not sensor and not semantic.AMBIGUOUS.search(text)
     facts = []
     for i, item in enumerate(read.facts):
+        if item[3] == "correct" and i not in verdict.retractions:
+            # An update preserves history. Erasing it requires both readings.
+            item = (*item[:3], "update", item[4])
         fact = assertion(item, text, book)
-        if not confident or i not in verdict.facts or read.who not in ("self", "other"):
+        if not confident:
+            statuses.append("confidence")
+        elif read.who not in ("self", "other"):
+            statuses.append("scope")
+        elif i not in verdict.facts:
             statuses.append("unconfirmed")
         elif not fact or (read.who == "other" and fact.subject == "我"):
             statuses.append("unbound")
@@ -237,7 +272,9 @@ def authorize(req, read, verdict, book, trace, consent, now):
     trace["claims"] = statuses
     if not verdict.coverage:
         trace["incomplete_input"] = True
-    if confident and verdict.event and read.who == "self" and read.event != "none":
+    if read.event != "none":
+        trace["event_check"] = ("verified" if verdict.event == read.event else "disagreement")
+    if confident and verdict.event == read.event and read.who == "self" and read.event != "none":
         kind = read.event
         parent = agenda.parent_for(kind, read.link, book.handles, book.events)
         if kind in semantic.STORY_EVENTS:

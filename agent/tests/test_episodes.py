@@ -64,7 +64,7 @@ def ask(c, m, text, *, day=1, event="none", link="", facts=(), spoken="我聽到
     m.input.update(update or {})
     m.line = dict(speech=spoken, refs=list(refs), move=move, tone="soft", face="neutral",
                   strength=.5, gesture="nod", gaze="player", movement="stay", task=task)
-    m.review = dict(facts=list(range(len(facts))) if approved else [], event=approved, mind=approved,
+    m.review = dict(facts=list(range(len(facts))) if approved else [], event=event if approved else "none", mind=approved,
                     speech=verdict, action=approved, coverage=True, grounded=grounded)
     res = c.post("/v1/turns", json=req, headers={"Accept": "application/x-ndjson"})
     assert res.status_code == 200, res.text
@@ -261,3 +261,53 @@ def test_writer_transport_failure_cannot_erase_confirmed_input():
         tr, _, _ = ask(c, m, "新歌叫做大潮。", facts=[["新歌", "名字", "大潮", "add", ""]])
         assert tr["phase"] == "input_only" and tr["fact_results"] == ["ADD"]
         assert tr["error"] == "timeout" and not any(r["kind"] == "episode" for r in memories(c))
+
+
+def test_unrelated_predecessor_cannot_cross_bind_a_new_entity():
+    with app() as (c, m):
+        ask(c, m, "舍友喬恩喜歡橘色。", who="other", facts=[["舍友喬恩", "顏色", "橘色", "add", ""]])
+        tr, _, _ = ask(c, m, "同事喬恩喜歡白色。", who="other",
+                       facts=[["同事喬恩", "顏色", "白色", "add", "e0"]])
+        assert tr["fact_results"] == ["ADD"]
+        records = [x for x in memories(c) if x.get("binding")]
+        assert len({x["binding"]["entity"] for x in records}) == 2
+        assert all(not x["supersedes_id"] for x in records)
+
+
+def test_wrongly_proposed_retraction_needs_independent_agreement():
+    with app() as (c, m):
+        ask(c, m, "哨子叫清晨。", facts=[["哨子", "名稱", "清晨", "add", ""]])
+        tr, _, _ = ask(c, m, "哨子換名叫清風。", facts=[["哨子", "名稱", "清風", "correct", "e0"]])
+        assert tr["fact_results"] == ["UPDATE"]
+
+
+def test_failed_subject_is_reinterpreted_in_isolation():
+    with app() as (c, m):
+        initial = m._complete
+
+        async def repair(job):
+            if job["messages"][0]["content"].startswith(episodes.READ) and "invalid" in job["messages"][1]["content"]:
+                m.input["facts"] = [["同事芝芝", "球類", "排球", "add", ""]]
+                m.input["who"] = "other"
+            return await initial(job)
+
+        m._complete = repair
+        tr, _, _ = ask(c, m, "我的同事芝芝喜歡排球。", facts=[["我", "球類", "排球", "add", ""]])
+        assert tr["coverage_retry"] and tr["fact_results"] == ["ADD"]
+        assert next(x for x in memories(c) if x.get("binding"))["binding"]["subject"] == "同事芝芝"
+
+
+def test_no_affect_fabricated_if_only_objective_event_approved():
+    with app() as (c, m):
+        initial = m._complete
+
+        async def event_only(job):
+            m.review["mind"] = False
+            return await initial(job)
+
+        m._complete = event_only
+        before = state(c)
+        ask(c, m, "我承認我背叛了你。", event="betrayal")
+        assert any(x["value"] == "betrayal" for x in memories(c))
+        assert state(c)["relationship"] == before["relationship"]
+        assert state(c)["affect"] == before["affect"]
