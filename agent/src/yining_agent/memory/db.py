@@ -49,6 +49,23 @@ def migrate(db: sqlite3.Connection) -> None:
         db.execute("INSERT INTO mem_schema VALUES (?)", (n,))
 
 
+class Transaction(sqlite3.Connection):
+    """Parsed values live only as long as this connection, including during previews."""
+
+    def records(self, rows, validate):
+        if not hasattr(self, "_parsed"):
+            self._parsed = {}
+        # Query SQLite every time. total_changes does not rewind after ROLLBACK TO.
+        for (payload,) in rows:
+            if payload not in self._parsed:
+                self._parsed[payload] = validate(payload)
+            yield self._parsed[payload]
+
+    def close(self):
+        self._parsed = {}
+        super().close()
+
+
 class Database:
     def __init__(self, path: str | Path, clock: Clock | None):
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -76,7 +93,8 @@ class Database:
         return stamp.astimezone(timezone.utc)
 
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path, timeout=5, isolation_level=None, uri=self._memory)
+        db = sqlite3.connect(self.path, timeout=5, isolation_level=None, uri=self._memory,
+                             factory=Transaction)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA secure_delete=ON")

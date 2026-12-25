@@ -8,7 +8,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from uuid import uuid4
 
-from .db import Database
+from .db import Database, Transaction
 from .models import (
     POLICY, Clock, EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode, ObservedEvent, Statement,
 )
@@ -70,19 +70,25 @@ class MemoryStore(Database):
             "SELECT payload FROM mem_records WHERE profile_id=? ORDER BY rowid DESC",
             (profile_id,),
         )
+        if isinstance(db, Transaction):
+            return list(db.records(rows, MemoryRecord.model_validate_json))
         return [MemoryRecord.model_validate_json(row[0]) for row in rows]
 
     def list(self, db: Connection, profile_id: str, history: bool = False) -> list[MemoryRecord]:
         """List records newest first. History includes invalid items for the editor only."""
-        self.expire(db, profile_id)
-        return [m for m in self._all(db, profile_id)
-                if history or m.status in ("active", "unconfirmed")]
+        records = self._all(db, profile_id)
+        if self._expire(db, records):
+            records = self._all(db, profile_id)
+        return [m for m in records if history or m.status in ("active", "unconfirmed")]
 
     def expire(self, db: Connection, profile_id: str) -> int:
         """Mark elapsed choices and hypotheses. No temporary value replaces a stable one."""
+        return self._expire(db, self._all(db, profile_id))
+
+    def _expire(self, db, records):
         now = self.now()
         count = 0
-        for m in self._all(db, profile_id):
+        for m in records:
             if m.status in ("active", "unconfirmed") and m.expires_at and m.expires_at <= now:
                 self._retire(db, m, "expired", "expiry", "clock", now)
                 count += 1

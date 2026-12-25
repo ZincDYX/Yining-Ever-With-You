@@ -60,6 +60,9 @@ class Psychology:
         self.store = store
         self.config = config
         self.updater = StateUpdater(config)
+        # A single immutable checkpoint, with no text or model reasoning. An edited
+        # event or a rolled-back preview invalidates the prefix on the next read.
+        self._checkpoint = None
 
     def events(self, db: Connection, profile_id: str) -> list[Appraisal]:
         """Return the validated, replayable evidence sequence in insertion order."""
@@ -69,9 +72,27 @@ class Psychology:
         """Fold from original evidence to avoid stale snapshots after a correction."""
         events = self.events(db, profile_id)
         now = self.store.now()
-        state = self.updater.initial(events[0].timestamp if events else now)
-        for event in events:
-            state = self.updater.apply(state, event)
+        if not events:
+            self._checkpoint = None
+            return self.updater.initial(now)
+        prefix = tuple(e.model_dump_json() for e in events)
+        cached = self._checkpoint
+        if cached and cached[0] == profile_id and prefix[:len(cached[1])] == cached[1]:
+            start = len(cached[1])
+            state = cached[2]
+        else:
+            start = 0
+            state = self.updater.initial(events[0].timestamp)
+        seen = dict.fromkeys(state.source_event_ids)
+        state = state.model_copy(update={"source_event_ids": []})
+        for event in events[start:]:
+            if event.event_id in seen:
+                continue
+            seen[event.event_id] = None
+            state = self.updater.apply(state, event).model_copy(update={"source_event_ids": []})
+        state = state.model_copy(update={"source_event_ids": list(seen)})
+        # Cache before clock decay so repeated reads never compound recovery.
+        self._checkpoint = (profile_id, prefix, state)
         return self.updater.decay(state, now)
 
     def express(self, state: PsychologicalState) -> Expression:
