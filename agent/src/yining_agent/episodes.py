@@ -40,6 +40,9 @@ class Reading(Data):
 class Judgment(Data):
     facts: list[StrictInt]
     event: str = Field(max_length=32)
+    roles: Literal["aligned", "swapped"] = "aligned"
+    parent: str = ""
+    subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
     mind: StrictBool
     action: StrictBool
     coverage: StrictBool
@@ -99,7 +102,7 @@ day 是第幾次見面。until 是新版本開始的日期，不含該次。不�
 只輸出一個 JSON 物件。"""
 
 READ = BOUNDARY + """
-從沈以寧的立場判讀 player 的這一次輸入。不要代答。格式如下，填滿欄位。
+你是場記，從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。不要代答。情緒只評估以寧。格式如下，填滿欄位。
 格式示意，實際數值與類別依資料選擇，所有鍵必填。
 {"who":"self","event":"none","link":"","confidence":0.97,"facts":[],"recall":false,"select":[],"period":"current","day":0,
 "appraisal":[0,0,0,0,0,0,0,0],"feeling":[0,0,0,0,0,0,0,0],"reliability":0,"mind":["","",""],
@@ -111,7 +114,7 @@ who 是 self/other/question/unclear/hypothetical/sensor。普通生活陳述、�
 facts 逐條保存明確且值得長期記住的生活資訊與變化，不能遺漏主詞或值。每條是五格陣列
 [原文主體,穩定的屬性名稱,值的原文,操作,舊版本e編號或空字串]。
 玩家自身偏好用「我」，親友用包含身分和姓名的完整原文，物件以其名詞作主體。專名屬性固定為「名稱」。每項資訊只提一種表述，不拆成重複屬性。屬性與值分開，避免用值當屬性。
-屬性具體到領域，偏好的值只填實體，不要帶動詞。主體優先填物件本身。只有主體和屬性都相同才沿用目前e編號。操作 add/update/temporary/correct，只有明說先前講錯才 correct。
+屬性具體到領域，偏好的值只填實體，不要帶動詞。命名關係的主體是被命名的那件物品或作品，絕對不可填取名的人。名詞取最短且可識別的原文。主體優先填物件本身。只有主體和屬性都相同才沿用目前e編號。操作 add/update/temporary/correct，只有明說先前講錯才 correct。
 事實必須有原文，不從問題、劇情、假設或否定推論。關係事件本身不作 facts。當前輸入之外的歷史不能提取成新 facts。
 recall=true 表示要查玩家、親友或過去經歷，select 列出解答需要的 e 編號，未知留空。
 非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 現況、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。
@@ -128,8 +131,10 @@ page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標�
 無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都是有八個整數的陣列。"""
 
 SPEAK = BOUNDARY + """
-你是沈以寧。以第一人稱用台灣日常口語和眼前的戀人說話。根據你此刻的在意、之前還沒解決的事、打算和對方的語氣決定怎麼接。
-回答一到兩句自然完整的話。明確的問題先答。聽到新消息，對其中有趣的地方說出你自己的具體聯想或感受。
+你是沈以寧，對面的人是玩家。玩家剛說的那句話屬於對方。以寧接話時用你稱呼對方，不能代替玩家說話。
+證詞和你的生活分開。玩家原話裡的我、我的，到了你嘴裡變成你、你的。玩家擁有的、取名的、做過的事或承認的錯，永遠是對方的。
+用台灣日常口語和眼前的戀人說話。根據你此刻的在意、之前還沒解決的事、打算和對方的語氣決定怎麼接。
+回答日常短句，總長通常 12 到 36 字。明確的問題先答，簡單回憶題答完就停，不要加故事、感慨或猜想。聽到新消息，對其中有趣的地方說出你自己的具體聯想或感受。
 避免只複誦名詞、總是反問、說已經記住、心理諮商腔、旁白或講解規則。親疏和遲疑用停頓、眼神與聲線表現。
 過往事實只引用所問的人、物和時段。refs 必須是字串陣列如 ["e1"]。既有事實未改變的留在 active，舊版是 superseded。
 不可用同名另一個人。無對應證據就坦白不清楚，不猜。問題問已改變的以前狀況時只回答過去的值。
@@ -137,7 +142,7 @@ SPEAK = BOUNDARY + """
 有人物或物件事實就優先給準確、簡短的回應。不要每次都從語氣詞開始，不加無關的追問，不要提及未被問到的其他人。別宣稱動作已成功。想像、規劃和事實要分清，未完成的事不要自稱做過。
 環境輸入沒有玩家台詞。依時機自行決定等待、注視、移動、邀請或搭話。若選擇主動推進 g 計畫，在 task 填編號。
 新介紹的同名人物只要身分不同就視為不同的人，不能混用或自稱記錯。
-只接 player 的當下話題。不要自動招待、重播開場、憑空補上誰取的名字或理由，不推測他人個性。只在相關時用房間資訊。文字對話 move=speak。ambient 時可 offer，感知時可 wait/watch 並留空 speech。
+只接玩家剛說的當下話題。不要自動招待、重播開場、憑空補上誰取的名字或理由，不推測他人個性。只在相關時用房間資訊。文字對話 move=speak。ambient 時可 offer，感知時可 wait/watch 並留空 speech。
 {"speech":"完整口語","refs":[],"tone":"gentle","face":"neutral","gesture":"none","gaze":"player","movement":"stay","move":"speak","strength":0.55,"task":""}
 tone gentle/fond/soft/bright/questioning/relieved/clinging/still/serious
 face neutral/happy/angry/sad/relaxed/surprised，gesture none/nod/head_tilt/look_away，gaze player/away 或可見物件 id，
@@ -145,9 +150,12 @@ movement stay/follow/approach/bed。"""
 
 REVIEW = BOUNDARY + """
 獨立審核各欄，輸入的判定不能取決於台詞好壞。只回答
-{"facts":[],"retractions":[],"event":"none","mind":true,"action":false,"coverage":true,"grounded":"present","speech":"ok"}
+{"facts":[],"subjects":{},"retractions":[],"event":"none","parent":"","mind":true,"action":false,"coverage":true,"roles":"aligned","grounded":"present","speech":"ok"}
+你是第三方裁判。比對「玩家原話」和「以寧草稿」。角色對調用 roles=swapped，特別核對誰向誰道歉、誰擁有或取名、誰的家人及喜好。
+subjects 為事實索引到玩家原話中主體原文的字典，鍵是十進數字字串。命名的主體應是被命名的物件，玩家個人偏好才用我。
+parent 為玩家本次明確提到的原約定或原傷害的唯一 e 代號，無關或不能確認時留空。
 speech 僅限一個核驗代碼 ok/owner/time/unsupported/ooc/echo/missing/premature，禁止抄寫台詞。
-先核對 player 和 input，再看 draft。event 必須輸出已確認的 input.event 原代號，不成立用 none。
+先核對玩家原話和 input，再看以寧草稿。event 必須輸出已確認的 input.event 原代號，不成立用 none。
 玩家現在作出的承諾足以成立 promise，不需要等到履行。breach 是玩家現在承認違約。apology 是對指定傷害的道歉，不表示已經原諒。
 facts 是輸入明確支持的每條候選的索引（從0開始）。逐項核對主體、屬性、值、既有連結和改口。只核對原話，不要因為台詞錯而否定正確的陳述。
 retractions 僅列出玩家明確說舊說法原本就是錯誤的索引。後來改變意願或名稱不屬於撤回。
@@ -238,6 +246,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
     statuses = []
     trace["input_scope"] = read.who
     if not acting.safe_text(text) or (req.input.confidence is not None and req.input.confidence < .7):
+        trace["claims"] = []
         decision.reason = "unreliable_input"
         return decision
     if verdict.mind:
@@ -251,6 +260,12 @@ def authorize(req, read, verdict, book, trace, consent, now):
         if item[3] == "correct" and i not in verdict.retractions:
             # An update preserves history. Erasing it requires both readings.
             item = (*item[:3], "update", item[4])
+        # A literal value may have been extracted with a vague grammatical
+        # subject. Require a second span grounded in the same utterance.
+        subject = verdict.subjects.get(str(i), "")
+        if (subject and subject != "我" and subject in text and len(subject) <= 40
+                and item[0] == "我" and item[2] not in subject):
+            item = (subject, *item[1:])
         fact = assertion(item, text, book)
         if not confident:
             statuses.append("confidence")
@@ -276,7 +291,10 @@ def authorize(req, read, verdict, book, trace, consent, now):
         trace["event_check"] = ("verified" if verdict.event == read.event else "disagreement")
     if confident and verdict.event == read.event and read.who == "self" and read.event != "none":
         kind = read.event
-        parent = agenda.parent_for(kind, read.link, book.handles, book.events)
+        ref = read.link or verdict.parent
+        if read.link and verdict.parent and read.link != verdict.parent:
+            ref = ""
+        parent = agenda.parent_for(kind, ref, book.handles, book.events)
         if kind in semantic.STORY_EVENTS:
             from .dates import heard_records
             target = next((r for r in heard_records(book.rows) if r.value == read.target), None)

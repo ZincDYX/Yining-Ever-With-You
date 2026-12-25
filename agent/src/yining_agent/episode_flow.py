@@ -7,7 +7,7 @@ from time import perf_counter
 import httpx
 from pydantic import ValidationError
 
-from . import acting, agenda, dates, episodes, grounding, interpret, live, semantic, working
+from . import acting, agenda, dates, episodes, grounding, interpret, live, perspective, semantic, working
 from .contracts import Proposal
 from .dialogue import check_pending, elapsed
 from .memory.context import directory
@@ -93,7 +93,7 @@ async def read_input(model, packet, trace, recovery=""):
 
 async def perform(provider, packet, trace):
     start = perf_counter()
-    raw = await request(provider, episodes.SPEAK, packet, 360, stream=True)
+    raw = await request(provider, episodes.SPEAK, perspective.actor(packet), 360, stream=True)
     trace["response_ms"] = elapsed(start)
     result = json.loads(raw)
     if isinstance(result, dict):
@@ -137,13 +137,13 @@ def eligible_packet(packet, book, read):
 
 async def assess(model, base, book, read, p, trace):
     start = perf_counter()
-    scene = base["scene"]
-    review = dict(player=base["player"], character=base["character"],
-                  scene=scene, recent=base["recent"][-4:], evidence=book.evidence,
-                  intentions=base["continuity"]["opportunities"], input=read.model_dump(),
-                  eligible=list(eligible_packet(base, book, read)), draft=p.model_dump() if p else None)
+    review = perspective.review(base, book, read, p, eligible_packet(base, book, read))
     try:
         system = episodes.REVIEW
+        if read.event != "none":
+            # Show both possible labels. The proposal is a closed enum, never player text.
+            system += (f"\n待核事件為 {read.event}。event 只能填 {read.event} 或 none。"
+                       "請以玩家這次的原話為準，確認的是發言事實，不是未來一定會發生。")
         for attempt in range(2):
             data = await request(model, system, review, 200)
             try:
@@ -212,11 +212,12 @@ async def run(dialogue, req, trace, confirmed):
     base = dict(packet, character=card, avoid_phrasing=avoid)
     # Exclude authored examples and dialogue filler from the input analyst.
     # The actor still receives the full bounded conversation and character.
-    reader = dict(player=packet["player"], evidence=book.evidence,
+    reader = dict(evidence=book.evidence,
                   day=book.day, source=packet["scene"]["source"],
                   recent=packet["recent"][-2:], state=packet["state"],
                   continuity=packet["continuity"], senses=packet["scene"]["senses"],
-                  objects=packet["scene"]["objects"], pointing=packet["scene"].get("pointing"))
+                  objects=packet["scene"]["objects"], pointing=packet["scene"].get("pointing"),
+                  player=packet["player"])
     # The speech request has no authority to change memory. A transport or schema
     # failure there still allows independent verification of the input.
     voice = asyncio.create_task(perform(model, base, trace))
@@ -265,6 +266,8 @@ async def run(dialogue, req, trace, confirmed):
                           (verdict.grounded == "memory" and not line.refs) or
                           (read.recall and not line.refs and verdict.grounded != "unknown")):
             issue = "unsupported"
+        if not issue and verdict.roles == "swapped":
+            issue = "owner"
         if not issue and verdict.speech != "ok":
             issue = verdict.speech
         if not issue and not read.recall and line.speech and (
@@ -280,8 +283,11 @@ async def run(dialogue, req, trace, confirmed):
                           objective=dict(period=read.period, day=read.day, event=decision.event,
                                          emotion=read.feeling, chosen=read.select, reason=issue),
                           revision="只用真實證據，沒依據就坦白不確定。不要照抄。換自然口氣接話。")
-        if issue in ("time", "owner", "unsupported"):
-            correction.update(recent=[], earlier=[])
+        if issue in ("time", "owner", "unsupported", "missing"):
+            scoped = correction["evidence"]
+            requested = {h: scoped[h] for h in read.select if h in scoped}
+            correction.update(recent=[], earlier=[], evidence=requested or scoped,
+                              revision="重看玩家原話。回答對方時，以寧稱對方為你。沒有對應證據只說不清楚。")
         line = await perform(model, correction, trace)
         ticket = ready_for_voice(core, line, read, ticket)
         verdict = await assess(judge, base, book, read, line, trace)

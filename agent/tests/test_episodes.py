@@ -311,3 +311,47 @@ def test_no_affect_fabricated_if_only_objective_event_approved():
         assert any(x["value"] == "betrayal" for x in memories(c))
         assert state(c)["relationship"] == before["relationship"]
         assert state(c)["affect"] == before["affect"]
+
+
+def test_voice_and_review_have_distinct_role_views():
+    from yining_agent.perspective import views, dialogue
+
+    evidence = {"e0": {"subject": "我", "value": "松鼠"},
+                "e1": {"subject": "我的家人", "value": "森林"},
+                "e2": {"event": "breach", "source": "我故意遲到了"}}
+    result = views(evidence)
+    assert result["e0"]["subject"] == "玩家本人"
+    assert result["e1"]["subject"] == "玩家的家人"
+    assert result["e2"]["actor"] == "玩家" and result["e2"]["玩家原話"] == evidence["e2"]["source"]
+    assert evidence["e0"]["subject"] == "我"
+    assert dialogue([{"player": "我遲到了", "yining": "我還在等"}]) == [
+        ["玩家", "我遲到了"], ["以寧", "我還在等"]]
+
+
+def test_role_reversal_discards_speech_independently_from_player_event():
+    with app() as (c, m):
+        initial = m._complete
+
+        async def reversed_actor(job):
+            m.review["roles"] = "swapped"
+            return await initial(job)
+
+        m._complete = reversed_actor
+        tr, _, _ = ask(c, m, "我承認我失約。", event="breach", spoken="是我忘了去。")
+        assert tr["error"] == "review_owner" and tr["phase"] == "input_only"
+        assert sum(x["value"] == "breach" for x in memories(c)) == 1
+
+
+def test_second_subject_span_requires_a_real_mention():
+    with app() as (c, m):
+        initial = m._complete
+
+        async def precise(job):
+            m.review["subjects"] = {"0": "風車", "1": "未提及的演員"}
+            return await initial(job)
+
+        m._complete = precise
+        ask(c, m, "我把風車取名星芒，我喜歡白色。",
+            facts=[["我", "名稱", "星芒", "add", ""], ["我", "顏色", "白色", "add", ""]])
+        facts = {x["binding"]["subject"]: x["binding"]["literal"] for x in memories(c) if x.get("binding")}
+        assert facts == {"風車": "星芒", "我": "白色"}
