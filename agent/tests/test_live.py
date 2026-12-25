@@ -1029,6 +1029,10 @@ def test_direct_reader_validates_subject_timing_and_signed_affect():
     packet.update(player="我室友的水壺是月白色", clauses=["我室友的水壺是月白色"])
     out.update(who="other", event="none", facts=[[0, "我", "月白", "水壺", "add"]])
     assert asyncio.run(live.read_turn(model, packet)).speaker == "other"
+    out["facts"][0][1] = "我室友"
+    assert asyncio.run(live.read_turn(model, packet)).claims[0].owner == "我室友"
+    packet.update(player="我的室友的水壺是月白色", clauses=["我的室友的水壺是月白色"])
+    assert asyncio.run(live.read_turn(model, packet)).claims[0].owner == "我的室友"
     out["facts"][0][2] = "虛構的名字"
     assert not asyncio.run(live.read_turn(model, packet)).claims
     out["feeling"][2] = 99

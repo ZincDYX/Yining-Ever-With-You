@@ -85,7 +85,8 @@ facts: 陣列，每項為 [從0開始的分句序號,主詞原文,規範偏好�
 自述物品名、顏色等主題用二至六字的穩定物件名詞，不含動詞、值、形容詞。改同一物件時沿用 known_topics 中相同屬性的舊鍵。
 偏好必須在 vocabulary，其他細節用穩定主題名詞，保留原話。操作 add/update/correct/temporary。改名、改成另一種喜好用update。提問、假設、指令、否定與關係事件 facts=[]。
 action: none/inspect/look_at/point_at/lamp_on/lamp_off/repeat/continue/recommend，明確要求才操作。target: 現場物件id或空字串。page: none/keep/revise，只有玩家對第二頁的明確建議才填。
-appraisal: 八個0到9整數，依序是關係相關性、好壞（可負）、確定性、對方責任、應對能力、強度、威脅、掩飾。
+appraisal: 八個整數。第2項是事件對目標的影響（-9 到 9，失信對履約目標不利），其他項為 0 到 9。順序是關係相關性、目標影響、確定性、對方責任、應對能力、強度、威脅、掩飾。坦白帶來的釋然另填 feeling。
+先對照 continuity.unresolved。為已經記下的傷害道歉用 apology，談起舊事不等於再次失信；只有獨立的新行為才是新 breach。
 feeling: 八個-9到9整數，依序是喜悅、憤怒、悲傷、焦慮、平靜的增減，延續度（非負）、靠近感、釋然增減。根據此刻內心判斷，不套事件固定分。
 intent: 三個短字串陣列，依序為未確認的理解、當下意願、未解問題。可填空字串。不得輸出推理過程。"""
 
@@ -128,6 +129,13 @@ async def read_turn(provider, packet):
                 and claim.owner in packet["clauses"][claim.index] and "我" in packet["clauses"][claim.index]):
             emphatic = True
             claim = claim.model_copy(update={"owner": "我"})
+        if claim.index < len(packet["clauses"]) and claim.owner.startswith("我") and len(claim.owner) > 1:
+            # Some readers omit the possessive particle in a relative's
+            # label. Restore only an unambiguous literal source span.
+            clause = packet["clauses"][claim.index]
+            literal = "我的" + claim.owner[1:]
+            if claim.owner not in clause and attribution.bound_to(literal, clause):
+                claim = claim.model_copy(update={"owner": literal})
         if not claim.preference and claim.topic in semantic.PREFERENCES:
             claim = claim.model_copy(update={"preference": claim.topic})
         if claim.preference and claim.preference not in semantic.PREFERENCES:

@@ -77,3 +77,23 @@ def test_repair_preserves_other_open_concern_and_deletion_reopens():
         assert [e["event"] for e in unresolved(store.list(db, "p"))] == ["breach"]
         store.delete(db, "p", store.list(db, "p")[0].id)
         assert [e["event"] for e in unresolved(store.list(db, "p"))] == ["mistake", "breach"]
+
+
+def test_relief_at_an_admission_cannot_raise_reliability():
+    from yining_agent.memory.models import Feeling
+
+    store = MemoryStore(":memory:")
+    psy = Psychology(store)
+    with store.transaction() as db:
+        before = psy.state(db, "p")
+        psy.react(db, "p", "s", "1", "", story_event="breach")
+        event = psy.events(db, "p")[0]
+        emotion = Feeling(joy=0, anger=0, sadness=2, anxiety=0, calmness=0,
+                          persistence=5, closeness=0, relief=4)
+        mixed = event.model_copy(update=dict(goal_congruence=.8, evaluated=True, feeling=emotion))
+        after = psy.updater.apply(before, mixed)
+        assert after.relationship["trust"] == before.relationship["trust"]
+        assert after.affect["relief"] > before.affect["relief"]
+        assert after.affect["sadness"] > before.affect["sadness"]
+        loss = psy.updater.apply(before, mixed.model_copy(update={"goal_congruence": -.8}))
+        assert loss.relationship["trust"] < before.relationship["trust"]

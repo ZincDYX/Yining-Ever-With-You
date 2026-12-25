@@ -87,7 +87,11 @@ class StateUpdater:
                 delta *= .4 + .6 * evidence
             relation["trust"] = _clip(relation["trust"] + delta)
         if confirmed and event.kind in ("breach", "fulfillment"):
-            relation["trust"] = _clip(relation["trust"] + g.trust * (positive - loss))
+            # Subjective relief at hearing an admission is not evidence of
+            # reliability. Repair has its own linked event. Keep the full
+            # model affect below, including relief and mixed emotions.
+            reliability = -loss if event.kind == "breach" else positive - loss
+            relation["trust"] = _clip(relation["trust"] + g.trust * reliability)
 
         # Ambiguous threats can prompt a question. They cannot establish a breach.
         uncertainty = event.relationship_relevance * event.intensity * (1 - event.certainty)
