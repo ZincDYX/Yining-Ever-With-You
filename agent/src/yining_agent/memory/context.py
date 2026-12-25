@@ -38,27 +38,32 @@ class Directory:
         return {h: r for h, r in self.handles.items() if r.id in allowed}
 
     def ambiguous(self, text, record):
-        # No suffix-only proof. Same display name with two relationship labels
-        # remains ambiguous unless the player actually specified one of them.
+        """Require a distinguishing role as well as a shared short name."""
         if not record.binding:
             return False
         name = identity(record.binding.subject)
         names = {identity(m.binding.subject) for m in self.rows if m.binding}
         query = normalize(text)
-        groups = {}
-        for owner in names:
-            if len(owner) >= 2 and owner[-2:] in query:
-                groups.setdefault(owner[-2:], set()).add(owner)
-        for candidates in groups.values():
-            if len(candidates) < 2:
-                continue
-            specified = {x for x in candidates if x in query}
-            if not specified or name in candidates - specified:
-                return True
-        # Without an explicit subject an unqualified homonym cannot be
-        # resolved by two model calls choosing the same arbitrary record.
-        return name not in query and any(
-            x != name and len(x) >= 2 and x[-2:] == name[-2:] for x in names)
+        peers = {x for x in names if len(x) >= 2 and x[-2:] == name[-2:]}
+        if len(peers) < 2:
+            return False
+        if len(name) <= 2 or name[-2:] not in query:
+            return True
+        if name in query:
+            # A bare name contained in a longer name cannot disambiguate.
+            return any(name != x and name in x and x in query for x in peers)
+        matches = {x for x in peers if role_match(x, peers, query)}
+        return matches != {name}
+
+
+def role_match(name, peers, query):
+    """A distinctive two-character role can occur separately from the name."""
+    role = name[:-2].rstrip("的")
+    for i in range(len(role) - 1):
+        part = role[i:i + 2]
+        if part in query and not any(part in x[:-2] for x in peers if x != name):
+            return True
+    return False
 
 
 def directory(db, profile, rows, query, day, consent, now):

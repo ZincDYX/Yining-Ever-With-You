@@ -1,0 +1,141 @@
+"""Independent input and utterance reviews. Neither can override the other's verdict."""
+from typing import Literal
+
+from pydantic import Field, StrictBool, StrictInt
+
+from .contracts import Data
+
+Event = Literal["none", "apology", "promise", "fulfillment", "breach", "betrayal",
+                "attraction", "uncertainty", "denial", "clarification", "care",
+                "dismissal", "surprise", "recall", "forgot", "mistake"]
+
+
+class Observation(Data):
+    event: Event
+    parent: str = ""
+    agent: Literal["player", "other", "unclear"] = "unclear"
+    recipient: Literal["yining", "other", "unclear"] = "unclear"
+    quote: str = Field(default="", max_length=600)
+
+    def confirms(self, read, text):
+        return (read.who == "self" and self.agent == "player" and self.recipient == "yining"
+                and read.event == self.event != "none"
+                and bool(self.quote.strip()) and self.quote in text)
+
+
+class InputAudit(Observation):
+    approved: list[StrictInt] = Field(max_length=5)
+    subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
+    retractions: list[StrictInt] = Field(default_factory=list, max_length=5)
+    coverage: StrictBool
+    mind: StrictBool
+    action: StrictBool
+
+
+class SpeechAudit(Data):
+    roles: Literal["aligned", "swapped"]
+    grounded: Literal["present", "memory", "unknown", "unsupported"]
+    speech: Literal["ok", "owner", "time", "unsupported", "ooc", "echo", "missing", "premature"]
+    answers: list[str] = Field(max_length=6)
+
+
+INPUT = """
+你只審玩家本輪輸入和可寫入的資訊。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
+{"event":"none","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"retractions":[],"coverage":true,"mind":true,"action":false}
+event 選 none/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
+只有玩家自己現在的承諾算 promise，承認失約用 breach，履行承諾用 fulfillment，為自己的傷害向以寧致歉用 apology（優先於重述傷害）。
+日常新資訊、詢問、重提、他人行為、假設、引語、同理或理解感受都不是承諾、違約或致歉。沒有新關係事件用 none。
+event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear，quote 填能證明該行為的連續原文。無事件留空。
+parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
+approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。subjects 將字串索引映射到原文主體，物件取名要填物件。
+retractions 僅列玩家明說舊說法本來就錯的索引。coverage 只檢查有無遺漏值得長期記住的新事實，問題、關係事件與已知資訊不算。
+mind 檢查情緒和計畫符合情境、猜測未當成事實。action 檢查場景和要求支持動作。"""
+
+SPEECH = """
+只核對以寧的草稿。先從玩家的問題獨立找出能直接回答的證據，answers 只列所問人物、屬性、時間的必要 e 編號。不涉及查詢或沒有資料填 []。
+輸出 {"answers":[],"roles":"aligned","grounded":"present","speech":"ok"}
+roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。
+grounded 分四種，先判斷有沒有事實主張。
+unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
+present 指只接本句、表達自己的心情或創意、談現在和未來、安靜或移動。表達喜好不用證明。
+memory 指所述過去或玩家資料有相應證據，核對每個人、時間、值和引用。資料無變更時仍可回憶 active。依引用回答問題一定標為 memory，不能填 present。
+unsupported 只用於無根據地斷言或猜測玩家資料、經歷、動機。不能以沒有歷史資料為由拒絕沒有事實主張的回應。
+speech 為 ok，或以下單一錯誤代碼。主詞錯 owner，時間錯 time，編造 unsupported，脫離角色 ooc，只重複原話 echo，已知答案卻沒回答 missing，提前宣稱動作完成 premature。"""
+
+
+def speech_issue(audit, line, read, eligible):
+    """A refusal to guess has no citation burden. A claim always does."""
+    if audit.roles == "swapped":
+        return "owner"
+    if audit.speech != "ok":
+        return audit.speech
+    if audit.grounded == "unsupported":
+        return "unsupported"
+    if audit.grounded == "unknown":
+        if line.refs:
+            return "unsupported"
+        if (set(audit.answers) | set(read.select)) & eligible.keys():
+            return "missing"
+        return ""
+    if audit.grounded == "memory":
+        if not line.refs:
+            return "unsupported"
+        selected = set(read.select) & eligible.keys()
+        if read.recall and (not set(audit.answers).issubset(line.refs)
+                            or selected and not selected.intersection(line.refs)
+                            or not (selected or audit.answers)):
+            return "missing"
+    elif read.recall or line.refs:
+        # A present-tense paraphrase can answer a recall question. Require
+        # three independent selections and each literal in the actual line.
+        agreed = set(audit.answers) == set(line.refs) == set(read.select)
+        if not agreed or not line.refs or not all(
+                eligible.get(h, {}).get("value") and eligible[h]["value"] in line.speech
+                for h in line.refs):
+            return "unsupported"
+    return ""
+
+
+RELATION = """
+以第三方身份只看本句原話。不要補全對話。玩家本人現在對以寧做出了哪一個明確的言語行為？
+event=promise 新承諾、breach 承認未履約、fulfillment 明確履約、apology 為具體傷害致歉、betrayal 承認背叛。其他一律 none。
+承認造成傷害不等於為它道歉；若確實表示歉意，優先 apology。轉述、移情、推想、提問、單純回顧皆非新事件。
+parent 指唯一對應的未結原事件 e 編號。breach 和 fulfillment 連 open，apology 連 unresolved，無唯一對象留空。
+agent=player/other/unclear，recipient=yining/other/unclear。quote 是證明事件的連續原文。
+{"event":"none","parent":"","agent":"unclear","recipient":"unclear","quote":""}"""
+
+LINKED = frozenset({"breach", "fulfillment", "apology"})
+SIGNIFICANT = LINKED | {"promise", "betrayal"}
+
+
+def disputed(read, audit, text):
+    if read.who != "self" or not ({read.event, audit.event} & SIGNIFICANT):
+        return False
+    return not audit.confirms(read, text) or read.event in LINKED and read.link != audit.parent
+
+
+def consensus(read, audit, other, text):
+    """Two votes for the same act and target, including one exact quotation."""
+    if other.event not in SIGNIFICANT:
+        return read, audit
+    candidate = read.model_copy(update=dict(event=other.event, link=other.parent))
+    if not other.confirms(candidate, text):
+        return read, audit
+    if ((other.event, other.parent) == (read.event, read.link)
+            or (other.parent == audit.parent and audit.confirms(candidate, text))):
+        return candidate, audit.model_copy(update=other.model_dump())
+    return read, audit
+
+
+class Uncertainty(Data):
+    stance: Literal["abstention", "assertion", "other"]
+    quote: str = Field(max_length=135)
+
+    def matches(self, line):
+        return self.stance == "abstention" and self.quote == line.speech
+
+
+ABSTENTION = """
+直接核查整句。若回話只表明自己不知道、記不清或請求澄清，沒有提供候選答案、猜測、描述已知過去或聲稱對方從未告知，stance=abstention。
+一句中有任何正面或負面事實主張、暗示答案、半猜半疑，都用 assertion。其他用 other。
+quote 須逐字複製完整回話。只輸出 {"stance":"other","quote":""}。"""

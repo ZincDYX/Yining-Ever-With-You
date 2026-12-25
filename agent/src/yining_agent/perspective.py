@@ -57,14 +57,25 @@ def actor(packet):
     return result
 
 
-def review(base, book, read, line, eligible):
-    """Neither speaker is the reviewer. Keep judgment independent of stage directions."""
+INPUT_FIELDS = frozenset({"facts", "appraisal", "feeling", "reliability", "action", "target", "page", "plan"})
+SPEECH_FIELDS = frozenset({"speech", "refs", "move"})
+
+
+def input_review(packet, candidate):
+    """Blind the second event reading to the first label, link, prose and reply."""
+    return dict(player=packet["player"], source=packet["source"], senses=packet["senses"],
+                pointing=packet["pointing"], objects=packet["objects"],
+                evidence=views(packet["evidence"]), state=packet["state"],
+                opportunities=packet["continuity"]["opportunities"],
+                candidate=candidate)
+
+
+def speech_review(base, line):
+    """The critic identifies required evidence before seeing any reader votes."""
     card = base["character"]
     scene = base["scene"]
     fields = ("day", "source", "senses", "pointing", "objects", "told", "comic")
-    return dict(roles={"玩家": "人類，原話第一人稱指玩家自己", "以寧": "女友，台詞第一人稱指以寧"},
-                character={k: card[k] for k in ("identity", "voice", "limits", "bio", "interests")},
+    return dict(character={k: card[k] for k in ("identity", "voice", "limits", "bio", "interests")},
                 scene={k: scene[k] for k in fields if k in scene},
-                dialogue=dialogue(base["recent"][-3:]), evidence=views(book.evidence),
-                intentions=base["continuity"]["opportunities"], eligible=list(eligible),
-                玩家原話=base["player"], input=read.model_dump(), 以寧草稿=line.model_dump() if line else None)
+                dialogue=dialogue(base["recent"][-2:]), evidence=views(base["evidence"]),
+                玩家原話=base["player"], 以寧草稿=line)

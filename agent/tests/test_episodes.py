@@ -31,10 +31,29 @@ class Stage(ChatProvider):
         if system.startswith(episodes.READ):
             self.packet = json.loads(job["messages"][-1]["content"])
             return json.dumps(self.input)
-        assert system.startswith(episodes.REVIEW)
-        return json.dumps(self.review)
+        from yining_agent import adjudication
+        if system.startswith(episodes.BOUNDARY + adjudication.INPUT):
+            self.review_input = json.loads(job["messages"][-1]["content"])
+            audit = dict(agent="player", recipient="yining", quote=self.review_input["player"],
+                         parent=self.input.get("link", ""))
+            schema = adjudication.InputAudit
+        elif system.startswith(episodes.BOUNDARY + adjudication.RELATION):
+            return json.dumps(getattr(self, "arbitration", {"event": "none"}))
+        elif system.startswith(episodes.BOUNDARY + adjudication.ABSTENTION):
+            return json.dumps(self.stance)
+        else:
+            assert system.startswith(episodes.BOUNDARY + adjudication.SPEECH)
+            audit = dict(roles="aligned", answers=self.line["refs"])
+            schema = adjudication.SpeechAudit
+        audit.update({k: v for k, v in self.review.items() if k in schema.model_fields})
+        if schema is adjudication.InputAudit:
+            audit.update(getattr(self, "secondary", {}))
+        return json.dumps(audit)
 
     async def events(self, job):
+        if job["messages"][0]["content"].startswith(episodes.READ):
+            yield await self._complete(job)
+            return
         self.requests += 1
         self.actor_policy = job["messages"][0]["content"]
         self.actor_input = json.loads(job["messages"][-1]["content"])
@@ -66,7 +85,7 @@ def ask(c, m, text, *, day=1, event="none", link="", facts=(), spoken="我聽到
     m.input.update(update or {})
     m.line = dict(speech=spoken, refs=list(refs), move=move, tone="soft", face="neutral",
                   strength=.5, gesture="nod", gaze="player", movement="stay", task=task)
-    m.review = dict(facts=list(range(len(facts))) if approved else [], event=event if approved else "none", mind=approved,
+    m.review = dict(approved=list(range(len(facts))) if approved else [], event=event if approved else "none", mind=approved,
                     speech=verdict, action=approved, coverage=True, grounded=grounded)
     res = c.post("/v1/turns", json=req, headers={"Accept": "application/x-ndjson"})
     assert res.status_code == 200, res.text
@@ -258,8 +277,10 @@ def test_verified_stream_does_not_turn_a_prefix_into_completed_speech():
 
 def test_writer_transport_failure_cannot_erase_confirmed_input():
     async def broken(job):
+        if job["messages"][0]["content"].startswith(episodes.READ):
+            yield await m._complete(job)
+            return
         raise TimeoutError
-        yield  # asynchronous generator, no partial text
 
     with app() as (c, m):
         m.events = broken

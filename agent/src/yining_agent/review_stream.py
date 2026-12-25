@@ -1,0 +1,61 @@
+"""Overlap independent review with generation, never publish unfinished content."""
+import asyncio
+import json
+
+
+def projection(data, fields):
+    return {key: data[key] for key in fields}
+
+
+async def finish(*tasks):
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class ReviewStream:
+    """An early verdict is reusable only for the exact final projection."""
+
+    def __init__(self, fields, check):
+        self.fields = fields
+        self.check = check
+        self.early = self.task = None
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        if self.task is not None:
+            await finish(self.task)
+
+    def _offer(self, text):
+        # A trailing field may be incomplete. Only parse a closed prefix of
+        # the top-level object. Braces and commas in strings are JSON data.
+        try:
+            data = json.loads(text + "}")
+        except ValueError:
+            return
+        if isinstance(data, dict) and self.fields <= data.keys():
+            self.early = projection(data, self.fields)
+            self.task = asyncio.create_task(self.check(self.early))
+
+    async def consume(self, pieces):
+        raw = ""
+        async for part in pieces:
+            start = len(raw)
+            raw += part
+            if self.task is None and len(raw) <= 8192 and "," in part:
+                # At most one parse per chunk. Missing an opportunity costs
+                # latency only. The complete document is always parsed again.
+                self._offer(raw[:raw.rindex(",", start)])
+        return raw
+
+    async def resolve(self, validated):
+        final = projection(validated.model_dump(mode="json"), self.fields)
+        if self.task is not None:
+            # Compare JSON types too (in Python True == 1).
+            if json.dumps(final, sort_keys=True) == json.dumps(self.early, sort_keys=True):
+                return await self.task
+            await finish(self.task)
+        return await self.check(final)
