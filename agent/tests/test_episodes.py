@@ -1,0 +1,195 @@
+"""End-to-end evidence protocol tests. Only the remote model and room are simulated."""
+import json
+from contextlib import contextmanager
+
+import pytest
+from fastapi.testclient import TestClient
+
+from test_live import body
+from yining_agent import agenda, episodes
+from yining_agent.api import create_app
+from yining_agent.memory import MemoryStore
+from yining_agent.memory.context import directory
+from yining_agent.memory.ledger import Assertion, apply, at
+from yining_agent.providers import ChatProvider
+from yining_agent.contracts import TurnRequest
+
+
+class Stage(ChatProvider):
+    def __init__(self, notes=True):
+        super().__init__("http://127.0.0.1/v1", "fixture", output="live", notes=notes)
+        self.reader = None
+        self.packet = {}
+        self.input = {}
+        self.line = {}
+        self.review = {}
+        self.requests = 0
+
+    async def _complete(self, job):
+        system = job["messages"][0]["content"]
+        if system.startswith(episodes.READ):
+            self.packet = json.loads(job["messages"][-1]["content"])
+            return json.dumps(self.input)
+        assert system.startswith(episodes.REVIEW)
+        return json.dumps(self.review)
+
+    async def events(self, job):
+        self.requests += 1
+        yield json.dumps(self.line)
+
+
+@contextmanager
+def app(path=":memory:", day=1, notes=True, mode="FullSystem"):
+    model = Stage(notes)
+    with TestClient(create_app(path, provider=model, mode=mode, local_voice=False)) as client:
+        if day:
+            command(client, day - 1, "next" if day > 1 else "start")
+        yield client, model
+
+
+def command(c, day, cmd):
+    res = c.post("/v1/dates", json=dict(command=cmd, profile_id="case", session_id="session", day=day))
+    res.raise_for_status()
+
+
+def ask(c, m, text, *, day=1, event="none", link="", facts=(), spoken="我聽到了，讓我想想。", refs=(),
+        verdict="ok", source="text", who="self", plan=None, task="", update=None, receipt=False,
+        action="none", target="", recall=False, grounded="present", approved=True):
+    req = body()
+    req.update(date_number=day, input=dict(text=text, source=source))
+    m.input = dict(who=who, confidence=.99, event=event, link=link, facts=list(facts), recall=recall,
+                   select=list(refs), appraisal=[9, -8, 9, 7, 5, 7, 5, 2], feeling=[0, 5, 0, 1, 0, 7, 0, 1],
+                   reliability=-6, plan=plan or ["none", "", "", "", 0], action=action, target=target)
+    m.input.update(update or {})
+    m.line = dict(speech=spoken, refs=list(refs), move="speak", tone="soft", face="neutral",
+                  strength=.5, gesture="nod", gaze="player", movement="stay", task=task)
+    m.review = dict(facts=list(range(len(facts))) if approved else [], event=approved, mind=approved,
+                    speech=verdict, action=approved, coverage=True, grounded=grounded)
+    res = c.post("/v1/turns", json=req, headers={"Accept": "application/x-ndjson"})
+    assert res.status_code == 200, res.text
+    frames = list(map(json.loads, res.text.splitlines()))
+    if receipt:
+        ack = dict(profile_id="case", session_id="session", turn_id=req["turn_id"],
+                   complete=True, characters=len(frames[-1]["speech_before"]))
+        assert c.post("/v1/presentation", json=ack).json()["accepted"]
+    trace = c.get("/v1/trace/" + req["turn_id"], params={"profile_id": "case"}).json()
+    assert trace["flow"] == "episodes"
+    return trace, frames, req
+
+
+def memories(c):
+    return c.get("/v1/memories", params=dict(profile_id="case")).json()["items"]
+
+
+def state(c):
+    return c.get("/v1/state", params=dict(profile_id="case")).json()
+
+
+@pytest.mark.parametrize("verdict", ["ok", "ooc", "unsupported"])
+def test_input_is_independent_idempotent_and_cannot_execute_discarded_actions(verdict):
+    with app() as (c, m):
+        tr, frames, req = ask(c, m, "我承認是我故意失約。", event="breach", verdict=verdict,
+                              action="inspect", target="book_01")
+        assert tr["confirmed_input"] and state(c)["relationship"]["trust"] < .75
+        if verdict != "ok":
+            assert tr["phase"] == "input_only" and not frames[0]["actions"]
+        assert c.post("/v1/turns", json=req).status_code == 200
+        assert sum(x["value"] == "breach" for x in memories(c)) == 1
+
+
+def test_invalid_plan_cannot_erase_a_valid_event():
+    with app() as (c, m):
+        tr, _, _ = ask(c, m, "我承認我故意失約了。", event="breach", plan=["defer", "", "", "", ""])
+        assert tr["ignored_optional"] == "plan" and tr["story_event"] == "breach"
+
+
+def test_rejected_input_does_not_leak_into_state():
+    with app() as (c, m):
+        tr, _, _ = ask(c, m, "我說過我失約。", event="breach", approved=False)
+        assert not tr["confirmed_input"] and not memories(c)
+
+
+@pytest.mark.parametrize("consent", [False, True])
+def test_novel_promise_survives_restart_without_synthetic_testimony(tmp_path, consent):
+    db = tmp_path / "dates.db"
+    with app(db, notes=consent) as (c, m):
+        ask(c, m, "我答應下次一起去挑花。", event="promise")
+        command(c, 1, "end")
+    with app(db, day=2, notes=consent) as (c, m):
+        ask(c, m, "昨天我答應了什麼？", day=2, who="question")
+        evidence = str(m.packet["evidence"])
+        assert "看書" not in evidence
+        assert ("挑花" in evidence) == consent
+
+
+def test_an_apology_must_name_the_correct_open_issue():
+    with app() as (c, m):
+        ask(c, m, "我故意失約了。", event="breach", spoken="我還在等呢。")
+        ask(c, m, "我承認我背叛了你。", event="betrayal", spoken="給我點時間。")
+        ask(c, m, "對不起。", event="apology", spoken="你是指哪次？")
+        assert not any(x["value"] == "apology" for x in memories(c))
+        link = next(k for k, v in m.packet["evidence"].items() if v["event"] == "breach")
+        # Handles are query-dependent. Use the same request to obtain the current view.
+        text = "我為那次失約道歉。"
+        core = c.app.state.core
+        with core.store.transaction() as db:
+            view = directory(db, "case", core.store.list(db, "case"), text, 1, True, core.store.now())
+            link = next(k for k, v in view.evidence.items() if v["event"] == "breach")
+        before = state(c)["relationship"]["trust"]
+        ask(c, m, text, event="apology", link=link)
+        events = {x["value"]: x for x in memories(c) if x["kind"] == "relationship"}
+        assert events["apology"]["related_event_ids"] == [events["breach"]["id"]]
+        assert state(c)["relationship"]["trust"] == pytest.approx(before)
+
+
+def test_four_versions_retraction_and_middle_date(tmp_path):
+    store = MemoryStore(tmp_path / "timeline.db")
+    with store.transaction() as db:
+        for day, color in enumerate(("墨綠", "紅棕", "杏黃", "鉛灰", "橘紅"), 1):
+            data = body()
+            data.update(date_number=day, input=dict(text=f"版畫底色是{color}", source="text"))
+            req = TurnRequest.model_validate(data)
+            operation = "add" if day == 1 else "correct" if day == 5 else "update"
+            result = apply(store, db, req, Assertion("版畫", "底色", color, operation), True)
+            assert result == operation.upper()
+        rows = store.list(db, "case", history=True)
+        assert len({m.binding.slot for m in rows}) == 1
+        for scope, day, literal in (("first", 0, "墨綠"), ("current", 0, "橘紅"),
+                                    ("former", 0, "杏黃"), ("day", 2, "紅棕")):
+            assert [m.binding.literal for m in at(rows, scope, day)] == [literal]
+        assert not at(rows, "day", 4)
+        assert len(at(rows, "history")) == 4
+
+
+def test_multi_person_and_duplicate_short_names_even_if_judge_agrees():
+    with app() as (c, m):
+        tr, _, _ = ask(c, m, "我室友小路養刺蝟，學妹小路養天竺鼠，我養松鼠。",
+                       facts=[("室友小路", "寵物", "刺蝟", "add", ""),
+                              ("學妹小路", "寵物", "天竺鼠", "add", ""),
+                              ("我", "寵物", "松鼠", "add", "")])
+        assert tr["fact_results"] == ["ADD"] * 3
+        tr, _, _ = ask(c, m, "小路養什麼？", who="question", recall=True,
+                       refs=["e0"], spoken="刺蝟啊。", grounded="memory")
+        assert tr["error"] == "review_owner"
+
+
+@pytest.mark.parametrize("complete", [True, False])
+def test_plan_needs_a_receipt_and_persists_beyond_wording_cache(tmp_path, complete):
+    path = tmp_path / "plan.db"
+    with app(path) as (c, m):
+        ask(c, m, "下次有空就聊聊版畫。", plan=["propose", "", "聊版畫", "有空時", 2])
+        command(c, 1, "end")
+    with app(path, 2) as (c, m):
+        ask(c, m, "今天有空。", day=2, plan=["pursue", "g0", "", "", 2],
+            task="g0", spoken="上回提的版畫，想從哪張看起？", receipt=complete)
+        assert m.packet["continuity"]["opportunities"]["g0"]["available"]
+        with c.app.state.core.store.transaction() as db:
+            db.execute("DELETE FROM delivered")
+        command(c, 2, "end")
+    with app(path, 3) as (c, m):
+        ask(c, m, "午安。", day=3)
+        plans = m.packet["continuity"]["opportunities"]
+        if complete:
+            assert not plans
+        else:
+            assert plans["g0"]["progress"] == "interrupted" and plans["g0"]["attempts"] == 1

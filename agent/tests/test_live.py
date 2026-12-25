@@ -23,7 +23,7 @@ def body():
 
 class Writer(ChatProvider):
     def __init__(self):
-        super().__init__("http://127.0.0.1/v1", "test", output="live", notes=True)
+        super().__init__("http://127.0.0.1/v1", "test", output="live", notes=True, flow="classic")
         self.choice = ["question", "none", "none", "", "none", "current", "音樂", .96, []]
         self.opening = ["我喜歡電子樂。", [], "fond", "happy", "nod", "player", "stay", True]
         self.tail = "會想跟著打拍子。"

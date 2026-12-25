@@ -131,13 +131,16 @@ class ChatProvider:
     budget = 42
 
     def __init__(self, url, model, key="", *, output="json_object", notes=False, legacy_limit=False,
-                 effort="", reviewer=None, reader=None, turn_batch=None):
+                 effort="", reviewer=None, reader=None, turn_batch=None, flow="episodes"):
         if not re.fullmatch(r"[\w./:+-]{1,128}", model) or model.startswith(("sk-", "ghp_")):
             raise ValueError("Invalid model ID")
         if effort not in ("", "none", "disabled"):
             raise ValueError("Unknown inference setting")
         self.effort, self.reviewer, self.reader = effort, reviewer, reader
         self.turn_batch = turn_batch
+        if flow not in ("episodes", "classic"):
+            raise ValueError("Unknown orchestration mode")
+        self.episodes = output == "live" and flow == "episodes" and not (reader or turn_batch)
         if output not in ("json_object", "json_schema", "text", "live"):
             raise ValueError("Unknown output mode")
         if key and (not key.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in key)):
@@ -372,7 +375,7 @@ def configured_provider():
         raise ValueError("Set YINING_BASE_URL and YINING_MODEL or open scripts/model.cmd")
     return ChatProvider(os.getenv("YINING_BASE_URL") or os.getenv("YINING_CHAT_URL", ""),
                         os.getenv("YINING_MODEL", ""), os.getenv("YINING_API_KEY", ""),
-                        output=os.getenv("YINING_OUTPUT", "json_object"),
+                        output=os.getenv("YINING_OUTPUT", "live"),
                         notes=os.getenv("YINING_NOTES") == "1",
                         legacy_limit=os.getenv("YINING_LEGACY_LIMIT") == "1",
                         effort=os.getenv("YINING_EFFORT", ""))

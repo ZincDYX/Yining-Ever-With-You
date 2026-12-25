@@ -138,7 +138,7 @@ def exact(reading, draft, plan, packet, candidates):
         owner = attribution.person_key(source.report.owner)
         return bool(requested and requested == property_of(source)
                     and source.report.preference and source.report.preference == value
-                    and len(owner) >= 2 and owner[-2:] in player)
+                    and len(owner) >= 2 and owner in player)
     # Open text is not a typed preference. The answer must be a literal
     # suffix of a witnessed assertion, not a subject or generated phrase.
     return (compatible(source, requested) and not possessive(player) and source.key.startswith("topic_")

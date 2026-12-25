@@ -188,7 +188,10 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     @app.get("/health")
     def health():
         return dict(provider=core.provider.name, mode=mode, protocol_version="1.0",
-                    source=source, status="ok", local_voice_enabled=local_voice_enabled, story_revision=ACTIVE.get()[0].revision)
+                    source=source, status="ok", local_voice_enabled=local_voice_enabled,
+                    story_revision=ACTIVE.get()[0].revision, notes=bool(getattr(selected, "notes", False)),
+                    output=getattr(selected, "output", "mock"),
+                    flow="episodes" if getattr(selected, "episodes", False) else "classic")
 
     @app.get("/v1/dates", response_model=DateView)
     def date_view(profile_id: Id):

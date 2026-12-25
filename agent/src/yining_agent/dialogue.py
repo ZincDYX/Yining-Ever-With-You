@@ -34,7 +34,9 @@ def error_code(exc):
     if isinstance(exc, ValueError) and str(exc) in (
         "incomplete_response", "unknown_memory", "untrusted_speech", "unsupported_recollection",
         "unavailable_action", "invalid_interpretation", "invalid_content", "oversized_response",
-        "echoed_input", "unused_preference", "wrong_speaker", "invalid_ranking", "expired_evidence"
+        "echoed_input", "unused_preference", "wrong_speaker", "invalid_ranking", "expired_evidence",
+        "invalid_reading", "invalid_judgment", "unreliable_input", "review_ooc", "review_echo",
+        "review_owner", "review_time", "review_missing"
     ):
         return str(exc)
     if isinstance(exc, ValueError) and str(exc) in {
@@ -258,7 +260,12 @@ class Dialogue:
                 return previous
         trace = dict(mode=core.mode, source=req.input.source, phase="start", error="", retrieval_ms=0)
         label = core.provider.name
-        task = asyncio.create_task(self.draft(req, trace))
+        from . import episode_flow
+        confirmed = episode_flow.Confirmed()
+        use_episodes = (getattr(core.provider, "episodes", False) and req.world.senses is not None
+                        and core.mode in ("FullSystem", "NoMemory"))
+        task = asyncio.create_task(episode_flow.run(self, req, trace, confirmed) if use_episodes
+                                   else self.draft(req, trace))
         core.pending[key] = task
         try:
             proposal, decision, candidates = await asyncio.wait_for(task, core.provider.budget)
@@ -270,18 +277,19 @@ class Dialogue:
             trace["error"] = error_code(exc)
             label = "fallback:" + trace["error"]
             proposal = say("模型未通過檢查，請重試。")
-            decision, candidates = semantic.Decision(), []
+            decision, candidates = confirmed.decision or semantic.Decision(), []
         finally:
             core.pending.pop(key, None)
         with core.store.transaction() as db:
             check_pending(db, req)
             before = (core.psy.updater.initial(core.store.now()) if core.mode == "NoMemory"
                       else core.psy.state(db, req.profile_id))
-            if trace["error"]:
+            if trace["error"] and not confirmed.decision:
                 op, state, expression = "NO_OP", before, core.psy.express(before)
             else:
-                active = {m.id for m in core.store.list(db, req.profile_id)} if candidates else set()
-                if any(m.status == "active" and m.id not in active for m in candidates):
+                dependencies = confirmed.evidence or candidates
+                current = {m.id: m for m in core.store.list(db, req.profile_id, history=True)} if dependencies else {}
+                if any(current.get(m.id) != m for m in dependencies):
                     trace["error"] = "expired_evidence"
                     label = "fallback:expired_evidence"
                     proposal = say("記憶已變動，請重試。")
@@ -289,7 +297,12 @@ class Dialogue:
                     op, state, expression = "NO_OP", before, core.psy.express(before)
                 else:
                     op, state, expression = core.evidence(db, req, decision=decision)
-                    trace["phase"] = "done"
+                    trace["phase"] = "input_only" if trace["error"] else "done"
+                    if decision.episode:
+                        trace.update(fact_results=list(decision.outcomes),
+                                     confirmed_input=core.mode == "FullSystem" and bool(
+                                         decision.event or decision.mind or decision.outcomes),
+                                     linked_event=bool(decision.parent))
             plan = present(req, proposal, expression, label)
             if not trace["error"] and decision.embodied:
                 plan.movement = trace.get("movement", "stay")
@@ -311,5 +324,7 @@ class Dialogue:
                     and decision.reason not in ("review_declined", "unreliable_input")):
                 self.remember(req, plan, decision)
         if core.preview and not trace["error"]:
-            core.preview.commit(decision.preview, plan)
+            from .live import prefix
+            opening = prefix(plan.speech_before) if use_episodes else plan.speech_before
+            core.preview.commit(decision.preview, plan.model_copy(update={"speech_before": opening}))
         return plan

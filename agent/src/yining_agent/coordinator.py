@@ -111,6 +111,11 @@ class Coordinator:
                 for n in decision.notes if self.provider.notes else ():
                     ops.append(self.store.remember_note(*args[:4], n.key, n.quote, n.operation, report=n.report))
                 op = next(code for code in ("CORRECT", "UPDATE", "CLARIFY", "ADD", "NO_OP") if code in ops)
+        if decision and decision.accepted and self.mode == "FullSystem":
+            from .memory import ledger
+            decision.outcomes = tuple(ledger.apply(self.store, db, req, claim, self.provider.notes)
+                                      for claim in decision.accepted)
+            op = next((k for k in ("CORRECT", "UPDATE", "CLARIFY", "ADD") if k in decision.outcomes), op)
         if op in ("DELETE", "CORRECT") or kind in ("clarification", "denial"):
             scrub(db, req.profile_id, req.turn_id)
         topic = decision.commitment if decision and event == "promise" else ""
@@ -123,7 +128,9 @@ class Coordinator:
         # before replaying it again immediately after the new impression.
         if not reflecting or event:
             state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
-                                   parent=prior.id if event and prior else None, interpret_text=decision is None,
+                                   parent=prior.id if event and prior else decision.parent if decision else None,
+                                   linked=bool(decision and decision.episode), day=req.date_number,
+                                   interpret_text=decision is None,
                                    contested=bool(decision and decision.contested))
         if reflecting:
             reflection(db, self.store, req, decision, self.provider.notes)

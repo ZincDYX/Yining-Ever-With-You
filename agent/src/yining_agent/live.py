@@ -3,6 +3,7 @@ import asyncio
 from contextvars import ContextVar
 from dataclasses import dataclass
 import json
+import re
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -722,12 +723,32 @@ async def continue_line(provider, context, line):
     return tail if review.supported and review.in_character and review.authorize else ""
 
 
+def prefix(speech):
+    """Split only already verified speech at a complete, nontrivial sentence."""
+    if _channel.get() is not None:
+        stop = re.search(r"^.{6,55}?[。？！](?=.{4,})", speech)
+        if stop and not any(c in stop.group() for c in "「」《》"):
+            return stop.group()
+    return speech
+
+
 async def delivery(core, req):
     """Commit a complete first thought normally. The optional second one is speech only."""
     channel = []
     token = _channel.set(channel)
     try:
         plan = await core.turn(req)
+        if (getattr(core.provider, "episodes", False) and not plan.actions
+                and plan.provider.startswith("chat:") and plan.initiative == "speak"):
+            opening = prefix(plan.speech_before)
+            if opening != plan.speech_before:
+                first = plan.model_copy(update={"speech_before": opening})
+
+                async def verified():
+                    yield first.model_dump_json() + "\n"
+                    yield plan.model_dump_json() + "\n"
+
+                return first, verified()
     finally:
         _channel.reset(token)
     if not channel or plan.actions or not plan.provider.startswith("chat:"):

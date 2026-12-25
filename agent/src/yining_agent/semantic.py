@@ -71,6 +71,10 @@ class Decision:
     preview: tuple | None = field(default=None, repr=False)
     commitment: str = ""
     contested: bool = False
+    episode: bool = False
+    parent: str | None = None
+    accepted: tuple = ()
+    outcomes: tuple[str, ...] = ()
     embodied: bool = False
     event: str | None = None
     prior: MemoryRecord | None = None
