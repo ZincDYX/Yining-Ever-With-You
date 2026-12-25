@@ -1,4 +1,5 @@
 """End-to-end scripted provider, real HTTP handlers, verification and SQLite."""
+import asyncio
 import json
 
 import pytest
@@ -225,3 +226,43 @@ def test_same_named_person_wrong_property_is_not_citable(tmp_path):
         assert trace.get("review_path") != "independent_extract"
         assert not plan["memory_refs"] and plan["provider"].startswith("fallback:")
         assert "綠茶" not in plan["speech_before"]
+
+
+def test_hypothetical_conflict_is_not_a_player_memory_in_either_prompt():
+    from yining_agent.acting import card
+    from yining_agent.story import ACTIVE
+
+    book = ACTIVE.get()[0]
+    assert book.finals["conflict"]
+
+    class Capture:
+        loopback, output, key = True, "json_schema", ""
+
+        async def _local_response(self, canon, data):
+            return canon
+
+    actor = card()
+    fallback = asyncio.run(ChatProvider.respond(Capture(), {}))
+    for packet, field in [(actor, "author"), (fallback, "author_notes")]:
+        assert "conflict" not in packet[field]
+        assert book.finals["conflict"][:60] not in json.dumps(packet, ensure_ascii=False)
+        assert packet[field]["repair"] and book.finals["repair"].startswith(packet[field]["repair"])
+    assert actor["limits"]
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_object_update_keeps_the_name_after_a_comma(tmp_path, index):
+    model = Direct()
+    with TestClient(create_app(tmp_path / "p.db", provider=model)) as client:
+        ask(client, model, "我的風箏叫橘子。", reading(facts=[[0, "我", "", "風箏", "add"]]))
+        text = "我給風箏換了個名字，現在改叫流星。"
+        _, tr = ask(client, model, text, reading(facts=[[index, "我", "", "風箏", "update"]]))
+        assert tr["operation"] == "UPDATE" and tr["review_path"] == "judge"
+        assert any(r["value"] == text[:-1] for r in records(client))
+
+
+@pytest.mark.parametrize("suffix", ["她改叫流星", "我朋友的改叫流星", "現在改叫流星嗎？", "現在想改叫流星"])
+def test_unrelated_or_uncertain_second_clause_stays_out_of_claim(suffix):
+    from yining_agent.attribution import Claim, source_parts
+    claim = Claim(index=0, owner="我", preference="", topic="風箏", operation="update")
+    assert source_parts("我給風箏換了個名字，" + suffix, [claim])[0] == "我給風箏換了個名字"

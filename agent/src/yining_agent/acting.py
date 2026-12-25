@@ -260,9 +260,11 @@ def card():
                 aspiration=book.finals.get("goals", "")[:250],
                 bio=book.finals.get("bio", "")[:240], past=scenario.canonical_backstory,
                 # Biography and authored examples cannot establish a player action.
+                # Keep boundaries and repair style, omit the hypothetical conflict.
+                # Its quoted accusation can leak into a recall answer verbatim.
                 author={k: book.finals[k][:300] for k in (
                     "past", "meeting", "turning", "scene", "choice", "lines", "space", "audio",
-                    "drinks", "books", "door", "conflict", "repair", "arc") if k in book.finals},
+                    "drinks", "books", "door", "repair", "arc") if k in book.finals},
                 motive=book.finals.get("invite", "")[:200], anchor=book.finals.get("anchors", "")[:200])
 
 

@@ -298,7 +298,7 @@ class ChatProvider:
         canon = dict(character=hero.model_dump(), scenario=scenario.model_dump(),
                      author_notes={k: v[:500] for k, v in book.finals.items()
                                    if k in ("routine", "anchors", "flaw", "names", "bio", "style", "voice", "invite",
-                                            "meeting", "turning", "past", "lines", "repair", "conflict", "arc")})
+                                            "meeting", "turning", "past", "lines", "repair", "arc")})
         if "backstory" in data:
             canon["scenario"].pop("canonical_backstory", None)
         if self.loopback and self.output == "json_schema" and not self.key:
