@@ -179,3 +179,35 @@ def test_citation_of_one_field_is_not_evidence_for_another(speech, answers, issu
     line = SimpleNamespace(speech=speech, refs=["e1"])
     eligible = {"e1": dict(subject="櫃子", attribute="材質", value="木製")}
     assert adjudication.speech_issue(audit, line, read, eligible) == issue
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_voice_preview_matches_reserved_tone_only_when_final_style_agrees(monkeypatch, changed):
+    from yining_agent import acting, episode_flow, speech
+    from yining_agent.preview import SpeechPreview
+
+    preview = SpeechPreview()
+    monkeypatch.setattr(preview, "_start", lambda body: (b"checked", iter(())))
+    try:
+        line = SimpleNamespace(speech="留給我看看好嗎？", strength=.83, tone="serious",
+                               face="neutral", gaze="player", gesture="nod", move="speak")
+        ticket = episode_flow.ready_for_voice(SimpleNamespace(preview=preview), line,
+                                              SimpleNamespace(appraisal=[0] * 7 + [6]))
+        mind = SimpleNamespace(reserve=0 if changed else 6 / 9)
+        style = speech.delivery(SimpleNamespace(**acting.direct(line, mind)))
+        body = SimpleNamespace(text=line.speech, **style.model_dump())
+        assert preview.take(body) is None
+        preview.commit(ticket, SimpleNamespace(provider="chat:test", actions=[],
+                                               speech_before=line.speech, speech_style=style))
+        assert (preview.take(body) is None) == changed
+    finally:
+        preview.close()
+
+
+def test_unknown_label_does_not_exempt_a_guess_from_review():
+    with app(mode="NoMemory") as (c, model):
+        guess = "也許你住在四樓？我不確定。"
+        model.stance = dict(stance="assertion", answerable=False, quote=guess)
+        tr, _, _ = ask(c, model, "我住幾樓？", who="question", recall=True, spoken=guess,
+                       grounded="unknown")
+        assert tr["error"] == "review_unsupported" and not tr["abstention_verified"]

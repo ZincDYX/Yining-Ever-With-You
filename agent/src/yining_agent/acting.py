@@ -241,9 +241,11 @@ def resolve(req, read, records, now, notes):
 
 
 def direct(performance, mind):
-    # The actor selects both strategy and manner. Affect only bounds expression.
-    p = performance
-    hide = mind.reserve if mind else 0
+    return direction_for_reserve(performance, mind.reserve if mind else 0)
+
+
+def direction_for_reserve(p, hide):
+    """Use the same weight and rate for private synthesis and approved playback."""
     weight = round(p.strength * (1 - .38 * hide), 3)
     return dict(preset=p.face, weight=weight, strategy=p.move, tone=p.tone,
                 gaze="away" if p.gaze == "away" else "player", gesture=p.gesture,

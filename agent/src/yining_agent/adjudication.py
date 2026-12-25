@@ -166,3 +166,12 @@ def states_values(line, eligible):
                 canonical == value and norm(alias) in text for alias, canonical in POLICY.aliases.items()):
             return False
     return True
+
+
+def needs_stance_check(issue, audit, line, read, eligible):
+    """Tentative guesses can masquerade as honest uncertainty in either direction."""
+    if not read.recall or line.refs or issue not in ("", "unsupported", "missing"):
+        return False
+    if set(read.select) & set(audit.answers) & eligible.keys():
+        return False
+    return bool(issue) or audit.grounded == "unknown"

@@ -139,8 +139,8 @@ def eligible_packet(packet, book, read):
 def ready_for_voice(core, line, read, previous=None):
     if not line or not line.speech or not core.preview or not acting.safe_text(line.speech):
         return None
-    direction = acting.direct(line, None)
-    direction["rate"] = round(1 - .12 * min(1., max(0., read.appraisal[-1] / 9)), 3)
+    reserve = min(1., max(0., read.appraisal[-1] / 9))
+    direction = acting.direction_for_reserve(line, reserve)
     return core.preview.start(live.prefix(line.speech), direction, reuse=previous)
 
 
@@ -333,11 +333,10 @@ async def run(dialogue, req, trace, confirmed):
         if not issue:
             eligible = eligible_packet(packet, book, read)
             issue = adjudication.speech_issue(verdict, line, read, eligible)
-            if (issue in ("unsupported", "missing") and read.recall and not line.refs
-                    and not (set(read.select) & set(verdict.answers) & eligible.keys())
-                    and await check_abstention(judge, packet["player"], line, eligible, trace)):
-                trace["abstention_verified"] = True
-                issue = ""
+            if adjudication.needs_stance_check(issue, verdict, line, read, eligible):
+                clear = await check_abstention(judge, packet["player"], line, eligible, trace)
+                trace["abstention_verified"] = clear
+                issue = "" if clear else "unsupported"
         if not issue and (ambient or not read.recall) and line.speech and (
                 norm(line.speech) == norm(packet["player"]) or working.repeated(line.speech, previous)):
             issue = "echo"
