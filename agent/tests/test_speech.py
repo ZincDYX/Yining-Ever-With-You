@@ -236,3 +236,12 @@ def test_directed_stream_negotiation_and_pre_audio_fallback(tmp_path, monkeypatc
         provider.speech_streamer = lambda *_: iter([])
         r = client.post("/v1/speech", json=body, headers=headers)
         assert r.headers["x-yining-voice"] == "kokoro"
+
+
+@pytest.mark.parametrize("tail", ["」", "’", "）", "……」\n", "。 🐾"])
+def test_no_punctuation_only_tail_is_sent_to_the_local_voice(tail):
+    text = "今晚想一起走走嗎？"
+    chunks = list(speech.phrases(text + tail))
+    assert len(chunks) == 1 and chunks[0].startswith(text)
+    assert list(speech.phrases(text + tail + "等等！"))[-1].endswith("等等！")
+    assert list(speech.phrases(tail)) == []

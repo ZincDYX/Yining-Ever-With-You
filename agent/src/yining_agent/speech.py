@@ -147,6 +147,10 @@ def phrases(text):
     """Keep words and short interjections attached. Split at breaths, not every comma."""
     words = ""
     for part in re.findall(r"[^，、,；;。！？!?…\n]+[，、,；;。！？!?…\n]*", text):
+        # A trailing quote, bracket or emoji can follow a complete breath.
+        # Passing it alone to Kokoro yields silence after the stream started.
+        if not any(ch.isalnum() for ch in part):
+            continue
         words += part.strip()
         if len(words) >= 6 and (words.endswith(tuple("。！？!?…；;")) or len(words) >= 15):
             yield words
@@ -219,6 +223,8 @@ def render(body):
     # Preserve the original Traditional Chinese subtitle and memory verbatim.
     text = convert.convert(spoken_text(body.text))
     chunks = list(phrases(text))
+    if not chunks:
+        raise ValueError("voice_unavailable")
     total = 0
     for i, words in enumerate(chunks):
         speed, pitch, pause = pace(body, words, i)
