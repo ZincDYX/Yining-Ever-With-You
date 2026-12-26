@@ -392,6 +392,7 @@ class InputLane:
             return
         decision.accepted = correction.accepted
         trace["claims"] = details["claims"]
+        trace["claim_scopes"] = details["claim_scopes"]
         trace["coverage_recovered"] = True
         trace.pop("incomplete_input", None)
 
@@ -403,7 +404,7 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
             or req.input.source not in ("text", "asr") or read.who not in ("self", "question")
             or read.confidence < .85 or review.request != "recommend" or review.grounded != "memory"
             or len(chosen) != 1 or chosen[0].entry.category != "preference"
-            or read.period not in ("current", "usual") or semantic.AMBIGUOUS.search(text.rstrip("?？"))
+            or read.period not in ("current", "usual") or not semantic.direct_request(text)
             or not recall.unique_point(req, chosen)):
         return read
     if "gesture_confirmed" not in trace:
@@ -514,7 +515,8 @@ async def run(dialogue, req, trace, confirmed):
             trace["review_request"] = verdict.request
         # Choosing an item on personal history needs the same evidence as a
         # recall question, even when the actor treats it as a present request.
-        if not read.recall and (read.action == "recommend" or (verdict and verdict.request == "recommend")):
+        authorized_choice = read.action == "recommend" and trace["action_authorized"]
+        if not read.recall and (authorized_choice or (verdict and verdict.request == "recommend")):
             read = read.model_copy(update={"recall": True})
         line = scope.bind(line, verdict)
         issue = checked_references(line, read, book, packet, scope)

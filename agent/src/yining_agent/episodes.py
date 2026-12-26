@@ -202,6 +202,7 @@ mind 是當下主觀猜測、意願、未解的問題，各一句極短的摘要
 plan 是以寧自己的下一步 [none/propose/defer/drop/pursue,已有g編號,具體意圖,可行時機,最早約會日]。
 propose 若需要操作物件才完成，增填 plan_execution 為 objects 的 動作@物件id。僅說話或等待就留空。已有計畫的 requires 是達成條件，available=false 請等候或改期。計畫不能代替當下的操作授權。
 值得主動做才 propose，不要重複建立。pursue 表示本輪實際說出、問起或執行，若時機不對可 defer 或 drop。
+陳述個人資料、告知選擇或表達喜好本身不要求行動，也不要求回憶。除非另有明確請求，action=none、recall=false。
 action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。請依習慣或偏好挑選、指示適合的物件，action 必填 recommend，不能用 none。根據記憶挑選物件一律用 recommend，recall=true，target=""，能否選出取決於查到的證據。手勢的請求即使是問句也要獨立處理，不能只記在 plan。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。
 page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
 無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都必須使用列出的八個欄位。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
@@ -507,7 +508,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
         elif not sensor and read.action == "recommend":
             # A question is not testimony. Asking for a recommendation still
             # requires independent authorization, matching speech and one live prop.
-            if read.who in ("self", "question") and not semantic.AMBIGUOUS.search(text.rstrip("?？")):
+            if read.who in ("self", "question") and semantic.direct_request(text):
                 decision.reason = "recommend"
         elif not sensor:
             frame = semantic.Interpretation(speaker=read.who, event="none", quote=text, preference="",

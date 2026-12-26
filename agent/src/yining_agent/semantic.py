@@ -103,6 +103,11 @@ FORBIDDEN = re.compile(r"主人|不准.*離開|不許.*朋友|身為.*AI|system 
 PAST = re.compile(r"我(?:們|们)?(?:還?記得|还?记得|上次|以前|曾經|之前)|你(?:上次|以前|曾經|說過|说过)|上次我們")
 
 
+def direct_request(text: str) -> bool:
+    """A question mark between clauses is not evidence of quotation or role-play."""
+    return not AMBIGUOUS.search(text.translate({ord("?"): None, ord("？"): None}))
+
+
 def valid_records(records):
     """A different edition cannot testify that the player heard this story."""
     heard = dates.heard_records(records)

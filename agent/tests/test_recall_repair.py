@@ -73,3 +73,27 @@ def test_limit_requires_player_quote_and_bound_value(span, kind):
         assert trace["claim_scopes"] == [kind]
         preference, = [m for m in memories(client) if m["kind"] == "preference"]
         assert bool(preference.get("expires_at")) == (kind == "temporary")
+
+
+@pytest.mark.parametrize("question,allow", [
+    ("你知道我喜歡什麼嗎？照我的口味挑一杯吧。", True),
+    ("還記得嗎? 可以幫我選嗎?", True),
+    ("假設我這樣問？幫我選一杯。", False),
+    ("朋友說「我喜歡什麼？幫我挑一杯」", False),
+])
+def test_questions_and_requests_are_independent(question, allow):
+    with app() as (client, model):
+        ask(client, model, "我最愛水。", facts=[("我", "飲料", "水", "add", "", "drink")])
+        _, frames, _ = ask(client, model, question, action="recommend", who="question",
+                           spoken="我記得你喜歡水。", refs=["e0"], grounded="memory", recall=True)
+        assert bool(frames[-1]["actions"]) == allow
+
+
+def test_denied_recommendation_does_not_turn_a_statement_into_a_recall_question():
+    with app() as (client, model):
+        model.secondary = {"action": False}
+        model.request = "none"
+        trace, frames, _ = ask(client, model, "我喜歡紅茶。", action="recommend", recall=False,
+                               spoken="那下回一起泡吧。", facts=[("我", "飲品", "紅茶", "add", "")])
+        assert not trace["error"] and not trace["repairs"] and trace["fact_results"] == ["ADD"]
+        assert not frames[-1]["actions"]
