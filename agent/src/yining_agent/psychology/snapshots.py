@@ -19,7 +19,7 @@ class Snapshot(StrictModel):
 
 
 def fingerprint(config):
-    reducer = f"v2|{DATES.recovery}|{DATES.edge}|{config.model_dump_json()}"
+    reducer = f"v3|{DATES.recovery}|{DATES.edge}|{config.model_dump_json()}"
     return sha256(reducer.encode()).hexdigest()
 
 

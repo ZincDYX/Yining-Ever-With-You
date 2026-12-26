@@ -4,7 +4,7 @@ import sqlite3
 import pytest
 from pydantic import ValidationError
 
-from test_episodes import app, ask, memories
+from test_episodes import app, ask, command, memories
 from yining_agent import episodes
 from yining_agent.memory import MemoryRecord, MemoryStore
 from yining_agent.memory.db import _MIGRATIONS
@@ -146,3 +146,78 @@ def test_same_name_clarification_cannot_point_or_move():
                                action="point_at", target="tea_black", spoken="你說的是哪一位？",
                                refs=[], grounded="unknown", update={"select": ["e0"]})
         assert not trace["error"] and not frames[0]["actions"]
+
+
+@pytest.mark.parametrize("target,action,outcome", [
+    ("tea_black", "none", "external_report"),
+    ("lamp_01", "none", "external_report"),
+    ("book_01", "none", "external_report"),
+    ("book_02", "inspect", "pending"),
+    ("", "inspect", "external_report"),
+    ("", "none", "unknown"),
+])
+def test_unobserved_actions_and_ambiguous_intent_cannot_settle_promises(tmp_path, target, action, outcome):
+    file = tmp_path / "pending.db"
+    with app(file) as (c, m):
+        ask(c, m, "下回我會陪你看看。", event="promise", target=target)
+        command(c, 1, "end")
+    with app(file, day=2) as (c, m):
+        trace, _, _ = ask(c, m, "那現在就來吧。", day=2, event="fulfillment", link="e0",
+                          action=action, target=target or "book_02", update={"outcome": outcome},
+                          verdict="premature")
+        assert trace["event_check"] == "awaiting_outcome"
+        assert not trace["story_event"]
+        assert not any(row["value"] == "fulfillment" for row in memories(c))
+
+
+def test_external_result_needs_an_explicit_past_report(tmp_path):
+    file = tmp_path / "reported.db"
+    with app(file) as (c, m):
+        ask(c, m, "下次來之前我會替你寄信。", event="promise")
+        command(c, 1, "end")
+    with app(file, day=2) as (c, m):
+        trace, _, _ = ask(c, m, "答應你的信我已經寄了。", day=2, event="fulfillment",
+                          link="e0", update={"outcome": "external_report"})
+        assert trace["linked_event"] and trace["story_event"] == "fulfillment"
+
+
+def test_old_report_cannot_close_a_scene_promise_in_journal_or_arc(tmp_path, monkeypatch):
+    from yining_agent import agenda, working
+    from yining_agent.psychology import service
+
+    file = tmp_path / "legacy.db"
+    with app(file) as (c, m):
+        ask(c, m, "明天一起讀書吧。", event="promise", target="book_02")
+        command(c, 1, "end")
+    with app(file, day=2) as (c, m):
+        with monkeypatch.context() as old:
+            old.setattr(service, "needs_receipt", lambda p: False)
+            old.setattr(agenda, "needs_receipt", lambda p: False)
+            ask(c, m, "我們剛才看過了。", day=2, event="fulfillment", link="e0",
+                update={"outcome": "external_report"})
+            assert any(r["value"] == "fulfillment" for r in memories(c))
+        assert not any(r["value"] == "fulfillment" for r in memories(c))
+        store = MemoryStore(file)
+        with store.transaction() as db:
+            rows = store.list(db, "case")
+            assert any(r.value == "fulfillment" for r in rows)
+            assert not any(r.value == "fulfillment" for r in working.relationship_arc(rows, 2, True)[1])
+            assert any(r.value == "promise" and v["status"] == "open" for r, v in agenda.events(rows, True))
+
+
+@pytest.mark.parametrize("execution", ["inspect@book_01", "point_at@tea_black", "unavailable"])
+def test_speech_cannot_authorize_its_own_unrequested_action(execution):
+    from yining_agent import adjudication
+
+    with app() as (c, m):
+        complete = m._complete
+
+        async def audit(job):
+            raw = await complete(job)
+            if job["messages"][0]["content"].startswith(episodes.BOUNDARY + adjudication.SPEECH):
+                return json.dumps({**json.loads(raw), "execution": execution})
+            return raw
+
+        m._complete = audit
+        trace, frames, _ = ask(c, m, "等一下再看。", spoken="我現在就做。")
+        assert trace["error"] == "review_premature" and not frames[-1]["actions"]

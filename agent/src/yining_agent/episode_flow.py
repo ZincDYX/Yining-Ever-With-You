@@ -419,7 +419,11 @@ async def run(dialogue, req, trace, confirmed):
                 line = line.model_copy(update=dict(movement="stay", gaze="player"))
             else:
                 resolution.align_action(req, read, verdict, decision, chosen, trace)
-            return commit_performance(req, packet, book, decision, line, ticket, trace)
+            action = decision.action
+            execution = f"{action.type}@{action.target_id}" if action else ""
+            if not verdict.execution or verdict.execution == execution:
+                return commit_performance(req, packet, book, decision, line, ticket, trace)
+            issue = "premature"
         trace["speech_issue"] = issue
         if attempt:
             raise ValueError("review_" + issue)
@@ -428,6 +432,8 @@ async def run(dialogue, req, trace, confirmed):
                           objective=dict(period=read.period, day=read.day, event=decision.event,
                                          emotion=read.feeling._asdict(), chosen=read.select, reason=issue),
                           revision="只用真實證據，沒依據就坦白不確定。不要照抄。換自然口氣接話。")
+        if issue == "premature":
+            correction.update(revision="動作尚未確認。只表達此刻意願，不要描述或宣稱任何操作。")
         if issue in ("time", "owner", "unsupported", "missing"):
             selected = read.select + (verdict.answers if verdict else [])
             requested = scope.repair(selected)

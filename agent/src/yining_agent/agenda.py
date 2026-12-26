@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 
 from .psychology.evidence import LABELS
-from .psychology.service import _timeline
+from .psychology.service import _timeline, is_scene_target, needs_receipt, verified_records
 
 
 @dataclass(frozen=True)
@@ -63,10 +63,11 @@ def events(rows, consent):
               and r.value in LABELS]
     # These closures represent objective evidence. Acknowledgement does not erase distress.
     addressed = {p for m in issues if m.value == "apology" for p in m.related_event_ids}
-    closed = {ref for event in _timeline(rows) if event.kind in ("fulfillment", "breach")
+    timeline = _timeline(rows)
+    closed = {ref for event in timeline if event.kind in ("fulfillment", "breach")
               for ref in event.evidence_refs[1:]}
     items = []
-    for m in issues:
+    for m in verified_records(issues, timeline):
         p = impressions.get((m.session_id, m.turn_id))
         source = p.excerpt if consent and p else ""
         status = "observed"

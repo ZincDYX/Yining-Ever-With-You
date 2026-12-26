@@ -19,6 +19,7 @@ from .contracts import (ACTIONS, ROOT, ActionResult, Data, Id, Receipt, Session,
                         Text, TurnPlan, TurnRequest)
 from .coordinator import Coordinator, scrub
 from .memory import MemoryStore
+from .psychology.service import verified_records
 from .providers import configured_provider
 from . import dates, speech
 from .contracts import Presentation
@@ -268,7 +269,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     @app.get("/v1/memories")
     def memories(profile_id: Id, history: bool = False, choices: bool = False):
         with store.transaction() as db:
-            items = store.list(db, profile_id, history)
+            items = verified_records(store.list(db, profile_id, history))
             if not choices:
                 return {"items": items}
             # Keep the controller picker in sync with the same policy used by PATCH.

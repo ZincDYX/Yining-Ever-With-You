@@ -6,6 +6,7 @@ from threading import RLock
 from time import monotonic
 
 from . import semantic
+from .psychology.service import verified_records
 from .story import ACTIVE, norm
 from .memory.models import Perspective, MemoryRecord
 from .memory.store import MemoryStore, _id, _write
@@ -218,6 +219,7 @@ def relationship_arc(records, day, notes):
     Rebuild from the live profile so that deleting a source removes its impact.
     Only exact consented accounts and verified events can supply a subject.
     """
+    records = verified_records(records)
     minds = {m.turn_id: m.perspective for m in records if m.status == "active" and m.perspective
              and m.perspective.feeling and 0 < m.perspective.date <= day}
     eligible = [m for m in records if m.status == "active" and m.turn_id in minds

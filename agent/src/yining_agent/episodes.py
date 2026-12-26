@@ -52,6 +52,7 @@ class Reading(Data):
     feeling: AffectFields
     reliability: StrictInt = Field(ge=-9, le=9)
     mind: tuple[str, str, str] = ("", "", "")
+    outcome: Literal["external_report", "pending", "unknown"] = "unknown"
     action: Literal["none", "look_at", "point_at", "inspect", "lamp_on", "lamp_off", "repeat",
                     "continue", "recommend"] = "none"
     target: str = ""
@@ -116,7 +117,7 @@ def decode(raw, trace):
                 continue
             if field == "facts" and bad_items and len(detail["loc"]) > 1:
                 continue
-            if field not in ("plan", "mind", "action", "target", "page", "select", "link"):
+            if field not in ("plan", "mind", "action", "target", "page", "select", "link", "outcome"):
                 raise
             data.pop(field, None)
             if field in ("target", "action"):
@@ -154,6 +155,8 @@ recall=true 表示要查玩家、親友或過去經歷，select 列出解答需�
 非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 現況、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。單純問以前提過的資訊不表示已換過版本，未改變仍選 current。
 event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/recall/forgot/mistake。
 承認造成傷害與表達歉意是兩個行為。只承認剛發生的失約用 breach，不論有無已記錄約定；單純自責不是 apology。為已知傷害直接致歉才用 apology。履約或違約只連 open，致歉只連 unresolved。假設、同理、引述和重提往事不算新事件。最後三項只用於已介紹的房內物件。link 是針對的那件未完成約定或傷害之 e 編號，語意有歧義留空。
+promise 提到未來要一起操作的場景物件，target 填該物件 id，action 仍填 none。邀請現在執行只填 action，不算履約。
+只在 fulfillment 增填 outcome。只有明白報告已做完的場景外事項填 external_report。打算做、正在做、請對方一起做都是 pending。其他 unknown。
 appraisal 八整數 0 到 9 為相關性、利弊（-9 至9）、確定度、責任程度（0 到 9，不可負數）、能否應對、強度、威脅、掩飾。
 feeling 八整數 -9 到9 是此刻喜悅、憤怒、悲傷、焦慮、平靜的變化，延續度（0到9）、靠近感、釋然。
 reliability 必須是單一整數，表示對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。考慮未解事件、先前的感受、意圖與關係。
@@ -180,7 +183,7 @@ SPEAK = BOUNDARY + """
 不可用同名另一個人。無對應證據就坦白自己想不起來，refs=[]，不猜答案，不斷言對方從未提過。問題問已改變的以前狀況時只回答過去的值。
 即使話題與以前有關，若只談玩家現在的話或自己的感受，refs 必須為空。player 裡的我就是你眼前的對方；回答時一定轉成「你」。回憶不靠你親眼見過，對方以前告訴過你的資訊就足夠。
 回憶或推薦要說出所用的 value（可換簡繁），每個人和值一一對準，refs 只列實際用的資料。問題裡暗示的情節不能證明發生過。別補細節、理由或物品位置。
-有人物或物件事實就優先給準確、簡短的回應。不要每次都從語氣詞開始，不加無關的追問，不要提及未被問到的其他人。別宣稱動作已成功。想像、規劃和事實要分清，未完成的事不要自稱做過。
+有人物或物件事實就優先給準確、簡短的回應。不要每次都從語氣詞開始，不加無關的追問，不要提及未被問到的其他人。動作由場景另外執行，只回應當下意願，不描述自己正在操作物件或宣稱動作成功。想像、規劃和事實要分清，未完成的事不要自稱做過。
 環境輸入沒有玩家台詞。依時機自行決定等待、注視、移動、邀請或搭話。若選擇主動推進 g 計畫，在 task 填編號。
 新介紹的同名人物只要身分不同就視為不同的人，不能混用或自稱記錯。
 不要承諾已經保存資料、重述操作或提到介面。用眼前能看到的東西或自己的感受接話，只接玩家剛說的當下話題。不要自動招待、重播開場、憑空補上誰取的名字或理由，不推測他人個性。只在相關時用房間資訊。文字對話 move=speak。ambient 時可 offer，感知時可 wait/watch 並留空 speech。
@@ -351,7 +354,13 @@ def authorize(req, read, verdict, book, trace, consent, now):
         kind = read.event
         ref = read.link if read.link == verdict.parent else ""
         parent = agenda.parent_for(kind, ref, book.handles, book.events)
-        if kind in semantic.STORY_EVENTS:
+        promise = book.handles.get(ref) if parent else None
+        if kind == "fulfillment" and promise and (
+                read.action != "none" or read.outcome != "external_report"
+                or agenda.needs_receipt(promise)):
+            trace["event_check"] = "awaiting_outcome"
+            decision.reason = "awaiting_outcome"
+        elif kind in semantic.STORY_EVENTS:
             from .dates import heard_records
             target = next((r for r in heard_records(book.rows) if r.value == read.target), None)
             if target:
@@ -365,7 +374,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
         else:
             decision.event, decision.parent = kind, parent
             if kind == "promise":
-                target = read.target if read.target in ("book_01", "book_02", "comic") else "unspecified"
+                target = read.target if agenda.is_scene_target(read.target) else "unspecified"
                 decision.commitment = "next_" + target
         if decision.event and decision.mind and consent and len(text) <= 96:
             decision.mind = decision.mind.model_copy(update={"excerpt": text})

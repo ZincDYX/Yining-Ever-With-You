@@ -4,12 +4,22 @@ import json
 from datetime import timedelta
 from sqlite3 import Connection
 
+from ..contracts import CATALOG
 from ..memory import MemoryRecord, MemoryStore, Mode
 from ..memory.store import _id, _receipt, _remember, _write
 from .evidence import LABELS, appraise, classify
 from .models import DEFAULT, Appraisal, Expression, PsychologicalState, PsychologyConfig
 from .update import StateUpdater
 from .snapshots import materialize
+
+
+def is_scene_target(target):
+    return target in CATALOG or target in ("book", "comic")
+
+
+def needs_receipt(promise):
+    """A concrete in-world commitment can be closed only by observed execution."""
+    return is_scene_target(promise.key.removeprefix("next_"))
 
 
 def _single(open_items, record, day):
@@ -29,6 +39,8 @@ def _single(open_items, record, day):
                   or record.value not in ("book_01", "book_02") or record.key != "inspect"
                   or not {"yining", "player"} <= set(record.observation.participants)):
                 continue
+        elif record.value == "fulfillment" and needs_receipt(promise):
+            continue
         elif record.related_event_ids and key not in record.related_event_ids:
             continue
         matches.append(key)
@@ -83,6 +95,18 @@ def _timeline(records: list[MemoryRecord], cursor=None) -> list[Appraisal]:
     if cursor is not None:
         cursor["day"] = day
     return events
+
+
+def verified_records(records, timeline=None):
+    """Hide obsolete reported completions without deleting the original save."""
+    claims = {m.id for m in records if m.kind == "relationship" and m.value == "fulfillment"
+              and m.status == "active"}
+    if not claims:
+        return records
+    if timeline is None:
+        timeline = _timeline([m for m in records if m.status in ("active", "unconfirmed")])
+    claims.difference_update(event.event_id for event in timeline if event.kind == "fulfillment")
+    return [m for m in records if m.id not in claims]
 
 
 def unresolved(records, *, notes=False):
