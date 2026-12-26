@@ -32,7 +32,8 @@ from yining_agent.providers import configured_provider
 PROFILE = "unity_probe"
 PORT = 18765
 BUILD = ROOT / "runtime/Windows"
-TRACES = ("feeling_review", "feeling_route", "feeling_verified", "feeling_review_ms", "claim_scopes", "gesture_confirmed", "intent_review_ms", "requested_action", "action_authorized", "review_ground", "review_request", "action_check",
+TRACES = ("interpretation_timeout_retry", "execution_check", "receipt_only", "event_corroborated", "event_confidence", "report_verified",
+          "preference_request", "feeling_review", "feeling_route", "feeling_verified", "feeling_review_ms", "claim_scopes", "gesture_confirmed", "intent_review_ms", "requested_action", "action_authorized", "review_ground", "review_request", "action_check",
           "abstention_verified", "evidence_free_repair", "stance_review_ms", "phase", "error", "flow", "window", "pool_size", "claims", "fact_results", "input_scope",
           "event_check", "story_event", "relationship_delta", "operation", "confirmed_input",
           "constraint", "retrieval_ms", "interpret_ms", "verify_ms", "input_review_ms", "response_ms",
@@ -76,7 +77,11 @@ def observe(model, faults, calls):
             call["injection"] = "truncated_optional"
         elif current == "R2" and lane == "reading" and "invalid_axis" not in triggered:
             call["injection"] = "invalid_axis"
-        elif current == "T1" and lane == "reading" and "timeout" not in triggered:
+        elif current == "T0" and lane == "reading" and "stall_once" not in triggered:
+            call["injection"] = "stall_once"
+        elif current == "T1" and lane == "reading":
+            # Keep the outage active across both attempts, so the original
+            # hard timeout case still reaches the client recovery interface.
             call["injection"] = "timeout"
         fault = call.get("injection")
         if fault:
@@ -95,7 +100,7 @@ def observe(model, faults, calls):
 
     async def streamed(job):
         fault, data = classify(job, True)
-        if fault == "timeout":
+        if fault in ("timeout", "stall_once"):
             # Real task runs into the production request deadline.
             await asyncio.sleep(12)
         if fault:
