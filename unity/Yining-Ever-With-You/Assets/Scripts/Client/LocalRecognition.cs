@@ -26,7 +26,20 @@ namespace Yining
         private string device;
         private DateTime startedAt;
         private CancellationTokenSource preview;
-        private int nextFrame;
+        private int nextFrame, captured;
+        private string chosen;
+        private float[] samples;
+        public float Level { get; private set; }
+        public string Device => string.IsNullOrEmpty(device) ? "系統預設" : device;
+
+        public string CycleDevice()
+        {
+            var devices = Microphone.devices;
+            if (devices.Length == 0) return "找不到麥克風";
+            int next = Array.IndexOf(devices, chosen ?? device) + 1;
+            chosen = next < devices.Length ? devices[next] : "";
+            return "麥克風 · " + (chosen.Length == 0 ? "系統預設" : chosen);
+        }
         private bool decoding;
         private bool microphone;
 
@@ -45,7 +58,8 @@ namespace Yining
             }
             device = null;
             string selection = Environment.GetEnvironmentVariable("WH_MIC");
-            if (!string.IsNullOrWhiteSpace(selection))
+            if (chosen != null) device = Array.IndexOf(devices, chosen) >= 0 ? chosen : null;
+            else if (!string.IsNullOrWhiteSpace(selection))
             {
                 if (!int.TryParse(selection, out int index) || index < 0 || index >= devices.Length)
                     throw new AgentException("麥克風編號無效，請檢查 WH_MIC");
@@ -63,12 +77,26 @@ namespace Yining
             preview = new CancellationTokenSource();
             Interim = "";
             decoding = false;
-            nextFrame = Mathf.CeilToInt(clip.frequency * .75f);
+            captured = 0;
+            Level = 0;
+            samples = new float[Mathf.Max(1, clip.frequency / 20) * clip.channels];
+            nextFrame = Mathf.CeilToInt(clip.frequency * .55f);
         }
 
         public void Poll()
         {
-            if (recording && microphone && !decoding) Poll(Microphone.GetPosition(device));
+            if (!recording || !microphone) return;
+            int position = Microphone.GetPosition(device);
+            if (position <= captured) return;
+            captured = position;
+            int offset = position - samples.Length / recording.channels;
+            if (offset >= 0 && recording.GetData(samples, offset))
+            {
+                float peak = 0;
+                foreach (float sample in samples) peak = Mathf.Max(peak, Mathf.Abs(sample));
+                Level = Mathf.Max(peak, Level * .86f);
+            }
+            Poll(position);
         }
 
         // Decode growing prefixes. Never enqueue a backlog or submit a partial to the Agent.
@@ -117,8 +145,8 @@ namespace Yining
             recording = null;
             var start = startedAt;
             int rate = clip.frequency;
-            int frames = microphone ? Microphone.GetPosition(device) : clip.samples;
-            if (microphone) Microphone.End(device);
+            int frames = microphone ? Mathf.Max(captured, Microphone.GetPosition(device)) : clip.samples;
+            Debug.Log($"YINING_ASR final frames={frames} rate={rate}");
             byte[] wav;
             try
             {
@@ -127,6 +155,7 @@ namespace Yining
             }
             finally
             {
+                if (microphone) Microphone.End(device);
                 UnityEngine.Object.Destroy(clip);
             }
 
@@ -139,8 +168,9 @@ namespace Yining
             {
                 throw new AgentException("無法連接本機語音辨識，請稍後重試。");
             }
+            if (text.Length == 0) text = Interim; // Review only. Never submit a partial automatically.
             if (text.Length == 0)
-                throw new AgentException("沒聽清楚，請靠近麥克風再試一次。");
+                throw new AgentException("沒聽清楚 · 按 F4 切換麥克風");
             return new ASRResult
             {
                 Text = text, Locale = "zh-TW", StartUtc = start,
@@ -205,7 +235,7 @@ namespace Yining
             float rms = Mathf.Sqrt((float)(sum / frames));
             float gain = peak > .005f && rms > .0008f ? Mathf.Clamp(.62f / peak, 1f, 16f) : 1f;
             if (frames < clip.frequency * .25f) throw new AgentException("錄音太短，請按住 V 說完整句子再鬆開");
-            if (peak < .0001f) throw new AgentException("麥克風沒有訊號，請檢查輸入裝置和靜音");
+            if (peak < .0001f) throw new AgentException("麥克風沒有訊號 · 按 F4 切換裝置");
             int dataBytes = frames * sizeof(short);
             using var stream = new MemoryStream(44 + dataBytes);
             using var writer = new BinaryWriter(stream);

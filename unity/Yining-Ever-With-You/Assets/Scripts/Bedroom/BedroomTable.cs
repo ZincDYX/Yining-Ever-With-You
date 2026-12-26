@@ -68,8 +68,8 @@ namespace Yining
             }
             Taper(V(0,.016f,0),V(0,.03f,0),.062f,.068f,"FFF1D4",Finish.Plain,40);
             Rod(V(0,.128f,0),V(0,.13f,0),.0682f,"DABE85",Finish.Metal,48);
-            Taper(V(0,.004f,0),V(0,.017f,0),.083f,.096f,"F4DCB4",Finish.Plain,48);
-            Taper(V(0,.017f,0),V(0,.018f,0),.096f,.09f,glaze,Finish.Plain,48);
+            // Only the foot belongs to the cup. The saucer stays on the oak table.
+            Taper(V(0,.012f,0),V(0,.017f,0),.049f,.055f,"F4DCB4",Finish.Plain,48);
             for(int j=0;j<5;j++)
             {
                 float a=72*j;

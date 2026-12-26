@@ -11,7 +11,7 @@ using Uses = UnityEngine.XR.CommonUsages;
 
 namespace Yining
 {
-    // Local Unity exercise. No Agent turn, event, memory or unverified success receipt.
+    // A handoff is reported to the agent only after the palm reaches the prop.
     [DefaultExecutionOrder(8700), DisallowMultipleComponent]
     public sealed class WHRoomInteraction : MonoBehaviour
     {
@@ -98,14 +98,14 @@ namespace Yining
 
         static string InteractionHint(string status, bool xr)
         {
-            string take = xr ? "右手 A" : "G";
-            string offer = xr ? "左扳機" : "H";
+            string take = xr ? "右手 A" : "左鍵";
+            string offer = xr ? "左扳機" : "左鍵";
             return status switch
             {
                 "select_drink_or_book" or "take_item_first" => $"對準書、水或茶，按 {take} 拿起。",
-                "held_by_player" or "received" or "already_held_use_H" => $"拿好了。靠近以寧，按 {offer} 遞給她。",
+                "held_by_player" or "received" or "already_held_use_H" => xr ? $"靠近以寧，按 {offer} 遞給她。按 A 放回。" : "點以寧遞給她，點別處放回。",
                 "held_by_yining" or "awaiting_receive" or "use_G_to_receive" => $"以寧拿著物品。靠近並對準它，按 {take} 接過。",
-                "stand_up_first" or "too_far_use_1_for_table" => xr ? "等以寧站穩，靠近她再遞出。" : "按 1 讓以寧到茶几旁，靠近她再按 H。",
+                "stand_up_first" or "too_far_use_1_for_table" => "靠近以寧再遞給她。",
                 "bring_hand_closer" or "move_item_toward_yining" => "再靠近一點，讓手碰得到物品。",
                 "step_back" => "太近了，稍微退一步。",
                 "occluded" or "unavailable" => "請靠近物品，確認中間沒有遮擋。",
@@ -377,11 +377,95 @@ namespace Yining
         internal bool ControlsBody => OwnsArm || commandRunning || walking;
         bool commandRunning;
         bool Carrying => item && box && Owner == Holder.Yining && armOwned && !reaching;
+        internal void Observe(Senses senses, string handed)
+        {
+            if (!item || !item.Available) return;
+            if (Owner == Holder.Player) senses.held = item.Id;
+            if (Owner != Holder.Yining) return;
+            senses.partner_held = item.Id;
+            if (handed == item.Id) senses.handed = item.Id;
+        }
+
+        static bool Portable(string id) => id is "tea_oolong" or "tea_black" or "water" or "book_01" or "book_02";
+
+        internal bool Interact(RoomItem aimed, Ray ray)
+        {
+            if (!Free || !Valid || rig.Hardware) return false;
+            if (Owner == Holder.Player)
+            {
+                if (reaching) return true;
+                var chest = client.Room.Position + Vector3.up * (client.Room.Seated ? 1.03f : 1.25f);
+                var head = client.Room.Head;
+                float angle = Vector3.Angle(ray.direction, chest - ray.origin);
+                if (head) angle = Mathf.Min(angle, Vector3.Angle(ray.direction, head.position - ray.origin));
+                if (angle < 28f) Offer();
+                else Restore("restored");
+                return true;
+            }
+            if (!aimed || !Portable(aimed.Id) || (item && item != aimed)) return false;
+            if (Vector3.Distance(eye.transform.position, aimed.LookPoint.position) > 2.25f) return false;
+            client.SelectTarget(aimed.Id);
+            Take();
+            return true;
+        }
+
+        // The tracked hand bone is the wrist. Keep the prop in the cupped palm
+        // and offset its centre by the actual radius instead of burying the wrist.
+        Vector3 Palm
+        {
+            get
+            {
+                float radius = Mathf.Clamp(box.bounds.extents.x, .035f, .085f);
+                return gestures.RightHand.position + actor.transform.forward * .07f
+                    - actor.transform.right * (radius + .018f) + Vector3.up * .02f;
+            }
+        }
+
+        bool sipPending;
+        float sipAngle;
+        float sipTime;
+        Vector3 restOffset;
+
+        void Sip()
+        {
+            // Let her finish speaking first. The target stays within the IK solver's reach.
+            if (sipTime == 0 && (client.Busy || !actor.IsReaching)) return;
+            sipTime += Time.deltaTime;
+            float amount = Mathf.SmoothStep(0, 1, Mathf.Min(sipTime / .85f, (2.4f - sipTime) / .85f));
+            sipAngle = -9f * amount;
+            var root = actor.transform;
+            var rim = actor.Head.position + root.forward * .145f + Vector3.up * .068f;
+            var cup = rim - Vector3.up * Mathf.Clamp(box.bounds.extents.y, .045f, .135f);
+            var end = cup - (Palm - gestures.RightHand.position) - rightArm.position;
+            var local = root.InverseTransformDirection(end);
+            // Never cross the 14 cm singularity guard in Arm.CanTarget during the sip.
+            local.z = Mathf.Max(.18f, local.z);
+            local.x = Mathf.Max(-.12f, local.x);
+            var offset = Vector3.Lerp(restOffset, Vector3.ClampMagnitude(local, .39f), amount);
+            wrist.position = rightArm.position + root.TransformDirection(offset);
+            if (sipTime >= 2.4f)
+            {
+                sipTime = 0;
+                sipPending = false;
+            }
+        }
+
         bool FollowPalm()
         {
-            return Carrying && actor && actor.IsReaching && gestures && gestures.RightHand &&
-                item.Available && MoveItem(gestures.RightHand.position) &&
-                Vector3.Distance(Center, gestures.RightHand.position) <= .20f;
+            if (!Carrying || !actor || !gestures || !gestures.RightHand || !item.Available) return false;
+            if (sipPending && actor.Head) Sip();
+            if (!actor.IsReaching && !sipPending)
+            {
+                Debug.LogWarning("[WH/Room] reach target lost");
+                return false;
+            }
+            if (item.Id is "water" or "tea_oolong" or "tea_black")
+            {
+                // The handle is on local +X. Turn it toward the supporting hand.
+                var hold = actor.transform.rotation * Quaternion.Euler(sipAngle, 0, 0);
+                item.transform.rotation = Quaternion.RotateTowards(item.transform.rotation, hold, 310 * Time.deltaTime);
+            }
+            return MoveItem(Palm) && Vector3.Distance(Center, Palm) <= .20f;
         }
 
         // Use the nav controller's Acting-only entry while the client's turn lock is held.
@@ -478,7 +562,7 @@ namespace Yining
                         if (Vector3.Distance(initial,Center) > .04f) return "target_changed";
                     }
                     // Assisted pickup: raise clear of the tabletop before sweeping toward the open palm.
-                    Vector3 palm = gestures.RightHand.position;
+                    Vector3 palm = Palm;
                     if (!MoveItem(liftedClear ? palm : lifted)) return "pickup_blocked";
                     if (!liftedClear) { liftedClear = Vector3.Distance(Center,lifted) < .01f; continue; }
                     if (Vector3.Distance(Center,palm) > .035f) continue;
@@ -672,7 +756,7 @@ namespace Yining
             float d = delta.magnitude;
             if (d > .0001f)
             {
-                int n = Physics.BoxCastNonAlloc(center,half,delta/d,hits,orientation,d,
+                int n = Physics.BoxCastNonAlloc(center,half,delta/d,hits,box.transform.rotation,d,
                     Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore);
                 if (n == hits.Length) return false;
                 for (int i=0;i<n;i++) if (Other(hits[i].collider))
@@ -685,7 +769,7 @@ namespace Yining
                     return false;
                 }
             }
-            int count = Physics.OverlapBoxNonAlloc(center+delta,half,overlaps,orientation,
+            int count = Physics.OverlapBoxNonAlloc(center+delta,half,overlaps,box.transform.rotation,
                 Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore);
             if (count == overlaps.Length) return false;
             for (int i=0;i<count;i++) if (Other(overlaps[i]))
@@ -737,7 +821,7 @@ namespace Yining
                 var aimed = client.World.Pick(new Ray(eye.transform.position, eye.transform.forward));
                 id = aimed ? aimed.Id : "";
             }
-            if (id != "tea_oolong" && id != "tea_black" && id != "water" && id != "book_01" && id != "book_02")
+            if (!Portable(id))
             { Report("select_drink_or_book"); return false; }
             var selected = client.World.Find(id);
             if (!selected || !selected.Available || !selected.TryGetComponent<BoxCollider>(out var shape) ||
@@ -767,7 +851,7 @@ namespace Yining
         public bool Offer()
         {
             if (!Free || !Valid) return Refuse("not_ready");
-            if (client.Room.Seated || client.Room.Moving || client.Room.Following) return Refuse("stand_up_first");
+            if (client.Room.Moving || client.Room.Following) return Refuse("wait_for_arrival");
             if (nav.IsMoving || walking) return Refuse("wait_for_arrival");
             if (!item || !box) return Refuse("take_item_first");
             if (reaching || lifting || Owner == Holder.None) return Refuse("wait_for_exchange");
@@ -775,12 +859,12 @@ namespace Yining
             if (!gestures || !rightArm || !gestures.RightHand) return Refuse("missing_arm");
             if (actor.IsGesturing || actor.IsPointing || actor.IsReaching) return Refuse("actor_busy");
             if (!Hand(out var hand)) return Refuse("hand_not_tracked");
-            Vector3 toward = Flat(eye.transform.position - actor.transform.position);
+            Vector3 toward = Flat(eye.transform.position - client.Room.Position);
             float gap = toward.magnitude;
             float lag = Vector3.Distance(hand, Center);
             Debug.Log($"[WH/Room] offer player_gap={gap:F2}m item_to_hand={lag:F2}m",this);
-            if (gap > 1.35f) return Refuse("too_far_use_1_for_table");
-            if (gap < .55f) return Refuse("step_back");
+            if (gap > 1.35f) return Refuse("bring_hand_closer");
+            if (gap < .38f) return Refuse("step_back");
             if (lag > .15f) return Refuse("hold_item_steady");
             facing = Quaternion.LookRotation(toward);
             reaching = true;
@@ -792,6 +876,8 @@ namespace Yining
         void ReleaseArm()
         {
             if (armOwned && actor && actor.isActiveAndEnabled) { actor.ClearPoint(); actor.LookAtPlayer(); }
+            sipPending = false;
+            sipAngle = sipTime = 0;
             reaching = armOwned = false;
         }
 
@@ -800,9 +886,15 @@ namespace Yining
             if (Now > deadline) { ReleaseArm(); Report("reach_timeout"); return; }
             if (!armOwned)
             {
+                if (client.Room.Seated)
+                    facing = Quaternion.LookRotation(Vector3.RotateTowards(Vector3.left, facing * Vector3.forward, .78f, 0));
                 actor.transform.rotation = Quaternion.RotateTowards(actor.transform.rotation,facing,250f*Time.deltaTime);
                 if (Quaternion.Angle(actor.transform.rotation,facing)>1f) return;
-                wrist.position = rightArm.position + actor.transform.forward * .31f - Vector3.up * .11f;
+                Vector3 local = actor.transform.InverseTransformDirection(Center - rightArm.position);
+                local.x = Mathf.Clamp(local.x, -.08f, .18f);
+                local.y = Mathf.Clamp(local.y, -.18f, .10f);
+                local.z = Mathf.Clamp(local.z, .23f, .38f);
+                wrist.position = rightArm.position + actor.transform.TransformDirection(Vector3.ClampMagnitude(local, .39f));
                 float gap = Vector3.Distance(wrist.position,Center);
                 if (gap > .65f)
                 {
@@ -814,12 +906,15 @@ namespace Yining
                 return;
             }
             if (!actor.IsReaching || !gestures.RightHand) return;
-            Vector3 palm = gestures.RightHand.position;
+            Vector3 palm = Palm;
             if (!MoveItem(palm)) { ReleaseArm(); Report("transfer_blocked"); return; }
             if (Vector3.Distance(Center,palm) > .035f) return;
             reaching = false;
             Owner = Holder.Yining;
             Report("held_by_yining");
+            restOffset = actor.transform.InverseTransformDirection(wrist.position - rightArm.position);
+            sipPending = item.Id is "water" or "tea_oolong" or "tea_black";
+            client.ReactToHandoff(item.Id);
         }
 
         public void ResetLab()
@@ -870,7 +965,7 @@ namespace Yining
                 if (k.f7Key.wasPressedThisFrame || k.digit1Key.wasPressedThisFrame) go = 0;
                 else if (k.f8Key.wasPressedThisFrame || k.digit2Key.wasPressedThisFrame) go = 1;
                 else if (k.f9Key.wasPressedThisFrame || k.digit3Key.wasPressedThisFrame) go = 2;
-                else if (k.f4Key.wasPressedThisFrame || k.digit4Key.wasPressedThisFrame) go = 3;
+                else if (k.digit4Key.wasPressedThisFrame) go = 3;
             }
             bool input = reset || go >= 0 || grab || offer;
             if (!client || client.Date?.phase != "playing" || !rig || !rig.PoseReady)
@@ -926,7 +1021,8 @@ namespace Yining
                 if (input) Report("external_navigation_busy");
                 return;
             }
-            if (grab) Take();
+            if (grab && Owner == Holder.Player && !reaching) Restore("restored");
+            else if (grab) Take();
             else if (offer) Offer();
             if (!item) return;
             if (Carrying)
@@ -941,7 +1037,7 @@ namespace Yining
             if (Owner == Holder.Yining)
             {
                 if (!actor.IsReaching || !gestures || !gestures.RightHand ||
-                    !MoveItem(gestures.RightHand.position)) Restore("grip_lost");
+                    !MoveItem(Palm)) Restore("grip_lost");
                 return;
             }
             if (lifting && Vector3.Distance(Center,liftPoint) < .01f) lifting = false;

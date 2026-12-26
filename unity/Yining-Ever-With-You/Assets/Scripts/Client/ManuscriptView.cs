@@ -149,7 +149,7 @@ namespace Yining
                 ResetAttention();
             }
             var keys = Keyboard.current;
-            if (keys != null && !input.isFocused)
+            if (keys != null && !TextFocused)
             {
                 if (keys.mKey.wasPressedThisFrame) ToggleManuscript();
                 if (Reading && keys.leftArrowKey.wasPressedThisFrame) ReadPage(page - 1);
@@ -173,7 +173,7 @@ namespace Yining
                     gazeStarted = now;
                 }
             }
-            if (client.Ambient && input.isFocused) client.CancelTurn();
+            if (client.Ambient && TextFocused) client.CancelTurn();
             if (probe || !controls.PoseReady || client.Busy || !CanAttend || client.State != DialogueState.Idle)
             {
                 activeAt = now;

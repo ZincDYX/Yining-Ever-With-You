@@ -1,5 +1,6 @@
 using System;
 using System.Threading.Tasks;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -20,15 +21,18 @@ namespace Yining
             pageSwitch = Btn(memory, "心情", 126, 192, 134, Plum,
                 () => ShowMind(!mindPage.gameObject.activeSelf)).GetComponentInChildren<Text>();
             mindPage = Rect(memory, "Mind", 0, 0, 760, 480);
-            mindTitle = Label(mindPage, "", 0, 118, 684, 48, 27, Plum, TextAnchor.MiddleLeft);
+            mindTitle = Label(mindPage, "", 0, 128, 684, 34, 24, Plum, TextAnchor.MiddleLeft);
+            Label(mindPage, "01    穩定人格", 0, 93, 684, 26, 17, Plum, TextAnchor.MiddleLeft);
+            Label(mindPage, "02    長期關係", 0, 35, 684, 26, 17, Plum, TextAnchor.MiddleLeft);
+            Label(mindPage, "03    即時情緒", 0, -49, 684, 26, 17, Sea, TextAnchor.MiddleLeft);
             for (int i = 0; i < axisBars.Length; i++)
             {
                 float x = i % 2 == 0 ? -178 : 178;
-                float y = 68 - (i / 2) * 40;
+                float y = 67 - i / 2 * 26 - (i >= 2 ? 32 : 0) - (i >= 6 ? 32 : 0);
                 axisLabels[i] = Label(mindPage, "", x - 116, y, 96, 36, 17, Ink, TextAnchor.MiddleLeft);
                 axisValues[i] = Label(mindPage, "", x + 108, y, 130, 36, 16, Sea, TextAnchor.MiddleRight);
                 var track = Panel(mindPage, "Scale", x - 22, y, 100, 8, Blush);
-                var bar = Panel(track, "Value", 0, 0, 0, 8, i < 4 ? Plum : Sea);
+                var bar = Panel(track, "Value", 0, 0, 0, 8, i < 6 ? Plum : Sea);
                 bar.anchorMin = bar.anchorMax = bar.pivot = new Vector2(0, .5f);
                 axisBars[i] = bar;
             }
@@ -38,10 +42,10 @@ namespace Yining
                 pinned = !pinned;
                 UpdatePinLabel();
             }).GetComponentInChildren<Text>();
-            pinnedPanel = Panel(chat, "Live attitude", -176, -129, 326, 100, Ink, 1);
+            pinnedPanel = Panel(chat, "Live attitude", -137, -102, 248, 44, Ink, 1);
             pinnedPanel.anchorMin = pinnedPanel.anchorMax = Vector2.one;
             pinnedPanel.GetComponent<Image>().raycastTarget = false;
-            pinnedText = Label(pinnedPanel, "", 0, 0, 298, 88, 17, Paper, TextAnchor.MiddleLeft);
+            pinnedText = Label(pinnedPanel, "", 0, 0, 232, 38, 17, Paper, TextAnchor.MiddleCenter);
             ResetMind();
         }
 
@@ -95,26 +99,18 @@ namespace Yining
             {
                 var result = await client.ReadMind();
                 if (!this || request != generation) return;
-                if (result?.gauges?.Length != axisBars.Length) throw new AgentException("insight");
-                mindTitle.text = result.attitude;
-                string brief = result.attitude;
-                float biggest = 0;
-                string change = "";
-                for (int i = 0; i < axisBars.Length; i++)
+                if (result?.gauges == null || result.traits == null) throw new AgentException("insight");
+                var axes = result.traits.Concat(result.gauges.Where(g => g.key != "persistence" && g.key != "surprise")).ToArray();
+                if (axes.Length != axisBars.Length) throw new AgentException("insight");
+                mindTitle.text = pinnedText.text = result.attitude;
+                for (int i = 0; i < axes.Length; i++)
                 {
-                    var axis = result.gauges[i];
+                    var axis = axes[i];
                     axisLabels[i].text = axis.label;
                     axisValues[i].text = ReadingOf(axis);
                     axisBars[i].sizeDelta = new Vector2(100 * Mathf.Clamp01(axis.value), 8);
-                    if (axis.key == "trust") brief += "\n" + axis.label + "  " + ReadingOf(axis);
-                    else if (Mathf.Abs(axis.delta) > biggest)
-                    {
-                        biggest = Mathf.Abs(axis.delta);
-                        change = "\n" + axis.label + "  " + ReadingOf(axis);
-                    }
                 }
-                pinnedText.text = brief + change;
-                mindFoot.text = $"已記錄 {result.events} 件心理事件。數字為當前值及最近一次變化。\n釘選後可邊對話邊看，回到此頁可隱藏。";
+                mindFoot.text = $"已記錄 {result.events} 件心理事件。正負號顯示最近一次變化。\n釘選只顯示整體態度與心情。";
             }
             catch (Exception e) when (e is AgentException || e is System.Net.Http.HttpRequestException ||
                                       e is OperationCanceledException)

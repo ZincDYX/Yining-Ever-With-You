@@ -69,7 +69,8 @@ namespace Yining
                 body.enabled = true;
             }
         }
-        float gazeTime;
+        float gazeTime, lostAt;
+        string pendingAttention;
         int attendedDay;
         readonly HashSet<string> introduced = new();
         public float Attention { get; private set; }
@@ -159,7 +160,7 @@ namespace Yining
                 ui.ToggleManuscript();
                 return;
             }
-            if (item && ui.CanAttend && !ui.Reading && client.Attend(item.Id, true)) introduced.Add(item.Id);
+            if (item && ui.CanAttend && !ui.Reading && client.Attend(item.Id, true)) pendingAttention = item.Id;
         }
 
         void Dwell()
@@ -169,16 +170,25 @@ namespace Yining
             {
                 attendedDay = date?.day ?? 0;
                 introduced.Clear();
+                pendingAttention = null;
+            }
+            if (pendingAttention != null && !client.Busy)
+            {
+                if (client.State != DialogueState.Recovery && client.Error == "") introduced.Add(pendingAttention);
+                pendingAttention = null;
             }
             var item = !client.HoldingProp && ui.CanAttend && !ui.Reading && date?.phase == "playing"
                 ? client.World.Pick(view.ViewportPointToRay(new Vector3(.5f, .5f, 0))) : null;
             string id = item && !introduced.Contains(item.Id) ? item.Id : "";
+            if (id != "") lostAt = Time.unscaledTime;
+            else if (ui.CanAttend && !client.HoldingProp && !ui.Reading && Time.unscaledTime - lostAt < .18f)
+                return; // tolerate a momentary miss without counting it as dwell
             if (id != watching) { watching = id; gazeTime = 0; }
             Attention = 0;
             if (id == "") return;
             gazeTime += Mathf.Min(.1f, Time.unscaledDeltaTime);
             Attention = Mathf.Clamp01(gazeTime / Mathf.Max(1f, date.linger));
-            if (Attention >= 1 && client.Attend(id, false)) introduced.Add(id);
+            if (Attention >= 1 && client.Attend(id, false)) pendingAttention = id;
         }
 
         // CharacterController.Move needs vertical displacement even without WASD input.
@@ -241,6 +251,7 @@ namespace Yining
             {
                 if (keys.f2Key.wasPressedThisFrame) ui.ToggleMemory();
                 if (keys.f3Key.wasPressedThisFrame) ui.ToggleDebug();
+                if (keys.f4Key.wasPressedThisFrame && !keys.altKey.isPressed) Notice = client.NextMicrophone();
                 if (keys.f6Key.wasPressedThisFrame)
                 {
                     sim = !sim;
@@ -288,7 +299,11 @@ namespace Yining
             }
             if (mouse.leftButton.wasPressedThisFrame && (!EventSystem.current ||
                 !EventSystem.current.IsPointerOverGameObject()))
-                Pick(view.ScreenPointToRay(mouse.position.ReadValue()));
+            {
+                Ray ray = view.ScreenPointToRay(mouse.position.ReadValue());
+                RoomItem item = client.World.Pick(ray);
+                if (!ui.CanAttend || ui.Reading || !client.UseProp(item, ray)) Choose(item);
+            }
         }
 
         readonly List<XRDisplaySubsystem> whDisplays = new List<XRDisplaySubsystem>();

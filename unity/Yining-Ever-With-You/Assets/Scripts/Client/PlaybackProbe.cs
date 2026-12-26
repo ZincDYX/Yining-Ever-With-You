@@ -40,7 +40,7 @@ namespace Yining
 
         void Update()
         {
-            if (!done && Time.realtimeSinceStartup - started > (FullVoice && phase == "dates" ? 155 : 110)) Finish(3, "watchdog");
+            if (!done && Time.realtimeSinceStartup - started > (FullVoice && (phase == "dates" || phase == "slots") ? 155 : 110)) Finish(3, "watchdog");
         }
 
         void Finish(int code, string result)
@@ -494,6 +494,85 @@ namespace Yining
             yield return new WaitForSecondsRealtime(.35f);
         }
 
+        IEnumerator LiveInputChecks(DialogueView ui)
+        {
+            ui.ToggleMemory();
+            while (client.Busy) yield return null;
+            Control("心情").onClick.Invoke();
+            yield return new WaitForSecondsRealtime(1.3f);
+            Capture("live-layers");
+            Control("釘在角落").onClick.Invoke();
+            ui.ToggleMemory();
+            yield return null;
+            client.BindSpeech(new ClipInput(), new LocalSpeech());
+            Require(client.BeginListening(), "voice capture");
+            float until = Time.realtimeSinceStartup + 9;
+            while (client.PartialTranscript.Length == 0 && Time.realtimeSinceStartup < until) yield return null;
+            int count = client.PartialTranscript.Length;
+            client.EndListening();
+            while (client.Busy) yield return null;
+            yield return null;
+            Capture("live-review");
+            Require(count > 0 && client.State == DialogueState.Review && client.Transcript.Length > 3, "ASR " + client.Error);
+            Debug.Log($"YINING_LIVE_ASR prefix={count} final={client.Transcript.Length}");
+            client.CancelTurn();
+            yield return null;
+
+            var room = FindAnyObjectByType<WHRoomInteraction>();
+            var view = Camera.main.transform;
+            var original = new Pose(view.position, view.rotation);
+            var tea = client.World.Find("tea_black");
+            var target = tea.GetComponent<BoxCollider>().bounds.center;
+            view.position = target + Vector3.up * .95f + Vector3.forward * .25f;
+            view.LookAt(target);
+            var ray = new Ray(view.position, view.forward);
+            Require(room && room.Interact(client.World.Pick(ray), ray), "click to pick up");
+            yield return new WaitForSecondsRealtime(1.2f);
+            Require(room.Owner == WHRoomInteraction.Holder.Player, "pickup " + room.LastResult);
+            var head = client.Room.Head;
+            Require(client.Room.Seated, "expected seated companion");
+            Vector3 destination = client.Room.Position + Vector3.left * .87f + Vector3.up * 1.47f + Vector3.forward * .29f;
+            Vector3 start = view.position;
+            for (float t = 0; t < 1; t += Time.deltaTime / 1.6f)
+            {
+                view.position = Vector3.Lerp(start, destination, t);
+                view.LookAt(head.position);
+                yield return null;
+            }
+            yield return new WaitForSecondsRealtime(.45f);
+            Capture("live-offer");
+            Require(room.Interact(null, new Ray(view.position, view.forward)), "offer to seated companion");
+            until = Time.realtimeSinceStartup + 5;
+            while (room.Owner != WHRoomInteraction.Holder.Yining && Time.realtimeSinceStartup < until) yield return null;
+            Require(room.Owner == WHRoomInteraction.Holder.Yining && client.Busy, "handoff " + room.LastResult);
+            while (client.Busy) yield return null;
+            Debug.Log($"YINING_HANDOFF_RESPONSE {client.LastInitiative} subtitles={client.SubtitleOnly}");
+            yield return new WaitForSecondsRealtime(1.15f);
+            Capture("live-sip");
+            yield return new WaitForSecondsRealtime(1.65f);
+            Require(room.Owner == WHRoomInteraction.Holder.Yining, "lost grip");
+            Require(client.LastInitiative == "speak" && !client.SubtitleOnly, "handoff response " + client.LastInitiative);
+            room.ResetLab();
+            view.SetPositionAndRotation(original.position, original.rotation);
+            Debug.Log("YINING_LIVE_HANDOFF seated with speech");
+
+            var bass = client.World.Find("bass");
+            Require(bass, "instrument in bedroom");
+            var point = bass.LookPoint.position;
+            view.position = point + Vector3.forward * .92f + Vector3.up * .62f;
+            view.LookAt(point);
+            Require(client.World.Pick(new Ray(view.position, view.forward)) == bass, "clear instrument ray");
+            string before = client.LastTurnId;
+            until = Time.realtimeSinceStartup + 9;
+            while (client.LastTurnId == before && Time.realtimeSinceStartup < until) yield return null;
+            Require(client.LastTurnId != before && client.World.Selected == "bass", "bass dwell");
+            while (client.Busy) yield return null;
+            Require(client.Error == "" && client.Provider.StartsWith("chat:") && !client.SubtitleOnly, "gaze feedback");
+            Capture("live-gaze");
+            view.SetPositionAndRotation(original.position, original.rotation);
+            Debug.Log("YINING_LIVE_GAZE bass dwell with speech");
+        }
+
         IEnumerator SaveChecks()
         {
             var ui = FindAnyObjectByType<DialogueView>();
@@ -506,7 +585,8 @@ namespace Yining
             Capture("slots-main");
             Control("新遊戲").onClick.Invoke();
             yield return null;
-            var editor = FindAnyObjectByType<WindowsNameInput>();
+            var editor = Array.Find(FindObjectsByType<WindowsNameInput>(), e =>
+                e.GetComponent<YiningTextField>().characterLimit < 600);
             Require(ui.ChoosingProfile && editor, "missing name field");
             var field = editor.GetComponent<YiningTextField>();
             float focusDeadline = Time.realtimeSinceStartup + 12;
@@ -533,7 +613,21 @@ namespace Yining
             yield return SwitchRoom();
             ui = FindAnyObjectByType<DialogueView>();
             Require(!ui.OnCover && client.Date.day == 1 && client.Date.address == "岚岚", "fresh game");
-            Require(client.Submit("我有个习惯，画画前喜欢先把桌面收拾干净。"), "submit after switch");
+            bool verifyInput = Array.IndexOf(Environment.GetCommandLineArgs(), "--check-desktop-input") >= 0;
+            const string sample = "我有个习惯，画画前喜欢先把桌面收拾干净。";
+            if (verifyInput)
+            {
+                ui.FocusInput();
+                var chat = Array.Find(FindObjectsByType<WindowsNameInput>(), e => e.Editing);
+                Require(chat && ui.BlocksMovement, "native chat focus");
+                deadline = Time.realtimeSinceStartup + 16;
+                var text = chat.GetComponent<YiningTextField>();
+                while (text.text != sample && Time.realtimeSinceStartup < deadline) yield return null;
+                chat.Finish();
+                Require(text.text == sample, "native chat commit");
+                text.onSubmit.Invoke(text.text);
+            }
+            else Require(client.Submit(sample), "submit after switch");
             while (client.Busy) yield return null;
             Require(client.Provider.StartsWith("chat:") && client.Error == "", "live answer after switch");
             if (FullVoice)
@@ -542,6 +636,7 @@ namespace Yining
                 Debug.Log("YINING_SLOTS voice playback " + client.SpeechLabel);
             }
             Capture("slots-live");
+            if (verifyInput) yield return LiveInputChecks(ui);
             ui.ToggleMenu();
             yield return null;
             Capture("slots-pause");

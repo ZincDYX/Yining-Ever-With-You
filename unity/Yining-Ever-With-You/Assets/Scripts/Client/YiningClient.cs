@@ -140,6 +140,12 @@ namespace Yining
 
         public void SelectTarget(string id) => world.SelectTarget(id);
 
+        public string MicStatus => asr is LocalRecognition mic
+            ? $"{mic.Device}  {new string('▮', Mathf.Clamp(Mathf.CeilToInt(mic.Level * 60), 0, 8))}  · 鬆開 V 或點結束"
+            : "說完鬆開 V 或點結束";
+
+        public string NextMicrophone() => !Busy && asr is LocalRecognition mic ? mic.CycleDevice() : "";
+
         public bool BeginListening()
         {
             if (Busy && (Ambient || State == DialogueState.Speaking))
@@ -178,8 +184,7 @@ namespace Yining
             if (State == DialogueState.Listening && asr is IRecognitionPreview preview) preview.Poll();
             if (State == DialogueState.Listening && Time.realtimeSinceStartupAsDouble > listenStart + 20)
             {
-                CancelTurn();
-                Error = "聆聽逾時，請重試";
+                EndListening();
             }
         }
 
@@ -195,8 +200,20 @@ namespace Yining
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                var result = await asr.RecognizeAsync(timeout.Token);
-                timeout.Token.ThrowIfCancellationRequested();
+                ASRResult result;
+                try
+                {
+                    result = await asr.RecognizeAsync(timeout.Token);
+                    timeout.Token.ThrowIfCancellationRequested();
+                }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested && asr is IRecognitionPreview preview &&
+                    !string.IsNullOrWhiteSpace(preview.Interim))
+                {
+                    Transcript = preview.Interim;
+                    State = DialogueState.Review;
+                    Error = "辨識較慢 · 請核對暫存文字";
+                    return;
+                }
                 if (string.IsNullOrWhiteSpace(result?.Text)) throw new AgentException("辨識失敗，請重試");
                 Transcript = result.Text?.Trim() ?? "";
                 if (Transcript.Length == 0) throw new AgentException("沒有聽清楚，請再試一次。");
@@ -270,6 +287,15 @@ namespace Yining
 
         public string LastInitiative { get; private set; } = "";
 
+        internal bool ReactToHandoff(string id)
+        {
+            if (!whItems || whItems.Owner != WHRoomInteraction.Holder.Yining || whItems.ItemId != id)
+                return false;
+            return SendInput("…", "ambient", handed: id);
+        }
+
+        internal bool UseProp(RoomItem item, Ray aim) => whItems && whItems.Interact(item, aim);
+
         public bool Consider()
         {
             if (Busy || State != DialogueState.Idle || Date?.phase != "playing" || Sense == null)
@@ -284,7 +310,7 @@ namespace Yining
             return SendInput(text, State == DialogueState.Review ? "asr" : "text", displayedTarget);
         }
 
-        bool SendInput(string text, string source, string displayedTarget = "", bool arrival = false)
+        bool SendInput(string text, string source, string displayedTarget = "", bool arrival = false, string handed = "")
         {
             if (Busy || !isActiveAndEnabled || (Date != null && Date.phase != "playing")) return false;
             if (string.IsNullOrWhiteSpace(text))
@@ -297,6 +323,7 @@ namespace Yining
             {
                 snapshot.senses = Sense();
                 snapshot.senses.arrival = arrival;
+                if (whItems) whItems.Observe(snapshot.senses, handed);
             }
             if (source == "asr" && world.HasPendingVoiceContext)
             {
@@ -380,8 +407,7 @@ namespace Yining
             LastMemoryRefs = plan.memory_refs ?? Array.Empty<string>();
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
-                throw new AgentException(Provider.StartsWith("fallback:review_", StringComparison.Ordinal)
-                    ? "這次沒能確認回答的依據。可以補充一點細節再送出。" : plan.speech_before);
+                throw new AgentException("未收到完整回覆 · 可重新送出");
         }
 
         void DirectReply(TurnPlan plan)
@@ -644,6 +670,11 @@ namespace Yining
                     awaitingResult = false;
                 }
                 token.ThrowIfCancellationRequested();
+                if (result.status != "succeeded")
+                {
+                    Error = result.reason_code == "target_missing" ? "找不到這件物品" : "暫時碰不到，換個角度再試";
+                    break;
+                }
                 await Speak(ack.speech_after, plan.speech_style, token);
                 if (!SubtitleOnly && Date != null && plan.actions.Length == 1 && action.type == "inspect" &&
                     result.status == "succeeded" && !ack.reconciled && !string.IsNullOrWhiteSpace(ack.speech_after))
@@ -717,7 +748,20 @@ namespace Yining
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromSeconds(30));
-                await speech.PlayAsync(request, character.Voice, timeout.Token);
+                try
+                {
+                    await speech.PlayAsync(request, character.Voice, timeout.Token);
+                }
+                catch (Exception error) when (!gesturePlayed && !timeout.IsCancellationRequested &&
+                    (error is HttpRequestException || error is System.IO.IOException ||
+                     error is System.IO.InvalidDataException || error is OperationCanceledException))
+                {
+                    // No audio started, so one fresh request cannot repeat an audible phrase.
+                    Debug.LogWarning($"YINING_SPEECH retry={error.GetType().Name}");
+                    speech.Stop();
+                    await Task.Delay(150, timeout.Token);
+                    await speech.PlayAsync(request, character.Voice, timeout.Token);
+                }
             }
             catch (Exception error) when (!token.IsCancellationRequested)
             {

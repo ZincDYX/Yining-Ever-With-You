@@ -181,7 +181,7 @@ namespace Yining
                 for (int i = 0; i < fingers.Length; i++)
                 {
                     float rest = (11 + 3 * (i / 3)) * (1 - adjust * .9f);
-                    float closed = !reach && i >= 3 ? 48 : 0;
+                    float closed = reach ? (i < 3 ? 13 : 29) : (i >= 3 ? 48 : 0);
                     fingers[i].Curl(-side * Mathf.Lerp(rest, closed, aiming));
                 }
             }

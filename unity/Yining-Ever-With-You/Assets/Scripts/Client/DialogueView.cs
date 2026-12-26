@@ -25,6 +25,7 @@ namespace Yining
         public bool CanAttend => Ready && !BlocksMovement && !drawer.gameObject.activeSelf && !client.Busy && input.text.Length == 0 &&
             client.State != DialogueState.Review && (!debug || !debug.gameObject.activeSelf);
         InputField input, edit;
+        WindowsNameInput chatEditor, correctionEditor;
         Text subtitle, status, banner, target, info, details, count, prompt, listenText, cursor;
         Button send, listen, change, remove, clear, back, next;
         Font font;
@@ -76,11 +77,11 @@ namespace Yining
         }
 
         internal bool ChoosingProfile => identity && identity.gameObject.activeSelf;
-        public bool TextFocused => Ready && (input.isFocused || nickname.isFocused || nameEditor.Editing || edit.isFocused);
+        public bool TextFocused => Ready && (input.isFocused || chatEditor.Editing || correctionEditor.Editing || nickname.isFocused || nameEditor.Editing || edit.isFocused);
 
         public bool Ready { get; private set; }
         bool Modal => OnCover || memory.gameObject.activeSelf || pause.gameObject.activeSelf;
-        public bool BlocksMovement => Ready && (input.isFocused || Modal);
+        public bool BlocksMovement => Ready && (TextFocused || Modal);
 
         public void Initialize(YiningClient coordinator, YiningPlayer rig, Camera camera)
         {
@@ -259,6 +260,7 @@ namespace Yining
             subtitle.resizeTextMaxSize = 23;
             var bar = Rect(chat, "Voice", 0, 56, 884, 60, 0);
             input = Field(bar, "", -73, 0, 432);
+            chatEditor = input.gameObject.AddComponent<WindowsNameInput>();
             inputHint = (Text)input.placeholder;
             input.onSubmit.AddListener(_ => Submit());
             send = Btn(bar, "送出", 201, 0, 96, Sea, Submit);
@@ -536,7 +538,7 @@ namespace Yining
             HelpRow(keyboardHelp, 164, 65, "B / C", "坐床邊或書桌椅");
             HelpRow(keyboardHelp, 164, 22, "E / F", "站起來或一起走");
             HelpRow(keyboardHelp, 164, -21, "M / F2", "翻畫稿或讀手記");
-            HelpRow(keyboardHelp, 164, -64, "G / H", "拿起或接過／遞給她");
+            HelpRow(keyboardHelp, 164, -64, "左鍵", "拿起、遞給她或放回");
             controllerHelp = Rect(pause, "Controllers", 0, 43, 628, 172);
             HelpRow(controllerHelp, -166, 65, "右扳機", "指向物品或選擇按鈕", true);
             HelpRow(controllerHelp, -166, 22, "右握把", "按住說話，放開後用扳機送出或重錄", true);
@@ -592,6 +594,7 @@ namespace Yining
             Btn(correction, "上個", -207, 0, 98, Sea, () => PickChoice(-1));
             Btn(correction, "下個", 207, 0, 98, Sea, () => PickChoice(1));
             edit = Field(correction, "輸入正確的偏好", 0, 0, 292);
+            correctionEditor = edit.gameObject.AddComponent<WindowsNameInput>();
             edit.GetComponent<Image>().color = Blush;
             edit.textComponent.alignment = TextAnchor.MiddleCenter;
             edit.onValueChanged.AddListener(value => change.interactable = items.Length > 0 &&
@@ -633,6 +636,7 @@ namespace Yining
         string displayedTarget = "";
         void Submit()
         {
+            chatEditor.Finish();
             string submitted = input.text;
             if (!Modal && client.SubmitReviewed(submitted, displayedTarget))
             {
@@ -670,7 +674,7 @@ namespace Yining
             resetPending = false;
             ShowControls();
             menuMessage.text = hardware ? "右手指向物品，按 A 拿起或接過，左扳機遞給以寧。" :
-                "左鍵看物品，或注視一下。按 1 讓以寧到茶几旁，再拿書或飲料遞給她。";
+                "注視聽介紹。點書或飲料拿起，走近點以寧遞給她，點別處放回。";
             if (controls.Notice != "") menuMessage.text += "\n" + controls.Notice;
             pause.gameObject.SetActive(!pause.gameObject.activeSelf);
         }
@@ -685,6 +689,11 @@ namespace Yining
             if (client.Ambient) client.CancelTurn();
             if ((!client.Busy || client.Ambient) && !Modal)
             {
+                if (!hardware)
+                {
+                    chatEditor.Begin();
+                    if (chatEditor.Editing) return;
+                }
                 EventSystem.current?.SetSelectedGameObject(input.gameObject);
                 input.ActivateInputField();
             }
@@ -811,7 +820,7 @@ namespace Yining
                 DialogueState.Speaking => "說話中", DialogueState.Acting => "互動中",
                 DialogueState.Recovery => "可重試", _ => "待機"
             };
-            banner.text = controls.Notice;
+            banner.text = client.Error != "" ? client.Error : controls.Notice;
             bool review = client.State == DialogueState.Review;
             bool failed = client.State == DialogueState.Recovery;
             if (failed && lastSent != "" && input.text.Length == 0)
@@ -820,22 +829,22 @@ namespace Yining
                 lastSent = "";
             }
             if (!client.Busy && !failed && !review) lastSent = "";
-            inputHint.text = hardware ? "按住右握把說話，鬆開後確認" : "按住 V 說話，或按 T 打字";
-            if (review && previousReview && !input.isFocused && !Modal && Keyboard.current?.enterKey.wasPressedThisFrame == true)
+            inputHint.text = hardware ? "按住右握把說話，鬆開後確認" : "V 說話   ·   T 打字   ·   F4 換麥克風";
+            if (review && previousReview && !TextFocused && !Modal && Keyboard.current?.enterKey.wasPressedThisFrame == true)
                 Submit();
             previousReview = review;
             stop.gameObject.SetActive(client.Busy || review);
             stopText.text = review ? "取消" : "打斷";
             message.anchoredPosition = new Vector2(stop.gameObject.activeSelf ? 35 : 94, 0);
-            speechBox.gameObject.SetActive(client.Error != "" || client.Subtitle != "" || client.Busy || review);
+            speechBox.gameObject.SetActive(client.Error == "" && (client.Subtitle != "" || client.Busy || review));
             if (hardware && Modal != latched) SetPanelPose();
             reticle.enabled = cursor.enabled;
             reticle.Paint(Motif.Aim, Paper, hardware ? (hovered ? 1 : 0) : controls.Attention);
             status.text = client.VoiceUnavailable ? "語音暫時無法播放" :
                 client.SubtitleOnly ? "僅字幕" : state;
-            subtitle.text = client.Error != "" ? client.Error : client.State switch
+            subtitle.text = client.State switch
             {
-                DialogueState.Listening => hardware ? "正在聽，說完鬆開握把。" : "正在聽，說完鬆開 V 或點「結束」。",
+                DialogueState.Listening => hardware ? "正在聽，說完鬆開握把。" : client.MicStatus,
                 DialogueState.Recognizing => "正在辨識剛才的話…",
                 DialogueState.Review => "看看下方的文字。沒問題就送出，也可以重錄。",
                 DialogueState.Thinking => "…",

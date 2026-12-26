@@ -157,6 +157,9 @@ namespace Yining
                 if (!item || string.IsNullOrWhiteSpace(item.Id) || registry.ContainsKey(item.Id))
                     throw new InvalidOperationException("Invalid room item registration");
                 registry.Add(item.Id, item);
+                // Older room scenes parent the saucer to the movable cup.
+                Transform saucer = item.transform.Find("Saucer");
+                if (saucer) saucer.SetParent(item.transform.parent, true);
             }
             Refresh();
         }
@@ -240,7 +243,8 @@ namespace Yining
                 {
                     id = item.Id, name = item.Label, active = item.Active,
                     position = Coordinates(item.LookPoint.position), reachable = Reachable(item),
-                    visible = Unobstructed(ActorPosition + Vector3.up * (Companion && Companion.Seated ? 1.28f : 1.4f), item),
+                    visible = (item.Id == pointedTarget && PlayerObserves(item)) ||
+                        Unobstructed(ActorPosition + Vector3.up * (Companion && Companion.Seated ? 1.28f : 1.4f), item),
                     actions = item.Actions
                 });
             }

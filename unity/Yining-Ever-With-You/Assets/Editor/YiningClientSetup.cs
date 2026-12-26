@@ -296,7 +296,7 @@ namespace Yining
         static RoomItem Cup(Transform desk, string id, string label, float x, string glaze, string infusion)
         {
             var t = Group(desk, id, new Vector3(x, .007f, 0));
-            Round(t, "Saucer", Vector3.up * .008f, .184f, .016f, glaze);
+            Round(desk, "Saucer", t.localPosition + Vector3.up * .008f, .184f, .016f, glaze);
             Round(t, "Cup", Vector3.up * .078f, .135f, .13f, glaze);
             Round(t, "Rim", Vector3.up * .143f, .134f, .005f, "F9EADA");
             Round(t, "Drink", Vector3.up * .146f, .117f, .002f, infusion);

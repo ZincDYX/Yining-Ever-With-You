@@ -23,7 +23,7 @@ namespace Yining
     [Serializable]
     public sealed class Senses
     {
-        public string focus = "";
+        public string focus = "", held = "", partner_held = "", handed = "";
         public float dwell, idle, distance, motion;
         public int revisits, page, flips;
         public bool interrupted, room, arrival;
@@ -114,7 +114,7 @@ namespace Yining
     {
         public string attitude;
         public int events;
-        public MindGauge[] gauges;
+        public MindGauge[] gauges, traits;
     }
 
     [Serializable]

@@ -7,7 +7,7 @@ using UnityEngine.UI;
 
 namespace Yining
 {
-    // Give the desktop name field its own Windows text service context. The IME
+    // Give the desktop text field its own Windows text service context. The IME
     // then owns pre-edit and candidate selection, independent of Unity key events.
     [RequireComponent(typeof(YiningTextField))]
     public sealed class WindowsNameInput : MonoBehaviour
@@ -18,7 +18,7 @@ namespace Yining
         internal bool Accepts(PointerEventData data)
         {
 #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
-            return isActiveAndEnabled && data.button == PointerEventData.InputButton.Left &&
+            return GetComponent<YiningTextField>().IsInteractable() && isActiveAndEnabled && data.button == PointerEventData.InputButton.Left &&
                 GetComponentInParent<Canvas>().renderMode == RenderMode.ScreenSpaceOverlay;
 #else
             return false;
@@ -28,8 +28,9 @@ namespace Yining
         internal void Begin()
         {
 #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
-            if (Editing) return;
+            if (Editing || !isActiveAndEnabled || GetComponentInParent<Canvas>().renderMode != RenderMode.ScreenSpaceOverlay) return;
             field = GetComponent<YiningTextField>();
+            if (!field.IsInteractable()) return;
             IntPtr window = GetActiveWindow();
             if (window == IntPtr.Zero || !GetClientRect(window, out var area)) return;
 
@@ -53,6 +54,24 @@ namespace Yining
             context = ImmCreateContext();
             if (context != IntPtr.Zero) previous = ImmAssociateContext(edit, context);
             SetFocus(edit);
+            // Only select an installed Chinese layout for this child editor's UI thread.
+            // Leave the user's default language and system-wide settings alone.
+            originalLayout = GetKeyboardLayout(0);
+            selectedLayout = IntPtr.Zero;
+            if (!Chinese(originalLayout))
+            {
+                var layouts = new IntPtr[32];
+                int count = GetKeyboardLayoutList(layouts.Length, layouts);
+                for (int i = 0; i < count; i++)
+                {
+                    if (!Chinese(layouts[i])) continue;
+                    if (ActivateKeyboardLayout(layouts[i], 0) != IntPtr.Zero) selectedLayout = layouts[i];
+                    break;
+                }
+            }
+            enterHeld = Pressed(13);
+            escapeHeld = Pressed(27);
+            composing = false;
             // Opening an IME does not by itself leave its alphanumeric mode.
             // Only enable native conversion on our own context for a Chinese layout.
             if (context != IntPtr.Zero && (GetKeyboardLayout(0).ToInt64() & 0x3ff) == 4)
@@ -76,6 +95,8 @@ namespace Yining
                 ImmDestroyContext(context);
                 context = IntPtr.Zero;
             }
+            if (selectedLayout != IntPtr.Zero && GetKeyboardLayout(0) == selectedLayout)
+                ActivateKeyboardLayout(originalLayout, 0);
             DestroyWindow(edit);
             edit = IntPtr.Zero;
             if (font != IntPtr.Zero) DeleteObject(font);
@@ -85,7 +106,11 @@ namespace Yining
 #if UNITY_STANDALONE_WIN && !UNITY_EDITOR
         YiningTextField field;
         IntPtr font, context, previous;
-        readonly StringBuilder buffer = new StringBuilder(32);
+        IntPtr originalLayout, selectedLayout;
+        bool enterHeld, escapeHeld, composing;
+        readonly StringBuilder buffer = new StringBuilder(602);
+        static bool Chinese(IntPtr layout) => (layout.ToInt64() & 0x3ff) == 4;
+        static bool Pressed(int key) => (GetKeyState(key) & 0x8000) != 0;
 
         void SyncText()
         {
@@ -102,7 +127,20 @@ namespace Yining
                 !RectTransformUtility.RectangleContainsScreenPoint(field.GetComponent<RectTransform>(),
                     UnityEngine.InputSystem.Mouse.current.position.ReadValue())))
                 Finish();
-            else SyncText();
+            else
+            {
+                SyncText();
+                bool preedit = context != IntPtr.Zero && ImmGetCompositionStringW(context, 8, IntPtr.Zero, 0) > 0;
+                bool enter = Pressed(13), escape = Pressed(27);
+                if (!composing && !preedit && (enter && !enterHeld || escape && !escapeHeld))
+                {
+                    Finish();
+                    if (enter) field.onSubmit.Invoke(field.text);
+                }
+                composing = preedit;
+                enterHeld = enter;
+                escapeHeld = escape;
+            }
         }
 
         void OnDisable() => Finish();
@@ -110,6 +148,10 @@ namespace Yining
         [StructLayout(LayoutKind.Sequential)]
         struct ClientArea { public int left, top, right, bottom; }
 
+        [DllImport("user32")] static extern short GetKeyState(int key);
+        [DllImport("user32")] static extern int GetKeyboardLayoutList(int size, [Out] IntPtr[] layouts);
+        [DllImport("user32")] static extern IntPtr ActivateKeyboardLayout(IntPtr layout, uint flags);
+        [DllImport("imm32")] static extern int ImmGetCompositionStringW(IntPtr context, uint index, IntPtr data, uint length);
         [DllImport("user32")] static extern IntPtr GetActiveWindow();
         [DllImport("user32")] static extern bool GetClientRect(IntPtr window, out ClientArea rect);
         [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowExW(uint extra,

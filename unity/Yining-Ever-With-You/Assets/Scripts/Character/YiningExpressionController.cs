@@ -80,7 +80,7 @@ namespace Yining
             speech = null;
         }
 
-        float ColdDrop => Mathf.SmoothStep(0, 1, (Time.unscaledTime - coldStart - .04f) / .13f);
+        float ColdDrop => Mathf.SmoothStep(0, 1, (Time.unscaledTime - coldStart - .02f) / .18f);
         float Envelope => Delivery == null ? 0 :
             (Delivery == "still" ? ColdDrop : Mathf.SmoothStep(0, 1, Progress * 6)) *
             Mathf.SmoothStep(1, 0, (Time.unscaledTime - releaseAt) / .28f);
@@ -209,7 +209,7 @@ namespace Yining
             SetEyeDetails(0);
             speech = null;
             elapsed = 0;
-            duration = transitionSeconds;
+            duration = transitionSeconds > 0 ? Mathf.Max(.38f, transitionSeconds) : 0;
             foreach (var channel in channels.Values)
             {
                 channel.Start = channel.Value;
@@ -241,9 +241,12 @@ namespace Yining
                 else if (key.IsMouth) channel.Value = lips ? lips.WeightFor(key.Preset) : 0;
                 else
                 {
+                    float prior = channel.Value;
                     channel.Value = Mathf.Lerp(channel.Start, channel.Goal, t);
                     if (strength > 0)
                         channel.Value = Mathf.Lerp(channel.Value, Accent(key.Preset, turn, channel.Value), strength);
+                    if (duration > 0 && (t < 1 || strength > 0 || Mathf.Abs(channel.Value - prior) > .05f))
+                        channel.Value = Mathf.MoveTowards(prior, channel.Value, 3.2f * Time.unscaledDeltaTime);
                 }
                 mixer.SetWeight(key, channel.Value);
             }
