@@ -588,6 +588,8 @@ async def check_abstention(judge, text, line, eligible, trace):
     view = dict(玩家原話=text, 回話=line.speech, evidence=perspective.views(eligible))
     result = await audit(judge, adjudication.ABSTENTION, view, adjudication.Uncertainty,
                          trace, "stance_review_ms")
+    if result.assumed_context.strip() and not result.answerable:
+        trace["unsupported_premise"] = True
     return result.matches(line)
 
 
@@ -807,6 +809,8 @@ async def run(dialogue, req, trace, confirmed):
                                            "不要新增情節、地點、日期或推測玩家。若只是閒聊就順著聊當下的想法。refs=[]。")
         if handoff:
             correction.update(revision="以寧是接收者。只回應玩家剛剛遞給你的物件，說一句感謝或此刻的感受，不推測動機、溫度、喜好，move=speak。")
+        if trace.get("unsupported_premise") and not scope.required and not read.select:
+            correction["evidence"] = {}
         if read.recall and not ambient and not scope.clarify and correction["evidence"]:
             agreed = verdict and set(read.select) == set(verdict.answers) == scope.required
             perspective.focus_recall(correction, scope.required if agreed else ())

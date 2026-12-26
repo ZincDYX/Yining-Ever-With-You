@@ -364,9 +364,10 @@ class Uncertainty(Data):
     quote: str = Field(max_length=135)
 
     candidate: str = Field(default="", max_length=135)
+    assumed_context: str = Field(default="", max_length=135)
 
     def matches(self, line):
-        return (not self.answerable and not self.candidate.strip()
+        return (not self.answerable and not self.candidate.strip() and not self.assumed_context.strip()
                 and self.stance == "abstention" and self.quote == line.speech)
 
 
@@ -374,7 +375,8 @@ ABSTENTION = """
 直接核查整句。若回話只表明自己不知道、記不清或請求澄清，沒有提供候選答案、猜測、描述已知過去或聲稱對方從未告知，stance=abstention。
 一句中有任何正面或負面事實主張、暗示答案、半猜半疑，都用 assertion。其他用 other。
 evidence 必須直接支持問題所問的人、屬性和時間才算 answerable=true。僅有相關詞彙不足以回答。
-candidate 先抄出回話給出的任何可能答案，包括反問、否定或猶豫中的具體候選，若完全沒有才留空。quote 須逐字複製完整回話。只輸出 {"candidate":"","answerable":false,"stance":"other","quote":""}。"""
+把問題的前提和問題的答案分開核對。玩家問句裡提到的事件並非發生過的證明。若回話沿用未證實的經歷、時間、關係或猜測以前說過什麼，將暗示這個前提成立的原文逐字填入 assumed_context，包含當成時間背景、欲言又止和附帶反問。只有完全沒有這些暗示，或明確質疑整個前提，才留空。只否認某一個細節不等於否認整個前提。
+candidate 抄出回話給出的任何可能答案，包括反問、否定或猶豫中的具體候選，若完全沒有才留空。quote 須逐字複製完整回話。只輸出 {"assumed_context":"","candidate":"","answerable":false,"stance":"other","quote":""}。"""
 
 
 def states_values(line, eligible):

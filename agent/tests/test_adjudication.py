@@ -211,3 +211,27 @@ def test_unknown_label_does_not_exempt_a_guess_from_review():
         tr, _, _ = ask(c, model, "我住幾樓？", who="question", recall=True, spoken=guess,
                        grounded="unknown")
         assert tr["error"] == "review_unsupported" and not tr["abstention_verified"]
+
+
+@pytest.mark.parametrize("speech,assumption", [
+    ("那天演出散場後的事，我不記得了。", "那天演出散場後"),
+    ("你姊姊當時沒有講過吧？", "你姊姊當時沒有講過"),
+    ("上回搬家的時候？什麼顏色我沒印象。", "上回搬家的時候"),
+])
+def test_unverified_background_cannot_hide_inside_an_abstention(speech, assumption):
+    vote = adjudication.Uncertainty(stance="abstention", quote=speech, answerable=False,
+                                    assumed_context=assumption)
+    assert not vote.matches(SimpleNamespace(speech=speech))
+
+
+def test_repair_after_an_assumed_premise_drops_unrelated_evidence():
+    with app() as (client, model):
+        ask(client, model, "我喜歡紅茶。", facts=[("我", "飲料", "紅茶", "add", "", "drink")])
+        speech = "那場演唱會的事情，我不確定。"
+        model.stance = dict(stance="abstention", quote=speech, answerable=False,
+                            assumed_context="那場演唱會")
+        trace, frames, _ = ask(client, model, "我們去聽演唱會坐在哪？", who="question",
+                               recall=True, spoken=speech, grounded="unknown")
+        assert trace["unsupported_premise"] and trace["evidence_free_repair"]
+        assert not model.actor_input["evidence"]
+        assert frames[-1]["speech_before"] != speech
