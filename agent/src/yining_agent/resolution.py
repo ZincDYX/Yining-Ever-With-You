@@ -7,6 +7,21 @@ from .memory.facts import owner_key
 from .memory.ledger import slot
 
 
+def authored_answer(scene, read, review, line, scope):
+    """A discovery is not itself the source of the object's backstory."""
+    if (not review or not review.scene_id or not line or scope.required or scope.clarify
+            or read.who != "question" or read.action != "none" or line.task or line.refs
+            or review.answers or review.request != "none" or review.execution
+            or review.speech != "ok" or review.roles != "aligned" or review.grounded != "present"):
+        return False
+    span = review.scene_span.strip()
+    if len(span) < 6:
+        return False
+    return any(obj["id"] == review.scene_id and any(
+        isinstance(obj.get(key), str) and span in obj[key] for key in ("canon", "background", "keepsake"))
+        for obj in scene["objects"])
+
+
 def present_exchange(read, review, line, decision, permission):
     """Do not turn a disclosure or a request for her opinion into a memory test."""
     if (not line or not review or read.action != "recommend" or review.request != "none"
@@ -108,6 +123,7 @@ class EvidenceScope:
 def align_action(req, read, review, decision, chosen, trace):
     """Only a unique, currently available, cited prop can drive a memory-based gesture."""
     if (trace.get("preference_request") in ("decline", "character")
+            and not trace.get("player_choice_verified")
             and any(row.entry.category == "preference" for row in chosen)
             and (not decision.action or decision.action.type in ("point_at", "look_at"))):
         decision.action = None

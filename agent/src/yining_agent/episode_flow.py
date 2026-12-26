@@ -451,6 +451,12 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
     omitted = read.action == "none" and not read.target and permission not in ("decline", "character")
     unbound = (read.action in ("look_at", "point_at") and not trace["action_authorized"]
                and permission == "choose")
+    # A disputed pronoun is not permission. Resolve the speaker separately
+    # from both the prop and the text of the proposed answer.
+    disputed_owner = (permission == "character" and read.action in ("look_at", "point_at")
+                      and read.recall and review.request == "recommend" and review.grounded == "memory"
+                      and len(read.select) == 1 and read.select == review.answers
+                      and len(chosen) == 1 and chosen[0].entry.subject_id == "player")
     split = (read.action == "recommend" and decision.reason == "recommend"
              and permission == "choose" and review.request == "none")
     # A short literal answer may be classified as present despite agreement
@@ -459,7 +465,7 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
                  review.grounded == "present" and read.recall and bool(read.select)
                  and set(review.answers) == set(read.select))
     requested = review.request == "recommend" or permission == "choose"
-    if (not (omitted or unbound or split) or decision.action or decision.reason and not split
+    if (not (omitted or unbound or split or disputed_owner) or decision.action or decision.reason and not split
             or req.input.source not in ("text", "asr") or read.who not in ("self", "question")
             or read.confidence < .85 or not requested or not supported
             or len(chosen) != 1 or chosen[0].entry.category != "preference"
@@ -473,6 +479,9 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
                 judge, adjudication.GESTURE, dict(player=text), adjudication.GestureRequest,
                 trace, "intent_review_ms"), timeout=3.)
             trace["gesture_confirmed"] = vote.confirms(text)
+            if disputed_owner:
+                trace["player_choice_verified"] = vote.confirms(text) and vote.owner == "player"
+                trace["gesture_confirmed"] = trace["player_choice_verified"]
         except RECOVERY_ERRORS:
             trace["gesture_confirmed"] = False
     if trace["gesture_confirmed"]:
@@ -656,6 +665,9 @@ async def run(dialogue, req, trace, confirmed):
         authorized_choice = read.action == "recommend" and trace["action_authorized"]
         if not read.recall and (authorized_choice or (verdict and verdict.request == "recommend")):
             read = read.model_copy(update={"recall": True})
+        if read.recall and resolution.authored_answer(packet["scene"], read, verdict, line, scope):
+            trace["scene_source_verified"] = verdict.scene_id
+            read = read.model_copy(update={"recall": False, "select": []})
         line = scope.bind(line, verdict)
         issue = checked_references(line, read, book, packet, scope)
         if not issue and perspective.contact(packet["scene"]) and line.move != "speak":
@@ -732,7 +744,11 @@ async def run(dialogue, req, trace, confirmed):
             correction.update(recent=[], earlier=[], evidence=requested,
                               revision="核對所問的人、屬性和時段，只有話題相似並不足夠。若直接回答事實，"
                                        "使用記錄的值；無對應證據只說自己不清楚，別斷言從未告知。")
-        if not read.recall and issue in ("missing", "owner", "unsupported", "echo") and not scope.required:
+        if (read.who == "self" and not read.recall and not read.select and not scope.required
+                and not handoff and read.action == "none" and not decision.action
+                and issue in ("missing", "unsupported", "echo") and decision.accepted):
+            perspective.focus_disclosure(correction, base["recent"])
+        elif not read.recall and issue in ("missing", "owner", "unsupported", "echo") and not scope.required:
             # Separate mutable player history from authored room canon. Do not
             # attach a pointing event as evidence of acquisition or ownership.
             details = [o for o in packet["scene"]["objects"] if o.get("background") or o.get("canon")]

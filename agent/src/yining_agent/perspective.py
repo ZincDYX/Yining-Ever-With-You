@@ -76,6 +76,16 @@ def focus_recall(correction, required):
             "只在問題涉及時間或版本時標明對應時段，不補地點或額外情節。無從判斷才澄清，不猜測。")
 
 
+def focus_disclosure(correction, recent):
+    """Keep the relationship and the utterance, not unrelated room lore."""
+    correction.update(
+        scene=dict(source=correction["scene"]["source"], senses={}, objects=[]),
+        earlier=[], delivery=[], evidence={}, recent=recent[-1:],
+        revision="對方在告訴你一件事，不是在考記憶。接住這句話，只說你現在聽到後的直接感受，"
+                 "照顧當下的關係狀態。不要推測目的、代對方作主、提之前發生的事或暗示已經和好。"
+                 "不說動作，不作承諾，不用反問句。口語短句，refs=[]。")
+
+
 def limit_recall(correction):
     """A room full of candidates is not evidence of the player's past."""
     correction.update(

@@ -196,6 +196,11 @@
       "title": "Provider",
       "type": "string"
     },
+    "confirmed_input": {
+      "default": false,
+      "title": "Confirmed Input",
+      "type": "boolean"
+    },
     "world_revision": {
       "title": "World Revision",
       "type": "integer"
