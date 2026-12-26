@@ -40,6 +40,8 @@ namespace Yining
         public DialogueState State { get; private set; }
         public bool Busy => inFlight || editing || State == DialogueState.Listening;
         public string Subtitle { get; private set; } = "歡迎來我家。要一起看看桌上的東西嗎？";
+        public string PartialTranscript => (State == DialogueState.Listening || State == DialogueState.Recognizing)
+            && asr is IRecognitionPreview preview ? preview.Interim : "";
         public string Error { get; private set; } = "";
         public bool SubtitleOnly { get; private set; }
         public string Transcript { get; private set; } = "";
@@ -172,6 +174,7 @@ namespace Yining
                 pageSeconds += Mathf.Min(.1f, Time.unscaledDeltaTime);
                 if (pageSeconds >= .8f) readPages |= 1 << (page - 1);
             }
+            if (State == DialogueState.Listening && asr is IRecognitionPreview preview) preview.Poll();
             if (State == DialogueState.Listening && Time.realtimeSinceStartupAsDouble > listenStart + 20)
             {
                 CancelTurn();
@@ -200,7 +203,11 @@ namespace Yining
             });
         }
 
-        public async Task<bool> Calendar(string command = "")
+        // Reading an optional journal must never acquire the conversation lock.
+        public Task<MindView> ReadMind() => bridge.ReadMind(profile, lifetime.Token);
+
+        public async Task<bool> Calendar(string command = "", string displayName = "", string gender = "",
+            string addressStyle = "name")
         {
             if (Busy) return false;
             editing = true;
@@ -209,6 +216,7 @@ namespace Yining
             {
                 Date = command == "" ? await bridge.ReadDate(profile, lifetime.Token) :
                     await bridge.ChangeDate(new DateCommand { profile_id = profile, session_id = sessionId,
+                        display_name = displayName, gender = gender, address_style = addressStyle,
                         day = Date?.day ?? 0, command = command, read_pages = command == "end" ? readPages : 0 }, lifetime.Token);
                 if (command == "start" || command == "next")
                 {
@@ -227,14 +235,15 @@ namespace Yining
                     }
                     Subtitle = Date.line;
                     bool guarded = Date.trust <= .47f;
-                    character.SetExpression(guarded ? "sad" : "happy", .42f, .4f);
+                    var arrivalFace = new ExpressionPlan { preset = guarded ? "sad" : "happy",
+                        weight = .42f, transition_seconds = .24f };
                     var greeting = new SpeechStyle
                     {
                         tone = guarded ? "soft" : Date.day == 1 ? "fond" : "clinging",
                         rate = guarded ? .92f : .97f, pitch = 1, volume = .92f
                     };
                     LastTurnId = Guid.NewGuid().ToString("N");
-                    _ = Run(token => Speak(Date.line, greeting, token, guarded ? "nod" : "wave"));
+                    _ = Run(token => Speak(Date.line, greeting, token, guarded ? "nod" : "wave", arrivalFace));
                 }
                 else if (Date.phase == "playing" && LastTurnId == "") Subtitle = Date.line;
                 else if (command == "end") Room?.ResetVisit();
@@ -367,12 +376,13 @@ namespace Yining
             LastMemoryRefs = plan.memory_refs ?? Array.Empty<string>();
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
-                throw new AgentException(plan.speech_before + " (" + Provider.Substring(9) + ")");
+                throw new AgentException(Provider.StartsWith("fallback:review_", StringComparison.Ordinal)
+                    ? "這次沒能確認回答的依據。可以補充一點細節再送出。" : plan.speech_before);
         }
 
         void DirectReply(TurnPlan plan)
         {
-            if (plan.expression != null)
+            if (plan.expression != null && (string.IsNullOrEmpty(plan.speech_before) || plan.speech_style?.tone == "still"))
                 character.SetExpression(plan.expression.preset, plan.expression.weight, plan.expression.transition_seconds);
             RoomItem target = world.Find(plan.gaze?.target_id);
             if (plan.gaze?.target_id == "comic" && Manuscript) character.LookAt(Manuscript);
@@ -541,7 +551,7 @@ namespace Yining
                 opening = first.speech_before;
                 Room?.Intent(first);
                 DirectReply(first);
-                await Speak(opening, first.speech_style, token, first.gesture);
+                await Speak(opening, first.speech_style, token, first.gesture, first.expression);
                 if (!SubtitleOnly || subtitles)
                     delivered = System.Text.Encoding.UTF32.GetByteCount(opening) / 4;
             }
@@ -579,7 +589,8 @@ namespace Yining
                     acknowledge = true;
                     string remaining = plan.speech_before.Substring(opening.Length);
                     if (remaining.Length > 0)
-                        await Speak(remaining, plan.speech_style, token, opening.Length == 0 ? plan.gesture : null);
+                        await Speak(remaining, plan.speech_style, token, opening.Length == 0 ? plan.gesture : null,
+                            opening.Length == 0 ? plan.expression : null);
                     complete = !token.IsCancellationRequested && (!SubtitleOnly || subtitles);
                     if (complete)
                         delivered = System.Text.Encoding.UTF32.GetByteCount(plan.speech_before) / 4;
@@ -642,7 +653,8 @@ namespace Yining
             if (Date != null) Date = await bridge.ReadDate(profile, token);
         }
 
-        async Task Speak(string text, SpeechStyle style, CancellationToken token, string gesture = null)
+        async Task Speak(string text, SpeechStyle style, CancellationToken token, string gesture = null,
+            ExpressionPlan face = null)
         {
             bool gesturePlayed = false;
 
@@ -650,6 +662,8 @@ namespace Yining
             {
                 if (gesturePlayed || token.IsCancellationRequested) return;
                 gesturePlayed = true;
+                if (face != null && style?.tone != "still")
+                    character.SetExpression(face.preset, face.weight, face.transition_seconds);
                 if (!string.IsNullOrWhiteSpace(text))
                     character.BeginDelivery(style?.tone, text.Length, !SubtitleOnly);
                 if (!string.IsNullOrEmpty(gesture) && gesture != "none") character.PlayGesture(gesture);

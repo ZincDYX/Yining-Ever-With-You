@@ -56,15 +56,21 @@ namespace Yining
             Right = new Arm(animator, true);
         }
 
+        Vector3 Pelvis(float sit) =>
+            Vector3.Lerp(hips.parent.TransformPoint(upright), Seat, sit) +
+            root.forward * (.07f * Mathf.Sin(sit * Mathf.PI));
+
+        public Vector3 SeatOffset => Seated > 0
+            ? Pelvis(Mathf.SmoothStep(0, 1, Seated)) - hips.position : Vector3.zero;
+
         public void Pose(Vector2 gaze, float breath, float stride, float leftKnee, float rightKnee, float nod, float tilt)
         {
             float sit = Mathf.SmoothStep(0, 1, Seated);
             float transfer = Mathf.Sin(sit * Mathf.PI);
             // Move the pelvis, never the navigation root. The planted shins
             // counter-rotate while the torso folds forward to transfer weight.
-            hips.localPosition = Vector3.Lerp(upright, hips.parent.InverseTransformPoint(Seat), sit);
-            hips.position += root.forward * (.07f * transfer);
-            chest.Turn(root, 17 * transfer + 4 * sit + gaze.x * .14f - 1.25f * breath, gaze.y * .27f - 3 * stride, -.55f * breath);
+            hips.position = Pelvis(sit);
+            chest.Turn(root, 12 * transfer + 4 * sit + gaze.x * .14f - 1.25f * breath, gaze.y * .27f - 3 * stride, -.55f * breath);
             neck.Turn(root, gaze.x * .32f + nod * .25f, gaze.y * .26f, tilt * .33f);
             head.Turn(root, gaze.x * .54f + nod * .75f + .35f * breath, gaze.y * .47f, tilt * .67f);
             leftThigh.Turn(root, Mathf.Lerp(17 * stride, -84, sit), -3 * sit);

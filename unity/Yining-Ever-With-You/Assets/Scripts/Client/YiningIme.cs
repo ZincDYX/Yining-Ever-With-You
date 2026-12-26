@@ -16,8 +16,22 @@ namespace Yining
         protected override void OnEnable()
         {
             base.OnEnable();
+            BindKeyboard();
+        }
+
+        void Update()
+        {
+            if (keyboard != Keyboard.current) BindKeyboard();
+        }
+
+        void BindKeyboard()
+        {
+            if (keyboard != null) keyboard.onIMECompositionChange -= OnComposition;
             keyboard = Keyboard.current;
-            if (keyboard != null) keyboard.onIMECompositionChange += OnComposition;
+            candidate = "";
+            if (keyboard == null) return;
+            keyboard.onIMECompositionChange += OnComposition;
+            if (mode == IMECompositionMode.On) keyboard.SetIMEEnabled(true);
         }
 
         protected override void OnDisable()

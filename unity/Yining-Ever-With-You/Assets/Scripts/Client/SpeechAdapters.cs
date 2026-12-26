@@ -42,6 +42,12 @@ namespace Yining
         void CancelListening();
     }
 
+    public interface IRecognitionPreview
+    {
+        void Poll();
+        string Interim { get; }
+    }
+
     public interface ISpeechPlaybackProvider
     {
         string Label { get; }

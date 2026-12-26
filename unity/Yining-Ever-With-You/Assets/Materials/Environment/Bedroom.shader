@@ -77,6 +77,23 @@ Shader "Yining/Bedroom"
                             lerp(Hash(a+float2(0,1)), Hash(a+1), f.x), f.y);
             }
 
+            // Continue the sky outside the photograph instead of stretching
+            // a single texel row when the player looks up from the sill.
+            half3 Campus(float2 uv)
+            {
+                float2 photo = float2(abs(frac(uv.x*.5+.5)*2-1), saturate(uv.y));
+                half3 image = SAMPLE_TEXTURE2D(_Campus, sampler_Campus, photo).rgb * 1.17;
+                float2 p = uv * float2(6,9);
+                half cloud = .6*Noise(p) + .27*Noise(p*2.2) + .13*Noise(p*5.1);
+                half3 sky = lerp(half3(.062,.155,.54),half3(.026,.068,.29),
+                                 smoothstep(.82,1.86,uv.y));
+                sky += half3(.45,.21,.14) * smoothstep(.54,.83,cloud)
+                       * (1-smoothstep(.86,1.58,uv.y));
+                half3 leaves = lerp(half3(.012,.018,.029),half3(.055,.069,.061),Noise(p*8));
+                image = lerp(leaves,image,smoothstep(.0,.095,uv.y));
+                return lerp(image,sky,smoothstep(.79,.995,uv.y));
+            }
+
             // The window opening and the muntin divide the warm late-afternoon light.
             float4 _YiningFeetXZ;
             float4 _YiningTeasXZ, _YiningWaterAlbumXZ;
@@ -106,10 +123,7 @@ Shader "Yining/Bedroom"
                 half3 c = i.tint.rgb;
                 if (finish == 8)
                 {
-                    float2 sheet = i.artwork;
-                    sheet.x = abs(frac(.5 * sheet.x + .5)*2 - 1);
-                    sheet.y = saturate(sheet.y);
-                    return half4(SAMPLE_TEXTURE2D(_Campus, sampler_Campus, sheet).rgb*1.17,1);
+                    return half4(Campus(i.artwork),1);
                 }
                 if (finish == 7) c = SAMPLE_TEXTURE2D(_Prints, sampler_Prints, i.artwork).rgb;
                 if (finish == 4) return half4(c,1);

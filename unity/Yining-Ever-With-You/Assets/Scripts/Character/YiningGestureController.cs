@@ -49,6 +49,7 @@ namespace Yining
                 return;
             }
             rig = new YiningPoseRig(animator);
+            if (gaze) gaze.PoseRig = rig;
         }
 
         static string Resolve(string gesture)

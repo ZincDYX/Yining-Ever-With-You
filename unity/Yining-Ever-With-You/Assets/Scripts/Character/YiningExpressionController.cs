@@ -29,8 +29,23 @@ namespace Yining
         SkinnedMeshRenderer face;
         int highlight = -1, upperLid = -1, brow = -1;
         public string Delivery { get; private set; }
-        public float Progress => Delivery == null || anticipating ? 0 : Mathf.Clamp01(
-            (speech && speech.isPlaying ? speech.time : Time.unscaledTime - deliveryStart) / deliveryLength);
+        float progress;
+        public float Progress => Delivery == null || anticipating ? 0 : progress;
+
+        void UpdateProgress()
+        {
+            if (Delivery == null || anticipating) return;
+            if (speech && speech.isPlaying && speech.clip)
+            {
+                float time = (float)speech.timeSamples / speech.clip.frequency;
+                // A streamed clip reserves 60 s. Its real end becomes known
+                // only after the last packet, so never seek the face backwards.
+                float length = lips ? lips.Duration : 0;
+                float next = length > 0 ? time / length : Mathf.Min(.72f, time / deliveryLength);
+                progress = Mathf.Max(progress, Mathf.Clamp01(next));
+            }
+            else if (!speech) progress = Mathf.Max(progress, Mathf.Clamp01((Time.unscaledTime - deliveryStart) / deliveryLength));
+        }
 
         // This beat runs while the voice warms up. No delay or silence is added to the audio.
         public void PrepareStill()
@@ -50,6 +65,7 @@ namespace Yining
                 "gentle" or "bright" or "curious" or "questioning" or "reserved" or "soft" or "serious"
                 ? tone : null;
             speech = source;
+            progress = 0;
             deliveryLength = Mathf.Clamp(letters * .158f, 1.15f, 4.2f);
             deliveryStart = Time.unscaledTime;
             releaseAt = deliveryStart + (source ? 31 : deliveryLength + AfterBeat);
@@ -59,6 +75,7 @@ namespace Yining
 
         public void ReleaseDelivery(bool completed = false)
         {
+            if (completed) progress = 1;
             releaseAt = Mathf.Min(releaseAt, Time.unscaledTime + (completed ? AfterBeat : 0));
             speech = null;
         }
@@ -99,7 +116,8 @@ namespace Yining
             get
             {
                 float settle = Mathf.SmoothStep(0, 1, (Progress - .27f) * 4);
-                return Envelope * (Delivery switch
+                float emphasis = lips && speech && Delivery != "still" ? lips.Accent : 0;
+                return Envelope * (new Vector2(-1.6f * emphasis, 0) + (Delivery switch
                 {
                     "still" => new Vector2(7.5f + 1.5f * settle, -1.5f),
                     "clinging" => new Vector2(3 * settle, 10 - 3 * settle),
@@ -113,7 +131,7 @@ namespace Yining
                     "serious" => new Vector2(1 - settle, 0),
                     "gentle" => new Vector2(0, -1.5f * settle),
                     _ => Vector2.zero
-                });
+                }));
             }
         }
 
@@ -208,6 +226,7 @@ namespace Yining
                 Delivery = null;
                 anticipating = false;
             }
+            UpdateProgress();
             float strength = Envelope;
             float turn = Mathf.SmoothStep(0, 1, (Progress - .34f) / .19f);
             float hold = Delivery == "still" ? strength : Delivery == "clinging" ? strength * turn : 0;
@@ -219,7 +238,7 @@ namespace Yining
             {
                 var key = channel.Key;
                 if (key.IsBlink) channel.Value = key.Preset == ExpressionPreset.blink && blink ? blink.Weight * (1 - hold) : 0;
-                else if (key.IsMouth) channel.Value = lips && key.Preset == lips.Vowel ? lips.Weight : 0;
+                else if (key.IsMouth) channel.Value = lips ? lips.WeightFor(key.Preset) : 0;
                 else
                 {
                     channel.Value = Mathf.Lerp(channel.Start, channel.Goal, t);

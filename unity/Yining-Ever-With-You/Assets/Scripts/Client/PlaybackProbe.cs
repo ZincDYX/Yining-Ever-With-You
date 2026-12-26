@@ -6,6 +6,9 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.LowLevel;
 using UnityEngine.Rendering.Universal;
 
 namespace Yining
@@ -257,7 +260,7 @@ namespace Yining
             double submitted = Time.realtimeSinceStartupAsDouble;
             bool playing = false;
             Require(client.Submit(text) && !client.Submit(text), "admission or re-entry");
-            double limit = phase is "conversation" or "relationship" or "manuscript" or "roomchat" ? 55 : 26;
+            double limit = phase is "desktop" or "conversation" or "relationship" or "manuscript" or "roomchat" ? 55 : 26;
             var face = phase == "relationship" ? FindAnyObjectByType<YiningExpressionController>() : null;
             string tone = null;
             float smile = 0;
@@ -283,6 +286,9 @@ namespace Yining
 
             double until = Time.realtimeSinceStartupAsDouble + limit;
             bool captured = false;
+            var lips = phase == "desktop" ? actor.GetComponent<YiningLipSyncController>() : null;
+            var shapes = new HashSet<string>();
+            int voicedFrames = 0, matchingFrames = 0;
             while (client.Busy && Time.realtimeSinceStartupAsDouble < until)
             {
                 // Measure the actual player clock, including model and transport latency.
@@ -291,6 +297,12 @@ namespace Yining
                     playing = true;
                     double latency = Time.realtimeSinceStartupAsDouble - submitted;
                     Debug.Log($"YINING_FIRST_PLAYBACK seconds={latency:F3} clip={actor.Voice.clip.name}");
+                }
+                if (lips && actor.Voice.isPlaying && lips.Weight > .1f)
+                {
+                    if (voicedFrames++ == 3) Capture("portrait-speaking");
+                    shapes.Add(lips.Vowel.ToString());
+                    if (actor.GetComponent<YiningExpressionController>().Delivery != null) matchingFrames++;
                 }
                 if (face && face.Delivery == "still" && !playing) beforeVoice = true;
                 if (face && face.Delivery != null && face.Progress >= .2f && tone == null)
@@ -326,6 +338,12 @@ namespace Yining
                 yield return null;
             }
             Debug.Log($"YINING_SPEECH source={client.SpeechLabel} elapsed={Time.realtimeSinceStartupAsDouble + limit - until:F2}");
+            if (lips)
+            {
+                yield return null;
+                Debug.Log($"YINING_SYNC voiced={voicedFrames} expressive={matchingFrames} shapes={string.Join(",", shapes)} end={lips.Weight:F3}");
+                Require(voicedFrames > 0 && matchingFrames > 0 && lips.Weight < .01f, "speech / face alignment");
+            }
             Debug.Log($"YINING_TURN {text} id={client.LastTurnId} provider={client.Provider} target={client.LastTargetId} status={client.LastActionStatus} reply={client.Subtitle} error={client.Error}");
             Require(!client.Busy && client.Error == "" && client.State == DialogueState.Idle, "turn recovery");
             Require(client.SubtitleOnly == (phase == "silent"), "unexpected speech fallback");
@@ -350,6 +368,121 @@ namespace Yining
             }
         }
 
+        IEnumerator PlayerSetup(DialogueView ui)
+        {
+            if (!string.IsNullOrEmpty(client.Date?.gender)) yield break;
+            var open = ui.Advance();
+            while (!open.IsCompleted) yield return null;
+            Require(ui.ChoosingProfile, "missing player setup");
+            ui.ChooseGender(3);
+            if (phase != "desktop") yield break;
+            var field = FindAnyObjectByType<YiningTextField>();
+            Require(field && field.characterLimit == 16 && Keyboard.current != null, "player field");
+            EventSystem.current.SetSelectedGameObject(field.gameObject);
+            field.ActivateInputField();
+            yield return null;
+            yield return null;
+            Keyboard.current.OnIMECompositionChanged(new IMECompositionString("xiao"));
+            yield return null;
+            Require(field.text.Length == 0 && field.isFocused, "committed preedit");
+            Keyboard.current.OnIMECompositionChanged(new IMECompositionString(""));
+            Keyboard.current.OnTextInput('田');
+            Keyboard.current.OnTextInput('小');
+            Keyboard.current.OnTextInput('兰');
+            yield return null;
+            yield return null;
+            Require(field.text == "田小兰", "IME text mismatch");
+            Control("直接叫我").onClick.Invoke();
+            yield return null;
+            Capture("player-profile");
+            EventSystem.current.SetSelectedGameObject(null);
+        }
+
+        sealed class ClipInput : IRecognitionProvider, IRecognitionPreview
+        {
+            readonly LocalRecognition recognizer = new();
+            int frames;
+            public string Label => recognizer.Label;
+            public string Interim => recognizer.Interim;
+            public void Listen()
+            {
+                // Test fixture is little-endian 16 kHz mono PCM16, never the user's microphone.
+                var bytes = File.ReadAllBytes(Path.Combine(Application.dataPath, "..", "Evidence", "voice.pcm"));
+                var samples = new float[bytes.Length / 2];
+                for (int i = 0; i < samples.Length; i++) samples[i] = BitConverter.ToInt16(bytes, i * 2) / 32768f;
+                var clip = AudioClip.Create("speech", samples.Length, 1, 16000, false);
+                Require(clip.SetData(samples, 0), "clip load");
+                frames = samples.Length * 3 / 4;
+                recognizer.Begin(clip, false);
+            }
+
+            public void Poll() => recognizer.Poll(frames);
+            public void CancelListening() => recognizer.CancelListening();
+            public Task<ASRResult> RecognizeAsync(CancellationToken token) => recognizer.RecognizeAsync(token);
+        }
+
+        IEnumerator DesktopChecks(YiningCharacterController actor)
+        {
+            Require(client.Date.display_name == "田小兰" && client.Date.address == "兰兰" && client.Date.gender == "private", "player identity");
+            var camera = Camera.main.transform;
+            var saved = new Pose(camera.position, camera.rotation);
+            var head = actor.Head.position;
+            camera.position = head + actor.transform.forward * .57f + Vector3.up * .37f;
+            camera.LookAt(head + Vector3.up * .04f);
+            yield return new WaitForSecondsRealtime(.85f);
+            Capture("close-face");
+            camera.position = new Vector3(.261f, 1.65f, -1.66f);
+            camera.LookAt(new Vector3(.261f, 2.06f, -2.16f));
+            yield return null;
+            Capture("window-sky");
+            camera.SetPositionAndRotation(saved.position, saved.rotation);
+            yield return null;
+            client.BindSpeech(new ClipInput(), new LocalSpeech());
+            Require(client.BeginListening(), "recognizer start");
+            float until = Time.realtimeSinceStartup + 9;
+            while (client.PartialTranscript.Length == 0 && Time.realtimeSinceStartup < until) yield return null;
+            yield return null;
+            string interim = client.PartialTranscript;
+            Capture("speech-preview");
+            client.EndListening();
+            while (client.Busy) yield return null;
+            yield return null;
+            Capture("speech-review");
+            Require(client.State == DialogueState.Review && client.Transcript.Length > 3, "ASR " + client.Error);
+            Require(interim.Length > 0 && client.Transcript != interim, "missing incremental speech");
+            Debug.Log($"YINING_ASR_PROBE prefix={interim} final={client.Transcript}");
+            client.CancelTurn();
+            yield return null;
+            var ui = FindAnyObjectByType<DialogueView>();
+            ui.ToggleMemory();
+            while (client.Busy) yield return null;
+            Control("心情").onClick.Invoke();
+            yield return new WaitForSecondsRealtime(1.3f);
+            Capture("journal-before");
+            Control("釘在角落").onClick.Invoke();
+            ui.ToggleMemory();
+            yield return null;
+            yield return Turn("今天下課我把社團的聚餐推掉了，想早一點來陪妳。");
+            Require(client.Provider.StartsWith("chat:"), "model");
+            yield return new WaitForSecondsRealtime(1.2f);
+            Capture("player-chat");
+            ui.ToggleMemory();
+            while (client.Busy) yield return null;
+            Control("心情").onClick.Invoke();
+            yield return new WaitForSecondsRealtime(1.2f);
+            Capture("journal-after");
+            var report = client.ReadMind();
+            while (!report.IsCompleted) yield return null;
+            Require(report.Result.events > 0 && report.Result.gauges.Length == 12, "insight");
+            Debug.Log($"YINING_INSIGHT {report.Result.attitude} events={report.Result.events}");
+            Control("釘在角落").onClick.Invoke();
+            ui.ToggleMemory();
+            yield return null;
+            yield return Turn("欸，過來一點，像平常那樣叫我一聲好不好？");
+            Require(client.Provider.StartsWith("chat:"), "model");
+            Capture("player-address");
+        }
+
         IEnumerator Exercise()
         {
             yield return new WaitForSecondsRealtime(1);
@@ -359,13 +492,14 @@ namespace Yining
             Debug.Log("YINING_MODE " + FindAnyObjectByType<YiningPlayer>().Mode);
             Capture("room-" + phase);
             yield return null;
-            if (phase == "room" || phase == "roomchat")
+            if (phase is "room" or "roomchat" or "desktop")
             {
                 var ui = FindAnyObjectByType<DialogueView>();
                 var visitor = FindAnyObjectByType<YiningPlayer>();
                 var actor = FindAnyObjectByType<YiningCharacterController>();
                 var open = ui.OpenDates();
                 while (!open.IsCompleted) yield return null;
+                yield return PlayerSetup(ui);
                 var visit = ui.Advance();
                 while (!visit.IsCompleted) yield return null;
                 var room = client.Room;
@@ -373,12 +507,23 @@ namespace Yining
                 yield return new WaitForSecondsRealtime(.35f);
                 Capture("seat-entry");
                 double limit = Time.unscaledTime + 17;
-                while ((client.Busy || !room.Seated) && Time.unscaledTime < limit) yield return null;
+                int captured = 0;
+                while ((client.Busy || !room.Seated) && Time.unscaledTime < limit)
+                {
+                    if (phase == "desktop" && captured < 3 && actor.Head.position.y < 1.46f - captured * .08f)
+                        Capture("portrait-sit-" + captured++);
+                    yield return null;
+                }
                 Capture("seat-bed");
                 Require(room.Seated, "entry path / bed");
                 var hips = actor.GetComponent<Animator>().GetBoneTransform(HumanBodyBones.Hips);
                 Debug.Log($"YINING_BED hip={hips.position:F3} root={actor.transform.position:F3}");
                 Require(Mathf.Abs(hips.position.y - .673f) < .045f, "hip placement");
+                if (phase == "desktop")
+                {
+                    yield return DesktopChecks(actor);
+                    yield break;
+                }
                 visitor.Sit("chair");
                 yield return new WaitForSecondsRealtime(.5f);
                 Require(client.Sense().seat == "chair", "chair");
@@ -430,6 +575,7 @@ namespace Yining
                 var ui = FindAnyObjectByType<DialogueView>();
                 var open = ui.OpenDates();
                 while (!open.IsCompleted) yield return null;
+                yield return PlayerSetup(ui);
                 var enter = ui.Advance();
                 while (!enter.IsCompleted || client.Busy) yield return null;
                 Require(client.Date?.day == 1, "first date");
@@ -489,6 +635,7 @@ namespace Yining
                 yield return null;
                 Capture("date-world");
                 ui.SetHardware(false);
+                yield return PlayerSetup(ui);
                 var entry = ui.Advance();
                 while (!entry.IsCompleted || client.Busy) yield return null;
                 Require(!ui.OnCover && client.Date?.day == 1, "date admission");

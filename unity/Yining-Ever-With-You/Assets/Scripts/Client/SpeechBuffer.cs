@@ -13,6 +13,13 @@ namespace Yining
         private int outputSamples;
         private int lastAudioSample;
 
+        // Read after the final network frame. Unity may already have pulled
+        // ahead of playback, including silence inserted on an underrun.
+        public int EndSample
+        {
+            get { lock (gate) return samples.Count == 0 ? lastAudioSample : outputSamples + samples.Count; }
+        }
+
         public int LastAudioSample
         {
             get

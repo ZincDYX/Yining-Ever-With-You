@@ -23,6 +23,7 @@ namespace Yining
         public Vector3 TargetPosition => proxy ? proxy.position : transform.position + transform.forward;
 
         //留少量角度给眼球。头颈姿态和点头由同一骨骼驱动器计算
+        internal YiningPoseRig PoseRig { private get; set; }
         internal Vector2 BodyAngles => angles * .82f;
 
         void Awake()
@@ -92,7 +93,8 @@ namespace Yining
             if (!vrm || !head || !proxy || !vrm.isActiveAndEnabled) return;
             if (mode == Mode.Target && (!target || !target.gameObject.activeInHierarchy)) LookAtPlayer();
             Transform current = mode == Mode.Player ? player : mode == Mode.Target ? target : null;
-            var origin = vrm.Runtime.LookAt.LookAtOriginTransform.position;
+            // The gesture rig lowers the pelvis later in this frame.
+            var origin = vrm.Runtime.LookAt.LookAtOriginTransform.position + (PoseRig?.SeatOffset ?? Vector3.zero);
             Vector3 local = Vector3.forward;
             if (mode == Mode.Away) local = new Vector3(-.7f, -.24f, 1f);
             else if (current && current.gameObject.activeInHierarchy)

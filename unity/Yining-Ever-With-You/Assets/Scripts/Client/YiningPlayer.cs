@@ -201,6 +201,13 @@ namespace Yining
             if ((hits & CollisionFlags.Below) != 0) fallSpeed = 0f;
         }
 
+        Vector3 SlidePast(Vector3 step, Vector3 center, float radius)
+        {
+            var delta = Vector3.ProjectOnPlane(transform.position - center, Vector3.up);
+            if ((delta + step).sqrMagnitude >= radius * radius || Vector3.Dot(step, delta) >= 0) return step;
+            return Vector3.ProjectOnPlane(step, delta);
+        }
+
         void Update()
         {
             if (!body || !ui || !ui.Ready) return;
@@ -218,7 +225,7 @@ namespace Yining
             }
             Dwell();
             var keys = Keyboard.current;
-            if (keys != null && keys.escapeKey.wasPressedThisFrame)
+            if (keys != null && !ui.TextFocused && keys.escapeKey.wasPressedThisFrame)
             {
                 if (client.Busy) client.CancelTurn();
                 else ui.ToggleMenu();
@@ -262,9 +269,8 @@ namespace Yining
                     step = transform.TransformDirection(direction.normalized) * (1.2f * Time.deltaTime);
                     if (client.Room && client.Room.enabled)
                     {
-                        var delta = Vector3.ProjectOnPlane(transform.position - client.Room.Position, Vector3.up);
-                        if ((delta + step).sqrMagnitude < .185f && Vector3.Dot(step, delta) < 0)
-                            step = Vector3.ProjectOnPlane(step, delta);
+                        step = SlidePast(step, client.Room.Position, .52f);
+                        if (client.Room.Head) step = SlidePast(step, client.Room.Head.position, .56f);
                     }
                 }
             }

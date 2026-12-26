@@ -30,6 +30,9 @@ namespace Yining
 
         static string Escape(string id) => Uri.EscapeDataString(id);
 
+        public Task<MindView> ReadMind(string profile, CancellationToken token) =>
+            Send<MindView>("GET", "/v1/state/insight?profile_id=" + Escape(profile), null, token);
+
         public Task<DateView> ReadDate(string profile, CancellationToken token) =>
             Send<DateView>("GET", "/v1/dates?profile_id=" + Escape(profile), null, token);
 

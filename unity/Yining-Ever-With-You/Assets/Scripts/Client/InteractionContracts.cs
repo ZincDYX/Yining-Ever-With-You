@@ -61,7 +61,7 @@ namespace Yining
     [Serializable]
     public class DateCommand
     {
-        public string profile_id, session_id, command;
+        public string profile_id, session_id, command, display_name = "", gender = "", address_style = "name";
         public int day, read_pages;
     }
 
@@ -71,7 +71,22 @@ namespace Yining
         public bool live_arrival, window_arrival;
         public int day, stories, revision;
         public float mood, trust, concern, linger, affinity;
-        public string phase, line, ending, emotion, opening, edition;
+        public string phase, line, ending, emotion, opening, edition, display_name, gender, address, address_style;
+    }
+
+    [Serializable]
+    public class MindGauge
+    {
+        public string key, label;
+        public float value, delta;
+    }
+
+    [Serializable]
+    public class MindView
+    {
+        public string attitude;
+        public int events;
+        public MindGauge[] gauges;
     }
 
     [Serializable]

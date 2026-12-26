@@ -151,6 +151,8 @@ namespace Yining
                 if (!voice.isPlaying)
                     throw new AgentException("無法播放語音");
 
+                var lips = voice.GetComponent<YiningLipSyncController>();
+                if (lips) lips.SetAudioLength(clip, buffer == null ? clip.samples : 0);
                 Playback?.Invoke(new SpeechPlaybackEvent(request, "started", 0));
 
                 while (voice && voice.isPlaying)
@@ -161,6 +163,7 @@ namespace Yining
                     if (download != null && download.IsCompleted)
                     {
                         await download;
+                        if (lips) lips.SetAudioLength(clip, buffer.EndSample);
                         if (buffer.BufferedSamples == 0 &&
                             voice.timeSamples >= buffer.LastAudioSample)
                             break;

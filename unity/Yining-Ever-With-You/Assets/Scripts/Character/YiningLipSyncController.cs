@@ -34,6 +34,66 @@ namespace Yining
         [SerializeField, Range(1f, 60f)] float smoothing = 15f;
 
         readonly float[] samples = new float[512];
+        readonly float[] spectrum = new float[1024];
+        static readonly ExpressionPreset[] Vowels =
+            { ExpressionPreset.aa, ExpressionPreset.ih, ExpressionPreset.ou, ExpressionPreset.ee, ExpressionPreset.oh };
+        readonly float[] blend = new float[Vowels.Length];
+        AudioClip measuredClip;
+        int measuredSamples;
+        public float Accent { get; private set; }
+
+        internal void SetAudioLength(AudioClip clip, int frames)
+        {
+            measuredClip = clip;
+            measuredSamples = frames;
+        }
+
+        internal float Duration => voice && measuredClip && voice.clip == measuredClip
+            ? (float)measuredSamples / measuredClip.frequency : 0;
+
+        public float WeightFor(ExpressionPreset preset)
+        {
+            if (timeline != null) return Vowel == preset ? Weight : 0;
+            for (int i = 0; i < blend.Length; i++) if (preset == Vowels[i]) return Weight * blend[i];
+            return 0;
+        }
+
+        float Band(float low, float high)
+        {
+            float scale = 2f * spectrum.Length / AudioSettings.outputSampleRate;
+            int limit = Mathf.Min(Mathf.CeilToInt(high * scale), spectrum.Length);
+            float sum = 0;
+            for (int k = Mathf.CeilToInt(low * scale); k < limit; k++) sum += spectrum[k] * spectrum[k];
+            return Mathf.Sqrt(sum);
+        }
+
+        // Broad spectral envelopes approximate open, spread and rounded shapes.
+        // Explicit phoneme cues from a provider always take precedence.
+        void ShapeFromVoice(float amplitude)
+        {
+            voice.GetSpectrumData(spectrum, 0, FFTWindow.Hanning);
+            float low = Band(190, 520), middle = Band(520, 1050);
+            float back = Band(1050, 1750), front = Band(1750, 3400);
+            float open = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.18f, .66f, middle / (low + middle + .00001f)));
+            float wide = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.26f, .71f, front / (front + back + .00001f)));
+            float round = Mathf.Clamp01(1 - (back + front) / (.6f * (low + middle) + .00001f));
+            float alpha = 1 - Mathf.Exp(-29 * Time.unscaledDeltaTime);
+            float peak = 0;
+            for (int i = 0; i < blend.Length; i++)
+            {
+                float target = i switch
+                {
+                    0 => open * (1 - wide) * (1 - round),
+                    1 => (1 - open) * wide,
+                    2 => (1 - open) * (1 - wide),
+                    3 => open * wide,
+                    _ => open * (1 - wide) * round
+                };
+                blend[i] = Mathf.Lerp(blend[i], target, alpha);
+                if (blend[i] > peak) { peak = blend[i]; Vowel = Vowels[i]; }
+            }
+            Accent = Mathf.Lerp(Accent, amplitude, 1 - Mathf.Exp(-10 * Time.unscaledDeltaTime));
+        }
         AudioSource voice;
         VisemeCue[] timeline;
         AudioClip timelineClip;
@@ -74,6 +134,8 @@ namespace Yining
             timelineClip = null;
             SpeechId = null;
             activeIndex = -1;
+            Array.Clear(blend, 0, blend.Length);
+            Accent = 0;
             Vowel = ExpressionPreset.aa;
             Weight = 0;
         }
@@ -115,10 +177,10 @@ namespace Yining
             else
             {
                 voice.GetOutputData(samples, 0);
-                Vowel = ExpressionPreset.aa;
                 desired = Mathf.Clamp01(gain * (Rms(samples) - noiseFloor));
+                ShapeFromVoice(desired);
             }
-            Weight = Mathf.Lerp(Weight, desired, 1 - Mathf.Exp(-smoothing * Time.unscaledDeltaTime));
+            Weight = Mathf.Lerp(Weight, desired, 1 - Mathf.Exp(-2f * smoothing * Time.unscaledDeltaTime));
         }
 
         void OnDisable() => ClearVisemes();

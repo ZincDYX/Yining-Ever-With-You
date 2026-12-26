@@ -29,6 +29,10 @@ If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the f
 - `.\scripts\play.ps1 -Sim` or F6 enables simulated aiming with Space. `.\scripts\play.ps1 -XR` requests PCVR with an active OpenXR runtime. Planned controls use the right trigger and grip, left stick and left primary button. Headset and controller support is unverified.
 - Text only with a separate simulated world and save file is available via `.\scripts\start-agent.ps1 -Cli`. Type `/list`, `/clear` or `/quit`. For the Editor, run `.\scripts\start-agent.ps1` in one terminal and `.\scripts\unity.ps1 open` in another. Play `Assets/Scenes/YiningDemo.unity`. Use `CharacterTest.unity` for isolated character controls.
 
+On a new save, choose a gender or **不透露** and optionally enter a nickname. The name button toggles between the entered name and a repeated last letter, with the actual form of address shown before confirmation. The choice is stored with the save. Older saves can complete this step once. Clearing memories keeps this profile. Resetting the save removes it. The configured conversation model receives this information, so use a nickname.
+
+Press **T** to type, including Chinese IME input. Local Whisper can preview an unfinished recording while you hold **V**. Release to run the final pass, edit the result and confirm it. The partial text stays on the computer. The optional **手記 → 心情** page shows live values and changes from the latest recorded psychological event. Select **釘在角落** to see a compact view while talking, then **取消釘選** on that page to hide it.
+
 ## Anniversary visits
 
 Choose **開始約會** to start your first home visit on your first anniversary. Aim at a prop for 2.4 seconds or point to it directly. Camera direction approximates attention. End the day with **結束今天** and choose **下一次約會** to advance. Relaunching resumes the current visit. Five daily outcomes allow another visit. The farewell ending requires a confirmed profile reset to start over.

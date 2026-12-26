@@ -37,11 +37,39 @@ namespace Yining
         public bool IsPointing => gestures && gestures.IsPointing;
         public bool IsReaching => gestures && gestures.IsReaching;
 
+        public Transform Head { get; private set; }
+
         void Awake()
         {
             expression = GetComponent<YiningExpressionController>();
             gestures = GetComponent<YiningGestureController>();
             gaze = GetComponent<YiningLookAtController>();
+            // The seated pose lowers the face well outside its standing mesh
+            // bounds. Recompute bounds even when the old box left the frustum.
+            foreach (var skin in GetComponentsInChildren<SkinnedMeshRenderer>(true))
+                skin.updateWhenOffscreen = true;
+            var animator = GetComponent<Animator>();
+            if (!animator || !animator.isHuman) return;
+            Head = animator.GetBoneTransform(HumanBodyBones.Head);
+            if (!Head) return;
+
+            // Configure before UniVRM builds its spring buffers in Start. In
+            // head space, lowering the hips cannot fling the fringe upward.
+            foreach (var spring in GetComponent<Vrm10Instance>().SpringBone.Springs)
+            {
+                if (spring.Name != "Hair" || spring.Joints.Count == 0) continue;
+                var root = spring.Joints[0];
+                if (!root || !root.transform.IsChildOf(Head)) continue;
+                spring.Center = Head;
+                var tip = spring.Joints[spring.Joints.Count - 1];
+                if (!tip || Vector3.Dot(tip.transform.position - Head.position, transform.forward) < .035f) continue;
+                foreach (var joint in spring.Joints)
+                {
+                    if (!joint) continue;
+                    joint.m_dragForce = Mathf.Max(.74f, joint.m_dragForce);
+                    joint.m_stiffnessForce = Mathf.Max(1.35f, joint.m_stiffnessForce);
+                }
+            }
         }
 
         public bool SetExpression(string preset, float weight = 1f, float transitionSeconds = .3f) =>

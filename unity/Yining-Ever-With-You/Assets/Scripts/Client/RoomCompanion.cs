@@ -34,6 +34,7 @@ namespace Yining
         public bool Moving => walking || pendingSeat || (blend > 0 && !Seated);
         public bool Opening => opening;
         public string Travel => travel;
+        public Transform Head => actor ? actor.Head : null;
         public Vector3 Position => Vector3.Lerp(actor.transform.position,
             new Vector3(BedHip.x, actor.transform.position.y, BedHip.z), blend);
         public float BesideTime => together;
@@ -90,6 +91,14 @@ namespace Yining
                 actor.transform.rotation = Quaternion.LookRotation(Vector3.back);
             }
             opening = true;
+            GoToBed();
+        }
+
+        public void ResumeVisit(int visit)
+        {
+            if (!enabled || day == visit) return;
+            day = visit;
+            actor.LookAtPlayer();
             GoToBed();
         }
 
@@ -281,7 +290,7 @@ namespace Yining
                 pendingSeat = false;
                 actor.LookAtPlayer();
             }
-            blend = Mathf.MoveTowards(blend, sitting ? 1 : 0, Time.deltaTime / .88f);
+            blend = Mathf.MoveTowards(blend, sitting ? 1 : 0, Time.deltaTime / (sitting ? 1.12f : .88f));
             pose.Sit(BedHip, blend);
             if (Seated)
             {

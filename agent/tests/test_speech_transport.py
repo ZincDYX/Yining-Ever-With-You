@@ -34,9 +34,12 @@ def serve(handler):
 
 
 def test_microphone_transport():
+    beams = []
+
     def decode(audio, **options):
         assert options["language"] == "zh" and options["vad_filter"]
-        assert options["temperature"] == 0.0 and options["beam_size"] == 3
+        assert options["temperature"] == 0.0
+        beams.append(options["beam_size"])
         assert not options["condition_on_previous_text"]
         return [SimpleNamespace(text=audio.read().decode())], None
 
@@ -50,7 +53,10 @@ def test_microphone_transport():
         assert client.post(path, headers=headers, content=b"").status_code == 400
         assert client.post(path, headers={"X-Yining-ASR": "1"}, content=b"bad").status_code == 400
         assert client.post(path, headers=headers, content=b" ").json() == {"text": ""}
+        preview = dict(headers, **{"X-Yining-Partial": "1"})
+        assert client.post(path, headers=preview, content="你").json() == {"text": "你"}
         assert client.post(path, headers=headers, content="你好").json() == {"text": "你好"}
+        assert beams == [3, 1, 3]
 
 
 @pytest.mark.parametrize("interrupted", [True, False])
