@@ -20,7 +20,7 @@ namespace Yining
         RectTransform root, memory, pause, debug, dateScreen, chat;
         Text chapter, dateTitle, dateCopy, dateNote, dayLabel, dateActionText, secondaryText;
         Button primary, secondary, finish;
-        bool endingPrompt, resetting;
+        bool endingPrompt;
         public bool OnCover => dateScreen && dateScreen.gameObject.activeSelf;
         public bool CanAttend => Ready && !BlocksMovement && !drawer.gameObject.activeSelf && !client.Busy && input.text.Length == 0 &&
             client.State != DialogueState.Review && (!debug || !debug.gameObject.activeSelf);
@@ -76,7 +76,7 @@ namespace Yining
         }
 
         internal bool ChoosingProfile => identity && identity.gameObject.activeSelf;
-        public bool TextFocused => Ready && (input.isFocused || nickname.isFocused || edit.isFocused);
+        public bool TextFocused => Ready && (input.isFocused || nickname.isFocused || nameEditor.Editing || edit.isFocused);
 
         public bool Ready { get; private set; }
         bool Modal => OnCover || memory.gameObject.activeSelf || pause.gameObject.activeSelf;
@@ -125,7 +125,8 @@ namespace Yining
             BuildDates();
             client.Cleared += ResetView;
             Ready = true;
-            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") < 0) _ = OpenDates();
+            if (client.Date != null) _ = EnterSelection();
+            else if (Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") < 0) _ = OpenDates();
         }
 
         static RectTransform Rect(Transform parent, string name, float x, float y, float w, float h, float anchor = .5f)
@@ -337,7 +338,9 @@ namespace Yining
             dateCopy.resizeTextMaxSize = 20;
             dateNote = Label(card, "", 0, -125, 450, 68, 17, Muted, TextAnchor.MiddleLeft);
             identity = Rect(card, "Player", 0, 0, 470, 240);
-            nickname = Field(identity, "你的名字或暱稱（選填）", -70, -4, 310);
+            nickname = Field(identity, "名字或暱稱（選填）", -110, -4, 230);
+            nameEditor = nickname.gameObject.AddComponent<WindowsNameInput>();
+            Btn(identity, "貼上", 50, -4, 68, Blush, PasteName);
             addressStyle = Btn(identity, "直接叫我", 160, -4, 130, Sea, () =>
             {
                 repeatName = !repeatName;
@@ -362,6 +365,7 @@ namespace Yining
             dateActionText.fontSize = 21;
             secondaryText = secondary.GetComponentInChildren<Text>();
             Label(card, "Y I N I N G       /       E V E R   W I T H   Y O U", 0,-258,452,26,13,Muted);
+            BuildSaves();
             dateScreen.gameObject.SetActive(false);
         }
 
@@ -379,6 +383,7 @@ namespace Yining
 
         void ProfileStep(bool show)
         {
+            SaveActions(false);
             identity.gameObject.SetActive(show);
             dateCopy.gameObject.SetActive(!show);
             primary.interactable = true;
@@ -386,7 +391,7 @@ namespace Yining
             chapter.text = "我的存檔     /     玩家資料";
             dateTitle.text = "以寧怎麼稱呼你？";
             RefreshName();
-            dateActionText.text = client.Date.day == 0 ? "確認並開始" : "確認並繼續";
+            dateActionText.text = creating || client.Date.day == 0 ? "確認並開始" : "確認並繼續";
             secondaryText.text = "返回";
             ChooseGender(selectedGender);
         }
@@ -402,7 +407,7 @@ namespace Yining
 
         public async Task OpenDates()
         {
-            endingPrompt = resetting = false;
+            endingPrompt = creating = fromPause = repeatName = false;
             selectedGender = -1;
             nickname.text = "";
             ProfileStep(false);
@@ -427,23 +432,23 @@ namespace Yining
 
         void ShowDate()
         {
+            SaveActions(true);
             var date = client.Date;
             bool ended = date.phase == "ended" || date.phase == "finished";
             chapter.text = date.day == 0 ? "序章     /     在一起一週年" : $"約會手記     /     第 {date.day:00} 次";
             if (!string.IsNullOrEmpty(date.display_name)) chapter.text = date.display_name + "   /   " + $"第 {date.day:00} 次約會";
             dateTitle.text = ended ? date.ending : date.day > 0 ? "繼續今天的約會" : "第一次到她家";
             dateCopy.text = date.day == 0 ? date.opening : date.line;
-            dateNote.text = ended ? $"聽過 {date.stories} 件物品的故事。進度已保存在本機。" :
-                CoverHint();
             if (!ended && string.IsNullOrWhiteSpace(dateCopy.text)) dateCopy.text = "今天想從哪裡聊起？";
-            dateActionText.text = date.phase switch { "new" => "開始約會", "playing" => "繼續約會",
-                "ended" => "下一次約會", _ => "重新開始" };
+            dateActionText.text = date.phase switch { "new" => "新遊戲", "playing" => "繼續約會",
+                "ended" => "下一次約會", _ => "新遊戲" };
             secondaryText.text = "離開";
         }
 
         public void AskEnd()
         {
             if (client.Busy || Modal || client.Date?.phase != "playing") return;
+            SaveActions(false);
             endingPrompt = true;
             Cover(true);
             chapter.text = $"DATE   {client.Date.day:00}    /    道別";
@@ -456,28 +461,17 @@ namespace Yining
 
         public async Task Advance()
         {
-            if (client.Busy || !OnCover) return;
-            if (client.Date == null || client.Error != "") { await OpenDates(); return; }
-            var phase = client.Date.phase;
-            if (phase == "finished")
-            {
-                if (!resetting)
-                {
-                    resetting = true;
-                    dateNote.text = "再按一次將刪除這份存檔、所有記憶與約會進度。";
-                    dateActionText.text = "確認重設";
-                    secondaryText.text = "取消";
-                    return;
-                }
-                if (await client.ResetProfile(true) && this) await OpenDates();
-                return;
-            }
+            if (client.Busy || !OnCover || Browsing) return;
+            if (client.Date == null || (!creating && !endingPrompt && client.Error != "")) { await OpenDates(); return; }
+            if (!creating && client.Date.phase == "finished") { BeginNew(); return; }
+            var phase = creating ? "new" : client.Date.phase;
             string command = endingPrompt ? "end" : phase == "new" ? "start" : phase == "ended" ? "next" : "";
             string name = "", gender = "", style = "name";
-            if (!endingPrompt && string.IsNullOrEmpty(client.Date.gender))
+            if (!endingPrompt && (creating || string.IsNullOrEmpty(client.Date.gender)))
             {
                 if (!ChoosingProfile) { ProfileStep(true); return; }
                 if (selectedGender < 0) return;
+                nameEditor.Finish();
                 name = nickname.text.Trim().Normalize();
                 if (name.Length > 0 && (!System.Text.RegularExpressions.Regex.IsMatch(name, @"^[\p{L}\p{M}\p{N}·・' -]+$") ||
                     !System.Text.RegularExpressions.Regex.IsMatch(name, @"[\p{L}\p{N}]")))
@@ -487,6 +481,11 @@ namespace Yining
                 }
                 gender = Genders[selectedGender];
                 style = repeatName ? "repeat" : "name";
+                if (creating)
+                {
+                    await SelectSave(null, name, gender, style);
+                    return;
+                }
                 if (phase != "new")
                 {
                     if (!await client.Calendar("identify", name, gender, style))
@@ -514,19 +513,14 @@ namespace Yining
         void Secondary()
         {
             if (client.Busy) return;
-            if (ChoosingProfile) { ProfileStep(false); ShowDate(); return; }
+            if (Browsing || ChoosingProfile) { LeaveSelection(); return; }
             if (endingPrompt) { endingPrompt = false; Cover(false); return; }
-            if (resetting) { resetting = false; ShowDate(); return; }
 #if UNITY_EDITOR
             UnityEditor.EditorApplication.isPlaying = false;
 #else
             Application.Quit();
 #endif
         }
-
-        string CoverHint() => hardware ?
-            "看向物品，或用右扳機指給她看。\n按住右握把說話，鬆開後確認文字。" :
-            "多看一眼，或點選房裡的物品，聽她說故事。\n按住 V 說話，鬆開後確認文字。";
 
         void BuildMenu()
         {
@@ -542,7 +536,7 @@ namespace Yining
             HelpRow(keyboardHelp, 164, 65, "B / C", "坐床邊或書桌椅");
             HelpRow(keyboardHelp, 164, 22, "E / F", "站起來或一起走");
             HelpRow(keyboardHelp, 164, -21, "M / F2", "翻畫稿或讀手記");
-            HelpRow(keyboardHelp, 164, -64, "Home", "回到桌前");
+            HelpRow(keyboardHelp, 164, -64, "G / H", "拿起或接過／遞給她");
             controllerHelp = Rect(pause, "Controllers", 0, 43, 628, 172);
             HelpRow(controllerHelp, -166, 65, "右扳機", "指向物品或選擇按鈕", true);
             HelpRow(controllerHelp, -166, 22, "右握把", "按住說話，放開後用扳機送出或重錄", true);
@@ -560,7 +554,9 @@ namespace Yining
                 Application.Quit();
 #endif
             });
-            menuMessage = Label(pause, "", 0, -174, 626, 82, 17, Muted, TextAnchor.MiddleLeft);
+            Btn(pause, "新遊戲", -160, -150, 308, Sea, BeginNew);
+            Btn(pause, "讀取存檔", 160, -150, 308, Sea, () => _ = Browse());
+            menuMessage = Label(pause, "", 0, -202, 626, 50, 16, Muted, TextAnchor.MiddleCenter);
             pause.gameObject.SetActive(false);
         }
 
@@ -665,7 +661,7 @@ namespace Yining
 
         public void ToggleMenu()
         {
-            if (OnCover) { if (endingPrompt || resetting || ChoosingProfile) Secondary(); return; }
+            if (OnCover) { if (endingPrompt || Browsing || ChoosingProfile) Secondary(); return; }
             if (memory.gameObject.activeSelf) { ToggleMemory(); return; }
             if (debug) debug.gameObject.SetActive(false);
             if (client.Busy) client.CancelTurn();
@@ -673,7 +669,8 @@ namespace Yining
             CloseManuscript();
             resetPending = false;
             ShowControls();
-            menuMessage.text = "看著物品停一會兒，或指給她看，再問「那個呢？」";
+            menuMessage.text = hardware ? "右手指向物品，按 A 拿起或接過，左扳機遞給以寧。" :
+                "左鍵看物品，或注視一下。按 1 讓以寧到茶几旁，再拿書或飲料遞給她。";
             if (controls.Notice != "") menuMessage.text += "\n" + controls.Notice;
             pause.gameObject.SetActive(!pause.gameObject.activeSelf);
         }
@@ -834,7 +831,8 @@ namespace Yining
             if (hardware && Modal != latched) SetPanelPose();
             reticle.enabled = cursor.enabled;
             reticle.Paint(Motif.Aim, Paper, hardware ? (hovered ? 1 : 0) : controls.Attention);
-            status.text = client.SubtitleOnly ? state + "\n僅字幕" : state;
+            status.text = client.VoiceUnavailable ? "語音暫時無法播放" :
+                client.SubtitleOnly ? "僅字幕" : state;
             subtitle.text = client.Error != "" ? client.Error : client.State switch
             {
                 DialogueState.Listening => hardware ? "正在聽，說完鬆開握把。" : "正在聽，說完鬆開 V 或點「結束」。",
@@ -902,8 +900,6 @@ namespace Yining
             }
             card.anchoredPosition = new Vector2(active ? 0 : -325, 0);
             comicTitle.text = active ? "翻畫稿" : "翻畫稿   M";
-            if (OnCover && !ChoosingProfile && !endingPrompt && !resetting && (client.Date?.phase is "playing" or "new"))
-                dateNote.text = CoverHint();
         }
 
         void SetPanelPose()

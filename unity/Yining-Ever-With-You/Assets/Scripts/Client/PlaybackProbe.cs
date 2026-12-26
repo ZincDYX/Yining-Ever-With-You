@@ -483,6 +483,92 @@ namespace Yining
             Capture("player-address");
         }
 
+        IEnumerator SwitchRoom()
+        {
+            var previous = client;
+            while (previous) yield return null;
+            yield return null;
+            client = FindAnyObjectByType<YiningClient>();
+            Require(client && FindObjectsByType<AudioListener>().Length == 1, "room reload");
+            while (client.Busy) yield return null;
+            yield return new WaitForSecondsRealtime(.35f);
+        }
+
+        IEnumerator SaveChecks()
+        {
+            var ui = FindAnyObjectByType<DialogueView>();
+            var task = ui.OpenDates();
+            while (!task.IsCompleted) yield return null;
+            Require(task.IsCompletedSuccessfully && client.Date?.phase == "playing", "seeded save missing");
+            string original = client.Date.display_name;
+            int day = client.Date.day;
+            yield return null;
+            Capture("slots-main");
+            Control("新遊戲").onClick.Invoke();
+            yield return null;
+            var editor = FindAnyObjectByType<WindowsNameInput>();
+            Require(ui.ChoosingProfile && editor, "missing name field");
+            var field = editor.GetComponent<YiningTextField>();
+            float focusDeadline = Time.realtimeSinceStartup + 12;
+            while (!Application.isFocused && Time.realtimeSinceStartup < focusDeadline) yield return null;
+            Require(Application.isFocused, "focus the test player before native input");
+            var click = new PointerEventData(EventSystem.current) { button = PointerEventData.InputButton.Left };
+            ExecuteEvents.Execute(field.gameObject, click, ExecuteEvents.pointerDownHandler);
+            yield return null;
+            ExecuteEvents.Execute(field.gameObject, click, ExecuteEvents.pointerUpHandler);
+            ExecuteEvents.Execute(field.gameObject, click, ExecuteEvents.pointerClickHandler);
+            yield return null;
+            yield return null;
+            Require(editor.Editing && !field.isFocused, "Windows edit control needs exclusive focus");
+            // The Windows harness sends Unicode to this process's native EDIT only.
+            float deadline = Time.realtimeSinceStartup + 12;
+            while (field.text != "沈小岚" && Time.realtimeSinceStartup < deadline) yield return null;
+            editor.Finish();
+            Require(field.text == "沈小岚", "native input failed");
+            Control("直接叫我").onClick.Invoke();
+            ui.ChooseGender(0);
+            yield return null;
+            Capture("slots-name");
+            _ = ui.Advance();
+            yield return SwitchRoom();
+            ui = FindAnyObjectByType<DialogueView>();
+            Require(!ui.OnCover && client.Date.day == 1 && client.Date.address == "岚岚", "fresh game");
+            Require(client.Submit("我有个习惯，画画前喜欢先把桌面收拾干净。"), "submit after switch");
+            while (client.Busy) yield return null;
+            Require(client.Provider.StartsWith("chat:") && client.Error == "", "live answer after switch");
+            if (FullVoice)
+            {
+                Require(!client.SubtitleOnly && !string.IsNullOrWhiteSpace(client.Subtitle), "voice playback");
+                Debug.Log("YINING_SLOTS voice playback " + client.SpeechLabel);
+            }
+            Capture("slots-live");
+            ui.ToggleMenu();
+            yield return null;
+            Capture("slots-pause");
+            Control("新遊戲").onClick.Invoke();
+            ui.ToggleMenu();
+            Require(Control("讀取存檔") && !ui.OnCover, "cancel to pause");
+            Control("讀取存檔").onClick.Invoke();
+            while (!Control("Save 1")) yield return null;
+            yield return null;
+            Capture("slots-list");
+            var row = Control("Save 1");
+            if (!row.GetComponentInChildren<UnityEngine.UI.Text>().text.Contains(original)) row = Control("Save 2");
+            Require(row && row.GetComponentInChildren<UnityEngine.UI.Text>().text.Contains(original), "old name");
+            row.onClick.Invoke();
+            yield return SwitchRoom();
+            ui = FindAnyObjectByType<DialogueView>();
+            Require(ui.OnCover && client.Date.display_name == original && client.Date.day == day, "restore");
+            Capture("slots-back");
+            var resume = ui.Advance();
+            while (!resume.IsCompleted) yield return null;
+            Require(!ui.OnCover && !client.Busy, "resume");
+            var list = client.ListSaves();
+            while (!list.IsCompleted) yield return null;
+            Require(list.Result.items.Length == 2 && list.Result.current == "original", "save count");
+            Debug.Log("YINING_SLOTS native Unicode, new, live reply, cancel, switch and resume passed");
+        }
+
         IEnumerator Exercise()
         {
             yield return new WaitForSecondsRealtime(1);
@@ -492,6 +578,12 @@ namespace Yining
             Debug.Log("YINING_MODE " + FindAnyObjectByType<YiningPlayer>().Mode);
             Capture("room-" + phase);
             yield return null;
+            if (phase == "slots")
+            {
+                DontDestroyOnLoad(gameObject);
+                yield return SaveChecks();
+                yield break;
+            }
             if (phase is "room" or "roomchat" or "desktop")
             {
                 var ui = FindAnyObjectByType<DialogueView>();

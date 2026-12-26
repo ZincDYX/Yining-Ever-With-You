@@ -59,6 +59,34 @@ namespace Yining
     }
 
     [Serializable]
+    public class SaveEntry
+    {
+        public string id, label, phase, updated;
+        public int day;
+        public bool available;
+    }
+
+    [Serializable]
+    public class SaveList
+    {
+        public string current;
+        public SaveEntry[] items;
+    }
+
+    [Serializable]
+    public class OpenSave
+    {
+        public string id, profile_id;
+    }
+
+    [Serializable]
+    public class SelectedSave
+    {
+        public string id;
+        public DateView date;
+    }
+
+    [Serializable]
     public class DateCommand
     {
         public string profile_id, session_id, command, display_name = "", gender = "", address_style = "name";

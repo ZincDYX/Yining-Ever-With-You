@@ -13,7 +13,7 @@ namespace Yining
     {
         readonly HttpClient http;
 
-        public AgentBridge(string address, int timeoutSeconds = 150)
+        public AgentBridge(string address, int timeoutSeconds = 150, string slot = null)
         {
             var endpoint = new Uri(address);
             if (endpoint.Scheme != "http" || endpoint.Host != "127.0.0.1" ||
@@ -26,7 +26,17 @@ namespace Yining
                 Timeout = TimeSpan.FromSeconds(timeoutSeconds),
                 MaxResponseContentBufferSize = 2 * 1024 * 1024
             };
+            if (!string.IsNullOrEmpty(slot)) http.DefaultRequestHeaders.Add("X-Yining-Save", slot);
         }
+
+        public Task<SaveList> ListSaves(string profile, CancellationToken token) =>
+            Send<SaveList>("GET", "/v1/saves?profile_id=" + Escape(profile), null, token);
+
+        public Task<SelectedSave> OpenSave(string profile, string slot, CancellationToken token) =>
+            Send<SelectedSave>("POST", "/v1/saves/open", new OpenSave { profile_id = profile, id = slot }, token);
+
+        public Task<SelectedSave> NewSave(DateCommand command, CancellationToken token) =>
+            Send<SelectedSave>("POST", "/v1/saves/new", command, token);
 
         static string Escape(string id) => Uri.EscapeDataString(id);
 

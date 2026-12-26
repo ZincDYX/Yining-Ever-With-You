@@ -8,7 +8,7 @@ using UnityEngine;
 namespace Yining
 {
     /// <summary>单一对话协调器。所有入口从 Unity 主线程调用，Busy 为真时拒绝新轮。</summary>
-    public sealed class YiningClient : MonoBehaviour
+    public sealed partial class YiningClient : MonoBehaviour
     {
         [SerializeField] string endpoint = "http://127.0.0.1:8765", profile = "local_demo";
         [SerializeField] YiningCharacterController character;
@@ -44,6 +44,7 @@ namespace Yining
             && asr is IRecognitionPreview preview ? preview.Interim : "";
         public string Error { get; private set; } = "";
         public bool SubtitleOnly { get; private set; }
+        public bool VoiceUnavailable => SubtitleOnly && !subtitles;
         public string Transcript { get; private set; } = "";
         public string LastActionStatus { get; private set; } = "";
         public string LastTargetId { get; private set; } = "";
@@ -84,7 +85,7 @@ namespace Yining
                 windows || string.IsNullOrWhiteSpace(url) ? new LocalSpeech() :
                 new LocalSpeech(url, localeOverride: null);
             BindSpeech(recognizer, playback);
-            Configure(endpoint, profile);
+            RestoreSelection();
         }
 
         public RoomCompanion Room { get; private set; }
@@ -104,10 +105,10 @@ namespace Yining
         }
 
         /// <summary>仅在空闲时更换本地 Agent 或存档，同时创建独立会话。</summary>
-        public void Configure(string address, string profileId)
+        public void Configure(string address, string profileId, string slot = null)
         {
             if (Busy) throw new InvalidOperationException("Busy");
-            var next = new AgentBridge(address);
+            var next = new AgentBridge(address, slot: slot);
             bridge?.Dispose();
             bridge = next;
             endpoint = address;
@@ -218,33 +219,7 @@ namespace Yining
                     await bridge.ChangeDate(new DateCommand { profile_id = profile, session_id = sessionId,
                         display_name = displayName, gender = gender, address_style = addressStyle,
                         day = Date?.day ?? 0, command = command, read_pages = command == "end" ? readPages : 0 }, lifetime.Token);
-                if (command == "start" || command == "next")
-                {
-                    ClearView();
-                    SelectTarget("");
-                    readPages = lastPage = 0;
-                    pageSeconds = 0;
-                    Room?.BeginVisit(Date.day);
-                    if (Date.live_arrival && Sense != null)
-                    {
-                        // No canned mood or greeting on a returning model visit.
-                        // Release the calendar lock before handing over to dialogue.
-                        editing = false;
-                        Subtitle = "";
-                        return SendInput("…", "ambient", arrival: true);
-                    }
-                    Subtitle = Date.line;
-                    bool guarded = Date.trust <= .47f;
-                    var arrivalFace = new ExpressionPlan { preset = guarded ? "sad" : "happy",
-                        weight = .42f, transition_seconds = .24f };
-                    var greeting = new SpeechStyle
-                    {
-                        tone = guarded ? "soft" : Date.day == 1 ? "fond" : "clinging",
-                        rate = guarded ? .92f : .97f, pitch = 1, volume = .92f
-                    };
-                    LastTurnId = Guid.NewGuid().ToString("N");
-                    _ = Run(token => Speak(Date.line, greeting, token, guarded ? "nod" : "wave", arrivalFace));
-                }
+                if (command == "start" || command == "next") return StartVisit();
                 else if (Date.phase == "playing" && LastTurnId == "") Subtitle = Date.line;
                 else if (command == "end") Room?.ResetVisit();
                 return true;
@@ -255,6 +230,35 @@ namespace Yining
                 return false;
             }
             finally { editing = false; }
+        }
+
+        internal bool StartVisit()
+        {
+            ClearView();
+            SelectTarget("");
+            readPages = lastPage = 0;
+            pageSeconds = 0;
+            Room?.BeginVisit(Date.day);
+            if (Date.live_arrival && Sense != null)
+            {
+                // No canned mood or greeting on a returning model visit.
+                // Release the calendar lock before handing over to dialogue.
+                editing = false;
+                Subtitle = "";
+                return SendInput("…", "ambient", arrival: true);
+            }
+            Subtitle = Date.line;
+            bool guarded = Date.trust <= .47f;
+            var arrivalFace = new ExpressionPlan { preset = guarded ? "sad" : "happy",
+                weight = .42f, transition_seconds = .24f };
+            var greeting = new SpeechStyle
+            {
+                tone = guarded ? "soft" : Date.day == 1 ? "fond" : "clinging",
+                rate = guarded ? .92f : .97f, pitch = 1, volume = .92f
+            };
+            LastTurnId = Guid.NewGuid().ToString("N");
+            _ = Run(token => Speak(Date.line, greeting, token, guarded ? "nod" : "wave", arrivalFace));
+            return true;
         }
 
         public bool Attend(string id, bool pointed)

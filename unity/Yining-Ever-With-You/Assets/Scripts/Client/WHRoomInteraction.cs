@@ -91,9 +91,35 @@ namespace Yining
                     break;
                 }
             }
-            if (label) label.text = $"WH   {target}   {status}   {Owner}";
+            if (label) label.text = InteractionHint(status, rig && rig.Hardware);
             hideAt = Now + 3;
             Result?.Invoke(target, status);
+        }
+
+        static string InteractionHint(string status, bool xr)
+        {
+            string take = xr ? "右手 A" : "G";
+            string offer = xr ? "左扳機" : "H";
+            return status switch
+            {
+                "select_drink_or_book" or "take_item_first" => $"對準書、水或茶，按 {take} 拿起。",
+                "held_by_player" or "received" or "already_held_use_H" => $"拿好了。靠近以寧，按 {offer} 遞給她。",
+                "held_by_yining" or "awaiting_receive" or "use_G_to_receive" => $"以寧拿著物品。靠近並對準它，按 {take} 接過。",
+                "stand_up_first" or "too_far_use_1_for_table" => xr ? "等以寧站穩，靠近她再遞出。" : "按 1 讓以寧到茶几旁，靠近她再按 H。",
+                "bring_hand_closer" or "move_item_toward_yining" => "再靠近一點，讓手碰得到物品。",
+                "step_back" => "太近了，稍微退一步。",
+                "occluded" or "unavailable" => "請靠近物品，確認中間沒有遮擋。",
+                "offering" => "正在遞給以寧…",
+                "lifting" or "picking_up" => "正在拿起…",
+                "walking" => "以寧正在走過去…",
+                "arrived" => "以寧到了。",
+                "restored" or "rolled_back" or "delivery_rolled_back" => "物品已放回原位。",
+                "cancelled" => "已取消互動。",
+                "hand_not_tracked" => "請確認手把追蹤。",
+                "wait_for_arrival" or "wait_for_exchange" or "wait_for_pickup" or "actor_busy" or "action_busy" =>
+                    "等目前的動作完成後再試。",
+                _ => "這次沒能完成動作，請調整位置再試。"
+            };
         }
 
         // Direct, explicit UI/confirmed ASR commands only. No model output or coordinates.

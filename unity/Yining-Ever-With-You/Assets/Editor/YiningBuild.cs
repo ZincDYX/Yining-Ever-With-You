@@ -74,7 +74,8 @@ namespace Yining
         [MenuItem("Tools/Yining/Build Windows")]
         public static void Windows()
         {
-            var target = Path.GetFullPath("../../runtime/Windows/Yining.exe");
+            var folder = Environment.GetEnvironmentVariable("YINING_BUILD_PREVIEW") == "1" ? "WindowsPreview" : "Windows";
+            var target = Path.GetFullPath("../../runtime/" + folder + "/Yining.exe");
             Directory.CreateDirectory(Path.GetDirectoryName(target));
             YiningMaterialVariants.Collect();
             BuildReport report;

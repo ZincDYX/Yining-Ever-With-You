@@ -135,7 +135,7 @@ class Session:
 
 def play(flags=()):
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("YINING_", "OPENAI_", "AZURE_"))}
-    subprocess.Popen([str(PLAYER), "-force-d3d11", "-screen-fullscreen", "0",
+    return subprocess.Popen([str(PLAYER), "-force-d3d11", "-screen-fullscreen", "0",
                       "-screen-width", "1280", "-screen-height", "720", *flags], cwd=ROOT, env=clean)
 
 

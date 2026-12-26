@@ -17,6 +17,24 @@ namespace Yining
         bool composing;
         int compositionFrame = -1;
 
+        // A pointer press normally schedules uGUI focus for the next frame.
+        // Leave that frame to the OS if this is a desktop name control.
+        public override void OnPointerDown(PointerEventData data)
+        {
+            if (TryGetComponent<WindowsNameInput>(out var native) && native.Accepts(data)) return;
+            base.OnPointerDown(data);
+        }
+
+        public override void OnPointerClick(PointerEventData data)
+        {
+            if (TryGetComponent<WindowsNameInput>(out var native) && native.Accepts(data))
+            {
+                native.Begin();
+                if (native.Editing) return;
+            }
+            base.OnPointerClick(data);
+        }
+
         public override void OnSelect(BaseEventData eventData)
         {
             base.OnSelect(eventData);
