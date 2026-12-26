@@ -113,6 +113,7 @@ class Perspective(StrictModel):
     # Optional for existing saves. Evidence and subjective effects stay separate.
     reliability: Signed | None = None
     initiative: str = Field(default="", max_length=90)
+    plan_execution: str = Field(default="", max_length=96)
     opportunity: str = Field(default="", max_length=80)
     deadline: int = Field(default=0, ge=0)
     delivered: bool = False

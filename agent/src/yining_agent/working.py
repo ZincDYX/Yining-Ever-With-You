@@ -1,5 +1,6 @@
 """Bounded speech history, curated active intentions and provenance-aware retrieval."""
 from collections import OrderedDict, deque
+from datetime import datetime
 from hashlib import blake2s
 import json
 from threading import RLock
@@ -33,16 +34,17 @@ def index_delivery(db, receipt, revision, player):
                (profile, profile))
 
 
-def phrasing(db, req):
+def phrasing(db, req, since=None):
     """Only reuse uncited speech as negative examples for the same prompt.
     Unrelated replies stay local, for duplicate detection, never for grounding.
     """
     cue = _cue(req.input.text)
     previous, same = [], []
+    cutoff = datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp() if since else 0
     for key, raw in db.execute("""SELECT d.cue,t.plan FROM delivered d JOIN turns t
              ON t.profile=d.profile AND t.turn=d.turn
              WHERE d.profile=? AND d.revision=? AND t.status='done' AND t.plan IS NOT NULL
-             ORDER BY d.rowid DESC LIMIT 96""", (req.profile_id, ACTIVE.get()[0].revision)):
+             AND t.started>=? ORDER BY d.rowid DESC LIMIT 96""", (req.profile_id, ACTIVE.get()[0].revision, cutoff)):
         plan = json.loads(raw)
         line = plan["speech_before"]
         if (plan["memory_refs"] or plan["actions"] or not line or semantic.PRIVATE.search(line)
@@ -84,10 +86,12 @@ class WorkingSet:
     def __init__(self):
         self.lock = RLock()
         self.profiles = OrderedDict()
+        self.expiry = OrderedDict()
 
     def forget(self, profile):
         with self.lock:
             self.profiles.pop(profile, None)
+            self.expiry.pop(profile, None)
 
     def _entries(self, req):
         key = (req.session_id, req.date_number, ACTIVE.get()[0].revision)
@@ -152,8 +156,13 @@ class WorkingSet:
                     return True
             return False
 
-    def view(self, req):
+    def view(self, req, *, expiry=None):
         with self.lock:
+            if expiry and self.expiry.get(req.profile_id) != expiry:
+                self.forget(req.profile_id)
+                self.expiry[req.profile_id] = expiry
+                if len(self.expiry) > 32:
+                    self.expiry.popitem(last=False)
             rows = list(self._entries(req))
             turns, highlights = [], []
             # Bound by characters (conservatively estimated at up to four bytes each).
@@ -180,11 +189,11 @@ def reflection(db, store, req, decision, consent):
         return
     if not consent:
         mind = mind.model_copy(update=dict(belief="", goal="", open_question="", excerpt="",
-                                           initiative="", opportunity="", task_ref="", progress="none"))
+                                           initiative="", opportunity="", task_ref="", plan_execution="", progress="none"))
     if not mind.feeling and not decision.event and not mind.intensity and mind.page_choice == "none" and not mind.goal and not mind.belief:
         return
     now = store.now()
-    parents = [m for m in store.list(db, req.profile_id) if m.turn_id == req.turn_id]
+    parents = store.turn_records(db, req.profile_id, req.session_id, req.turn_id)
     if not any(m.kind == "relationship" and m.value == decision.event for m in parents):
         mind = mind.model_copy(update=dict(excerpt=""))
     sources = [m.id for m in parents]

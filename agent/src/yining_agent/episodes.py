@@ -11,6 +11,7 @@ from .contracts import Data
 from .memory.facts import Claim, identity, owner_key, unique_owner
 from .memory.ledger import Assertion
 from .memory.anchors import folded, locate, preference
+from .memory.proofs import support
 from .memory.models import Feeling, Perspective
 from .memory.subjects import possessive
 from .story import norm
@@ -46,12 +47,13 @@ class Reading(Data):
     facts: list[Claim] = Field(max_length=5)
     recall: StrictBool
     select: list[str] = Field(default_factory=list, max_length=8)
-    period: Literal["current", "former", "first", "day", "history"] = "current"
+    period: Literal["current", "usual", "former", "first", "day", "history"] = "current"
     day: StrictInt = 0
     appraisal: AppraisalFields
     feeling: AffectFields
     reliability: StrictInt = Field(ge=-9, le=9)
     mind: tuple[str, str, str] = ("", "", "")
+    plan_execution: str = Field(default="", max_length=96)
     promise_target: str | None = Field(default=None, max_length=64)
     outcome: Literal["external_report", "pending", "unknown"] = "unknown"
     action: Literal["none", "look_at", "point_at", "inspect", "lamp_on", "lamp_off", "repeat",
@@ -87,6 +89,13 @@ def decode(raw, trace):
             fields = AffectFields if key == "feeling" else AppraisalFields
             for axis in fields._fields:
                 number = items.get(axis)
+                # Certainty is sometimes returned as a probability next to 0–9
+                # ratings. Keep integers on the original scale; reject invalid ranges.
+                if (key == "appraisal" and axis == "certainty"
+                        and type(number) is float and 0 < number < 1):
+                    items[axis] = round(number * 9)
+                    trace["scaled_certainty"] = True
+                    continue
                 if isinstance(number, str) and re.fullmatch(r"-?[0-9]", number):
                     items[axis] = int(number)
             continue
@@ -118,7 +127,7 @@ def decode(raw, trace):
                 continue
             if field == "facts" and bad_items and len(detail["loc"]) > 1:
                 continue
-            if field not in ("plan", "mind", "action", "target", "page", "select", "link", "outcome", "promise_target"):
+            if field not in ("plan", "mind", "action", "target", "page", "select", "link", "outcome", "promise_target", "plan_execution"):
                 raise
             data.pop(field, None)
             if field in ("target", "action"):
@@ -149,11 +158,13 @@ new_facts 只讀 player 這一句，提取本輪新增的具體愛好、人物�
 domain 必填。玩家持久偏好從 drink/music/book 選一個，其餘生活資訊一律 attribute。previous 只填被更新的 e 編號。
 以資訊歸屬者為主體。談本人用「我」。他人用原文中能區分的完整稱呼（身分和名字），不能只用小名。
 多人各自擁有或製作的同類物品，以擁有者或製作者為主體，屬性寫物品種類加具體欄位。獨立命名的物件可用原文物件名詞為主體。新名字一律放值，不能當作自己的主體。
-主體和值逐字複製 player，保留簡繁體；持久飲品、音樂、閱讀喜好屬性固定為「飲品偏好」「音樂偏好」「閱讀偏好」，值只填最喜歡的實體。排行變化只存現居首位的偏好。短暫選擇不改偏好。
+一項只記一個可單獨詢問的值。描述物件的修飾詞不必重複拆成事實。同一物件分屬不同人時優先保留人物歸屬。主體和值逐字複製 player，保留簡繁體；持久飲品、音樂、閱讀喜好屬性固定為「飲品偏好」「音樂偏好」「閱讀偏好」，值只填最喜歡的實體。排行變化只存現居首位的偏好。只限當下的具體選擇用 temporary，仍要填對應 domain，previous 留空。它不改平時的偏好。
+問不同時期的變化請用 history，同時選舊值與新值。共同經歷只可使用 shared=true 的觀察。previous_visit 是上次約會，first_shared 是該類首次共同操作。不要按物件編號、引用順序或計畫推斷日期。
 操作 add/update/temporary/correct，明說先前講錯才 correct。更新沿用同一人同一屬性的 e 編號。不要存一次性閒聊動作或從舊證據重建事實。
 事實必須有原文，不從問題、劇情、假設或否定推論。關係事件本身不作 new_facts。問句不產生 new_facts。
+單純詢問、回顧和按先前喜好選擇不會新增生活事實，不要把提問中的資訊寫回。
 recall=true 表示要查玩家、親友或過去經歷，select 列出解答需要的 e 編號，未知留空。
-非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 現況、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。單純問以前提過的資訊不表示已換過版本，未改變仍選 current。
+非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 當下選擇（臨時優先）、usual 平時的長期偏好（不含臨時）、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。單純問以前提過的資訊不表示已換過版本，未改變仍選 current。
 event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/recall/forgot/mistake。
 承認造成傷害與表達歉意是兩個行為。只承認剛發生的失約用 breach，不論有無已記錄約定；單純自責不是 apology。為已知傷害直接致歉才用 apology。履約或違約只連 open，致歉只連 unresolved。假設、同理、引述和重提往事不算新事件。最後三項只用於已介紹的房內物件。link 是針對的那件未完成約定或傷害之 e 編號，語意有歧義留空。
 promise_target 專指以後的約定。promise 涉及場景物件就填 objects 唯一 id 或 comic，否則留空。action 和 target 只指當下，單純承諾填 none 和空字串。邀請現在執行只填 action，不算履約。
@@ -163,8 +174,9 @@ feeling 八整數 -9 到9 是此刻喜悅、憤怒、悲傷、焦慮、平靜的
 reliability 必須是單一整數，表示對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。考慮未解事件、先前的感受、意圖與關係。
 mind 是當下主觀猜測、意願、未解的問題，各一句極短的摘要。不要輸出推理過程。
 plan 是以寧自己的下一步 [none/propose/defer/drop/pursue,已有g編號,具體意圖,可行時機,最早約會日]。
+propose 若需要操作物件才完成，增填 plan_execution 為 objects 的 動作@物件id。僅說話或等待就留空。已有計畫的 requires 是達成條件，available=false 請等候或改期。計畫不能代替當下的操作授權。
 值得主動做才 propose，不要重複建立。pursue 表示本輪實際說出、問起或執行，若時機不對可 defer 或 drop。
-action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。根據記憶挑選物件一律用 recommend，勿預猜 target。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。
+action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。請依習慣或偏好挑選、指示適合的物件，action 必填 recommend，不能用 none。根據記憶挑選物件一律用 recommend，勿預猜 target。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。
 page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
 無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都必須使用列出的八個欄位。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
 
@@ -183,8 +195,8 @@ SPEAK = BOUNDARY + """
 過往事實只引用所問的人、物和時段。refs 必須是字串陣列如 ["e1"]。既有事實未改變的留在 active，舊版是 superseded。
 不可用同名另一個人。無對應證據就坦白自己想不起來，refs=[]，不猜答案，不斷言對方從未提過。問題問已改變的以前狀況時只回答過去的值。
 即使話題與以前有關，若只談玩家現在的話或自己的感受，refs 必須為空。player 裡的我就是你眼前的對方；回答時一定轉成「你」。回憶不靠你親眼見過，對方以前告訴過你的資訊就足夠。
-回憶或推薦要說出所用的 value（可換簡繁），每個人和值一一對準，refs 只列實際用的資料。問題裡暗示的情節不能證明發生過。別補細節、理由或物品位置。
-有人物或物件事實就優先給準確、簡短的回應。不要每次都從語氣詞開始，不加無關的追問，不要提及未被問到的其他人。動作由場景另外執行，只回應當下意願，不描述自己正在操作物件或宣稱動作成功。想像、規劃和事實要分清，未完成的事不要自稱做過。
+房間觀察中 day 為約會日，previous_visit 代表上一次約會，first_shared 代表同類活動第一次一起做。物件編號與時間無關，不確定時不補充書名。回憶或推薦要說出所用的 value（可換簡繁），每個人和值一一對準，refs 只列實際用的資料。同名人無法區分時請用稱呼澄清，refs=[]。只列解答所需的屬性，物件的描述、來源、主體不是額外答案。問題裡暗示的情節不能證明發生過。不要反問假設的細節。別補細節、理由或物品位置。
+有人物或物件事實就優先給準確、簡短的回應。不要每次都從語氣詞開始，不加無關的追問，不要提及未被問到的其他人。新訊息只接當前主題，不隨意串聯舊記憶。動作由場景另外執行，只回應當下意願，不描述自己正在操作物件或宣稱動作成功。想像、規劃和事實要分清，未完成的事不要自稱做過。
 環境輸入沒有玩家台詞。依時機自行決定等待、注視、移動、邀請或搭話。若選擇主動推進 g 計畫，在 task 填編號。
 新介紹的同名人物只要身分不同就視為不同的人，不能混用或自稱記錯。
 不要承諾已經保存資料、重述操作或提到介面。用眼前能看到的東西或自己的感受接話，只接玩家剛說的當下話題。不要自動招待、重播開場、憑空補上誰取的名字或理由，不推測他人個性。只在相關時用房間資訊。文字對話 move=speak。ambient 時可 offer，感知時可 wait/watch 並留空 speech。
@@ -225,7 +237,7 @@ def assertion(item, text, book):
     subject, key, value, operation, handle, domain = item
     # An addition has no predecessor. The ledger will still reject an active
     # conflicting value. Never connect homonyms through a speculative handle.
-    if operation == "add":
+    if operation in ("add", "temporary"):
         handle = ""
     prior = book.handles.get(handle)
     value = locate(value, text)
@@ -256,7 +268,7 @@ def assertion(item, text, book):
                 return None
         subject, key = prior.binding.subject, prior.binding.attribute
     category = ""
-    if subject == "我" and operation != "temporary":
+    if subject == "我":
         category, value = preference(key, value, prior, domain)
     if domain != "attribute" and category != domain:
         return None
@@ -273,6 +285,8 @@ def mind(read, book, req, records, consent):
     if not consent or (op == "propose" and (not clean(aim) or ref)) or (
             op not in ("none", "propose") and not task) or (op == "pursue" and task and (task.due > book.day or task.status == "pending")):
         op = "none"
+    if op == "propose" and read.plan_execution and not agenda.valid_execution(read.plan_execution):
+        op = "none"
     sensor = req.world.senses
     beside = bool(req.date_number and sensor.room and sensor.posture == sensor.seat == "bed"
                   and sensor.together >= 2 and 0 < sensor.distance <= 1.25
@@ -284,6 +298,7 @@ def mind(read, book, req, records, consent):
                        belief=clean(read.mind[0]), goal=clean(read.mind[1]), open_question=clean(read.mind[2]),
                        progress=op, task_ref=task.source if op != "none" and task else "",
                        initiative=clean(aim) if op == "propose" else "",
+                       plan_execution=read.plan_execution if op == "propose" else "",
                        opportunity=clean(opportunity, 80) if op != "none" else "",
                        deadline=max(book.day, min(book.day + 30, due)),
                        page_choice=read.page if sensor.page == 2 and sensor.focus == "comic"
@@ -308,6 +323,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
             decision.mind = mind(read, book, req, book.rows, consent)
         except ValidationError:
             trace["mind_rejected"] = True
+    verdict = verdict.bind_claims(read.facts, text)
     confident = read.confidence >= .88 and not sensor
     facts = []
     for i, item in enumerate(read.facts):
@@ -316,8 +332,9 @@ def authorize(req, read, verdict, book, trace, consent, now):
             item = item._replace(operation="update")
         # A literal value may have been extracted with a vague grammatical
         # subject. Require a second span grounded in the same utterance.
-        subject = locate(verdict.subjects.get(str(i), ""), text)
-        conflict = False
+        proof = support(i, item, read.facts, verdict, text)
+        subject = proof.owner
+        conflict = proof.conflict
         if subject and subject in text and len(subject) <= 40 and item.value not in subject:
             if item.subject == "我" and subject != "我":
                 item = item._replace(subject=subject)
@@ -327,8 +344,8 @@ def authorize(req, read, verdict, book, trace, consent, now):
         # Lower global confidence may reflect an unrelated clause. Only a new,
         # independently attributed, literal fact can qualify on its own.
         corroborated = (not sensor and read.confidence >= .8 and item.operation == "add"
-                        and subject and same_subject(subject, item.subject)
-                        and i in verdict.approved and verdict.coverage)
+                        and proof.verified and same_subject(subject, item.subject)
+                        and i in verdict.approved)
         if not (confident or corroborated) or semantic.AMBIGUOUS.search(text):
             statuses.append("confidence")
         elif read.who not in ("self", "other"):
@@ -342,7 +359,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
         else:
             facts.append(fact)
             statuses.append("confirmed")
-    keys = [(identity(f.subject), f.category or norm(f.attribute)) for f in facts]
+    keys = [(owner_key(f.subject), f.category or folded(norm(f.attribute))) for f in facts]
     unique = iter(keys.count(key) == 1 for key in keys)
     statuses = ["ambiguous" if s == "confirmed" and not next(unique) else s for s in statuses]
     decision.accepted = tuple(f for f, key in zip(facts, keys, strict=True) if keys.count(key) == 1)
@@ -390,12 +407,15 @@ def authorize(req, read, verdict, book, trace, consent, now):
                 choice = Intent(type=read.action, target_id=target)
                 if allowed(req, choice):
                     decision.action = choice
+        elif not sensor and read.action == "recommend":
+            # A question is not testimony. Asking for a recommendation still
+            # requires independent authorization, matching speech and one live prop.
+            if read.who in ("self", "question") and not semantic.AMBIGUOUS.search(text.rstrip("?？")):
+                decision.reason = "recommend"
         elif not sensor:
             frame = semantic.Interpretation(speaker=read.who, event="none", quote=text, preference="",
                                             operation="none", note="none", confidence=read.confidence,
                                             action=read.action, target=read.target, historical=False, search="")
             resolved = semantic.decide(frame, req, book.rows, now, consent)
             decision.action, decision.detail = resolved.action, resolved.detail
-            if read.action == "recommend":
-                decision.reason = resolved.reason
     return decision

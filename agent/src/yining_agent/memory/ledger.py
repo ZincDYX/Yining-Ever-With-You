@@ -38,8 +38,9 @@ def apply(store, db, req, fact, consent):
     entities = {m.binding.entity for m in known}
     if len(entities) > 1:
         return "CLARIFY"
-    entity = next(iter(entities), _id())
-    active = [m for m in rows if m.status == "active" and not m.expires_at]
+    entity = next(iter(entities), "player" if subject == "我" else _id())
+    temporary = fact.operation == "temporary"
+    active = [m for m in rows if m.status == "active" and bool(m.expires_at) == temporary]
     prior = next((m for m in active if m.id == fact.previous), None)
     # A closed vocabulary is useful for consent-free, canonical preferences only.
     if fact.category:
@@ -57,11 +58,10 @@ def apply(store, db, req, fact, consent):
         key = matches[0].key if matches else "field_" + _id()
     if fact.previous and (not prior or prior not in matches):
         return "CLARIFY"
-    temporary = fact.operation == "temporary"
     if len(matches) > 1:
         return "CLARIFY"
-    old = matches[0] if matches and not temporary else None
-    if old and (old.binding.literal if old.binding else old.value) == fact.literal:
+    old = matches[0] if matches else None
+    if old and not temporary and (old.binding.literal if old.binding else old.value) == fact.literal:
         return "NO_OP"
     if old and fact.operation == "add":
         return "CLARIFY"
@@ -102,6 +102,8 @@ def at(rows, period, day=0):
             groups[slot(row)].append(row)
     selected = set()
     for versions in groups.values():
+        overrides = [m for m in versions if m.status == "active" and m.expires_at]
+        versions = [m for m in versions if not m.expires_at]
         current = [m for m in versions if m.status == "active"]
         older = [m for m in versions if m.status == "superseded"]
         if period == "day":
@@ -114,8 +116,10 @@ def at(rows, period, day=0):
             result = older[:1]  # no evidence for a previous version if there was no change
         elif period == "history":
             result = versions
-        else:
+        elif period == "usual":
             result = current
+        else:
+            result = overrides[:1] or current
         selected.update(m.id for m in result)
     return [m for m in rows if m.id in selected or m.kind not in ("preference", "note")
             and (period != "day" or m.day == day)]

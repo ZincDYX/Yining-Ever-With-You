@@ -4,6 +4,21 @@ from dataclasses import dataclass
 from . import recall
 from .memory.anchors import folded, locate
 from .memory.facts import owner_key
+from .memory.ledger import slot
+
+
+def reconcile_period(book, read, review, line):
+    """Only widen to a comparison when all selections independently name the same chain."""
+    if (not review or not line or not read.recall or read.period != "current"
+            or review.period != "history" or review.grounded != "memory" or review.speech != "ok"
+            or len(review.answers) < 2 or not set(review.answers) == set(read.select) == set(line.refs)):
+        return read
+    versions = [book.handles.get(h) for h in review.answers]
+    if (all(m and m.kind in ("note", "preference") and not m.expires_at for m in versions)
+            and {m.status for m in versions} == {"active", "superseded"}
+            and len({(m.entry.subject_id, slot(m)) for m in versions}) == 1):
+        return read.model_copy(update={"period": "history"})
+    return read
 
 
 @dataclass(frozen=True)
@@ -35,7 +50,9 @@ class EvidenceScope:
                 blocked.add(key)
             else:
                 allowed[key] = book.evidence[key]
-        return cls(allowed, frozenset(agreed - blocked), frozenset(blocked), bool(agreed & blocked))
+        selected = (set(read.select) | set(review.answers if review else [])) & timed.keys()
+        clarify = bool(agreed & blocked or read.recall and selected and selected <= blocked)
+        return cls(allowed, frozenset(agreed - blocked), frozenset(blocked), clarify)
 
     def bind(self, line, review):
         """Discard only demonstrably unused extra citations. Never add a missing one."""

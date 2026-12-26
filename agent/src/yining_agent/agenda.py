@@ -1,6 +1,8 @@
 """Rebuild open threads from linked events and real presentation/action receipts."""
+from collections import defaultdict
 from dataclasses import dataclass
 
+from .contracts import CATALOG
 from .psychology.evidence import LABELS
 from .psychology.service import _timeline, is_scene_target, needs_receipt, verified_records
 
@@ -13,17 +15,33 @@ class Goal:
     due: int
     status: str
     attempts: int
+    execution: str = ""
+
+
+def valid_execution(execution):
+    action, _, target = execution.partition("@")
+    return target in CATALOG and action in CATALOG[target].actions
+
+
+def observed(rows):
+    return {(m.session_id, m.turn_id, f"{m.key}@{m.value}") for m in rows
+            if m.kind == "episode" and m.observation and m.status == "active"}
 
 
 def goals(db, profile, rows, day):
     """A proposed plan cannot close itself. Speech needs delivery, actions need success."""
     open_goals = {}
+    results = observed(rows)
+    states = defaultdict(list)
+    if any(m.perspective and m.perspective.progress == "pursue" for m in rows):
+        for turn, state in db.execute("SELECT turn,state FROM steps WHERE profile=?", (profile,)):
+            states[turn].append(state)
     for m in reversed(rows):
         p = m.perspective
         if not p or p.progress == "none":
             continue
         if p.progress == "propose" and p.initiative:
-            open_goals[m.id] = Goal(m.id, p.initiative, p.opportunity, p.deadline, "open", 0)
+            open_goals[m.id] = Goal(m.id, p.initiative, p.opportunity, p.deadline, "open", 0, p.plan_execution)
             continue
         old = open_goals.get(p.task_ref)
         if not old:
@@ -35,24 +53,30 @@ def goals(db, profile, rows, day):
         status = "deferred"
         if p.progress == "pursue":
             tries += 1
-            steps = [r[0] for r in db.execute("SELECT state FROM steps WHERE profile=? AND turn=?",
-                                             (profile, m.turn_id))]
-            if (steps and all(s == "succeeded" for s in steps)) or (not steps and p.delivered):
+            steps = states[m.turn_id]
+            if old.execution:
+                complete = (m.session_id, m.turn_id, old.execution) in results
+            else:
+                complete = all(s == "succeeded" for s in steps) if steps else p.delivered
+            if complete:
                 del open_goals[old.source]
                 continue
             status = "interrupted"
             if steps:
                 status = "pending" if any(s in ("accepted", "running") for s in steps) else "failed"
         open_goals[old.source] = Goal(old.source, old.text, p.opportunity or old.opportunity,
-                                    max(p.date + 1, p.deadline), status, tries)
+                                    max(p.date + 1, p.deadline), status, tries, old.execution)
     # Include future goals as context but never treat them as due opportunities.
     ordered = sorted(open_goals.values(), key=lambda x: (x.due > day, x.attempts, x.due))
     return {f"g{i}": item for i, item in enumerate(ordered[:6])}
 
 
-def project(tasks, day):
+def project(tasks, day, objects=()):
+    available = {f"{verb}@{obj['id']}" for obj in objects for verb in obj["actions"]}
     return {key: dict(intent=t.text, opportunity=t.opportunity, due=t.due,
-                      available=t.due <= day and t.status != "pending", attempts=t.attempts, progress=t.status)
+                      available=t.due <= day and t.status != "pending"
+                      and (not t.execution or t.execution in available),
+                      requires=t.execution, attempts=t.attempts, progress=t.status)
             for key, t in tasks.items()}
 
 

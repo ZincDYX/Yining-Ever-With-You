@@ -366,6 +366,12 @@
           "title": "Initiative",
           "type": "string"
         },
+        "plan_execution": {
+          "default": "",
+          "maxLength": 96,
+          "title": "Plan Execution",
+          "type": "string"
+        },
         "opportunity": {
           "default": "",
           "maxLength": 80,

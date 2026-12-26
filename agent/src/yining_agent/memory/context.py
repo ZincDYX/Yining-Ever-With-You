@@ -1,5 +1,6 @@
 """Turn-local evidence directory. A handle is valid only for one snapshot."""
 from dataclasses import dataclass
+from itertools import zip_longest
 from math import log
 
 from .. import agenda, attribution
@@ -12,15 +13,17 @@ from .statements import normalize
 
 def weighted(query, rows):
     """Sparse recall over raw text AND model-produced entity / relation labels."""
-    words = _tokens(query)
+    words = _tokens(folded(query))
     # A single input can describe several owners. Its full quotation belongs
     # to provenance, not to the search document of every sibling fact.
-    documents = [_tokens(r.content if r.binding else r.content + r.value) for r in rows]
+    documents = [_tokens(folded(r.content if r.binding else r.content + r.value)) for r in rows]
     counts = {w: sum(w in doc for doc in documents) for w in words}
 
     def score(i):
         overlap = words & documents[i]
-        return sum(len(w)**2 * log(1 + len(rows) / counts[w]) for w in overlap) / (1 + len(documents[i]))**.45
+        relevance = sum(len(w)**2 * log(1 + len(rows) / counts[w]) for w in overlap)
+        # Lexical relevance dominates. Do not let recency bypass a validity boundary.
+        return (relevance / (1 + len(documents[i]))**.45, rows[i].importance, -i)
     return [rows[i] for i in sorted(range(len(rows)), key=score, reverse=True)]
 
 
@@ -68,6 +71,20 @@ def role_match(name, peers, query):
     return False
 
 
+def diverse_chains(chains, limit=36):
+    """Give each property a chance before taking a long tail of revisions."""
+    if sum(map(len, chains)) <= limit:
+        return [r for chain in chains for r in chain]
+    # The current, previous and earliest versions should survive deep timelines.
+    ordered = [c[:2] + c[-1:] + c[2:-1] if len(c) > 2 else c for c in chains[:limit]]
+    selected = []
+    for layer in zip_longest(*ordered):
+        selected.extend(r for r in layer if r is not None)
+        if len(selected) >= limit:
+            break
+    return selected[:limit]
+
+
 def directory(db, profile, rows, query, day, consent, now):
     visible = [m for m in rows if m.status in ("active", "superseded")
                and m.valid_from <= now and (not m.expires_at or m.expires_at > now)
@@ -83,17 +100,27 @@ def directory(db, profile, rows, query, day, consent, now):
     indexed = {s: [] for s in ranked}
     for row in facts:
         indexed[slot(row)].append(row)
-    chosen = []
-    for s in ranked:
-        if len(chosen) >= 36:
-            break
-        chain = indexed[s]
-        chosen.extend(chain if len(chain) <= 16 else chain[:15] + chain[-1:])
+    chosen = diverse_chains([indexed[s] for s in ranked])
     objects = [m for m in visible if m.kind == "episode" and m.observation]
-    chosen.extend(weighted(query, objects)[:6])
+    first_shared = {m.key: m.id for m in objects
+                    if {"player", "yining"} <= set(m.observation.participants)}
+    observations = weighted(query, objects)
+    if len(observations) > 6:
+        # Reserve both endpoints, even when recent repeats dominate the top hits.
+        selected = observations[:4]
+        endpoints = [m for m in observations if m.id == first_shared.get(m.key)]
+        previous = [m for m in observations if m.day == day - 1]
+        for m in (*previous[:1], *endpoints, objects[0], objects[-1], *observations[4:6]):
+            if len(selected) >= 6:
+                break
+            if m not in selected:
+                selected.append(m)
+        observations = selected
+    chosen.extend(observations)
     pending = [m for m, item in events if item["status"] in ("unresolved", "open")]
+    pending_ids = {m.id for m in pending}
     chosen.extend(weighted(query, pending)[:8])
-    chosen.extend(weighted(query, [m for m, _ in events if m not in pending])[:8])
+    chosen.extend(weighted(query, [m for m, _ in events if m.id not in pending_ids])[:8])
     handles = {f"e{i}": r for i, r in enumerate(chosen)}
     evidence = {}
     for handle, row in handles.items():
@@ -101,6 +128,13 @@ def directory(db, profile, rows, query, day, consent, now):
             evidence[handle] = info[row.id]
             continue
         data = dict(day=row.day or days.get(row.turn_id, 0), status=row.status)
+        if row.expires_at:
+            data["temporary"] = True
+        if row.observation:
+            data.update(action=row.key, target=row.value,
+                        previous_visit=bool(row.day and row.day == day - 1),
+                        first_shared=row.id == first_shared.get(row.key),
+                        shared={"player", "yining"} <= set(row.observation.participants))
         claim = property_of(row)
         if claim:
             subject = claim["subject"]

@@ -36,7 +36,6 @@ def snapshot(dialogue, req, trace):
     text = req.input.text.strip() if req.input.source in ("text", "asr") else ""
     if text and (not acting.safe_text(text) or (req.input.confidence is not None and req.input.confidence < .7)):
         raise ValueError("unreliable_input")
-    history, immediate = (dict(recent=[], earlier=[]), None) if blind else dialogue.working.view(req)
     with core.store.transaction() as db:
         check_pending(db, req)
         now = core.store.now()
@@ -46,14 +45,17 @@ def snapshot(dialogue, req, trace):
         scene = semantic.scene(req, current, now)
         query = text + " " + scene.get("pointing", "") if scene.get("pointing") else text
         book = directory(db, req.profile_id, rows, query, req.date_number, consent, now)
-        previous, avoid = working.phrasing(db, req) if consent else ([], [])
+        expiry = None if blind else core.store.last_expiry(db, req.profile_id)
+        previous, avoid = working.phrasing(db, req, expiry) if consent else ([], [])
+        history, immediate = ((dict(recent=[], earlier=[]), None) if blind
+                              else dialogue.working.view(req, expiry=expiry))
     scene["senses"] = req.world.senses.model_dump()
     scene["comic"] = dict(edition=dates.edition(current, req.date_number),
                           pages=list(ACTIVE.get()[0].staging.pages))
     arc, _ = working.relationship_arc(current, req.date_number, consent)
     impressions = [m.perspective for m in current if m.perspective and m.perspective.feeling]
     continuity = dict(arc=arc, intentions=working.intentions(current, immediate, consent),
-                      opportunities=agenda.project(book.goals, req.date_number),
+                      opportunities=agenda.project(book.goals, req.date_number, scene["objects"]),
                       affinity=round(state.affinity, 3), persistence=round(state.persistence, 3),
                       recent_changes=[dict(day=p.date, feeling=p.feeling.model_dump()) for p in impressions[:3]])
     packet = dict(scene=scene, state=layers(state), continuity=continuity, evidence=book.evidence,
@@ -185,6 +187,11 @@ def commit_performance(req, packet, book, decision, line, ticket, trace):
         goal = book.goals.get(line.task)
         if not goal or goal.source != decision.mind.task_ref or (not decision.action and not line.speech):
             decision.mind = decision.mind.model_copy(update=dict(progress="none", task_ref=""))
+        elif goal.execution:
+            action = decision.action
+            if not action or goal.execution != f"{action.type}@{action.target_id}":
+                decision.mind = decision.mind.model_copy(update=dict(progress="defer"))
+                trace["plan_check"] = "waiting_for_execution"
     trace.update(movement=line.movement, initiative=req.input.source == "ambient", presented=line.move)
     if line.gaze in {o["id"] for o in packet["scene"]["objects"]} | {"comic"}:
         trace["look"] = line.gaze
@@ -302,13 +309,15 @@ class InputLane:
             if not second.has_omission(self.reader["player"]):
                 details = {}
                 revised = self.authorize(new, second, details)
-                if ((decision.event, decision.parent) == (revised.event, revised.parent)
-                        and (not decision.mind or revised.mind)
-                        and set(decision.accepted).issubset(revised.accepted)):
-                    if revised.mind:
+                # A fact repair must not vote again on action, time, emotion or obligations.
+                # Keep original claims unless the independently reviewed bundle contains them.
+                if set(decision.accepted).issubset(revised.accepted):
+                    decision.accepted = revised.accepted
+                    trace["claims"] = details["claims"]
+                    if trace.get("mind_rejected") and revised.mind and (
+                            decision.event, decision.parent) == (revised.event, revised.parent):
+                        decision.mind = revised.mind
                         trace.pop("mind_rejected", None)
-                    trace.update(details)
-                    read, decision = new, revised
                     confirmed.decision = input_only(decision)
                     trace.pop("incomplete_input", None)
         return read, decision
@@ -392,6 +401,7 @@ async def run(dialogue, req, trace, confirmed):
         finally:
             await finish(reading, *([voice] if voice else []))
     trace["phase"] = "deliver"
+    read = resolution.reconcile_period(book, read, verdict, line)
     trace["time_window"] = read.period
     scope = resolution.EvidenceScope.resolve(book, packet["player"], read, verdict)
     for attempt in range(2):
@@ -440,4 +450,7 @@ async def run(dialogue, req, trace, confirmed):
             correction.update(recent=[], earlier=[], evidence=requested,
                               revision="核對所問的人、屬性和時段，只有話題相似並不足夠。若直接回答事實，"
                                        "使用記錄的值；無對應證據只說自己不清楚，別斷言從未告知。")
+        if scope.clarify:
+            correction.update(continuity={}, recent=[], earlier=[], evidence={}, avoid_phrasing=[],
+                              revision="有同名或歸屬不明。只問對方指的是哪一位或哪件物品。不要提供候選值、不要猜，refs=[]。")
         line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket)

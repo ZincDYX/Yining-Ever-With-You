@@ -90,6 +90,10 @@ class MemoryStore(Database):
             return list(db.records(rows, MemoryRecord.model_validate_json))
         return [MemoryRecord.model_validate_json(row[0]) for row in rows]
 
+    def turn_records(self, db, profile, session, turn):
+        return self._select(db, profile, """session_id=? AND json_extract(payload,'$.turn_id')=?
+                            AND json_extract(payload,'$.status') IN ('active','unconfirmed')""", (session, turn))
+
     def by_id(self, db, profile, keys):
         ids = list(dict.fromkeys(keys))
         if not ids:
@@ -116,6 +120,14 @@ class MemoryStore(Database):
         self.expire(db, profile)
         return self._select(db, profile, "json_extract(payload,'$.kind') IN ('note','preference')")
 
+    @staticmethod
+    def last_expiry(db: Connection, profile: str):
+        """A journal read can expire a choice before the next turn starts."""
+        return db.execute("""SELECT MAX(json_extract(payload,'$.updated_at')) FROM mem_records
+                             WHERE profile_id=? AND json_extract(payload,'$.status')='expired'
+                             AND json_extract(payload,'$.kind') IN ('note','preference')""",
+                          (profile,)).fetchone()[0]
+
     def expire(self, db: Connection, profile_id: str) -> int:
         condition = ("json_extract(payload,'$.expires_at') IS NOT NULL "
                      "AND json_extract(payload,'$.status') IN ('active','unconfirmed')")
@@ -138,7 +150,7 @@ class MemoryStore(Database):
             p = item.perspective
             if p and (p.goal or p.belief or p.open_question or p.excerpt or p.initiative or p.opportunity):
                 clean = p.model_copy(update=dict(goal="", belief="", open_question="", excerpt="",
-                                             initiative="", opportunity="", task_ref="", progress="none"))
+                                             initiative="", opportunity="", task_ref="", plan_execution="", progress="none"))
                 revised = item.model_copy(update=dict(perspective=clean))
                 db.execute("UPDATE mem_records SET payload=? WHERE id=? AND profile_id=?",
                            (revised.model_dump_json(), item.id, profile_id))
@@ -154,9 +166,9 @@ class MemoryStore(Database):
 
     def _preference(self, db: Connection, profile: str, session: str, turn: str,
                     key: str, value: str, temporary: bool, operation: str,
-                    supersedes: str | None = None, day: int = 0) -> MemoryRecord:
+                    supersedes: str | None = None, day: int = 0, *, deadline=None) -> MemoryRecord:
         now = self.now()
-        expires = now + timedelta(seconds=self.policy.temporary_seconds) if temporary else None
+        expires = deadline or (now + timedelta(seconds=self.policy.temporary_seconds) if temporary else None)
         from .facts import identity
         rows = self.list(db, profile, history=True)
         owner = next((x.binding.entity for x in rows if x.binding and identity(x.binding.subject) == "我"), "player")
@@ -278,7 +290,7 @@ class MemoryStore(Database):
                 if bool(m.expires_at) == bool(old.expires_at):
                     return m
         return self._preference(db, profile_id, session_id, turn_id, key, canonical,
-                                bool(old.expires_at), "CORRECT", old.id, old.day)
+                                bool(old.expires_at), "CORRECT", old.id, old.day, deadline=old.expires_at)
 
     def observe(self, db: Connection, profile_id: str, session_id: str, turn_id: str, *,
                 event_id: str, action_id: str, actor: str, target_id: str, action: str,

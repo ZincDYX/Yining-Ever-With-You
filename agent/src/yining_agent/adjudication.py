@@ -29,6 +29,7 @@ class Observation(Data):
 class InputAudit(Observation):
     promise_target: str = Field(default="", max_length=64)
     approved: list[StrictInt] = Field(max_length=5)
+    spans: dict[str, str] = Field(default_factory=dict, max_length=5)
     subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
     retractions: list[StrictInt] = Field(default_factory=list, max_length=5)
     coverage: StrictBool
@@ -36,11 +37,25 @@ class InputAudit(Observation):
     mind: StrictBool
     action: StrictBool
 
+    def bind_claims(self, claims, text):
+        """Recover a 1-based single vote only with unique independent literal evidence."""
+        if (len(claims) != 1 or self.approved != [1] or "0" in self.spans or "0" in self.subjects
+                or self.retractions or not self.coverage):
+            return self
+        claim = claims[0]
+        quote = locate(self.spans.get("1", ""), text)
+        subject = locate(self.subjects.get("1", ""), text)
+        if (not quote or not subject or folded(subject) != folded(claim.subject)
+                or not locate(claim.value, quote) or text.count(quote) != 1):
+            return self
+        return self.model_copy(update=dict(approved=[0], subjects={"0": subject}, spans={"0": quote}))
+
     def has_omission(self, text):
         return not self.coverage and bool(locate(self.omission, text))
 
 
 class SpeechAudit(Data):
+    period: Literal["", "current", "usual", "former", "first", "history", "day"] = ""
     execution: str = Field(default="", max_length=96)
     qualifier: str = Field(default="", max_length=40)
     request: Literal["recommend", "none"] = "none"
@@ -52,14 +67,14 @@ class SpeechAudit(Data):
 
 INPUT = """
 你只審玩家本輪輸入和可寫入的資訊。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
-{"event":"none","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"retractions":[],"coverage":true,"mind":true,"action":false}
+{"event":"none","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"spans":{},"retractions":[],"coverage":true,"mind":true,"action":false}
 event 選 none/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
 只有玩家自己現在的承諾算 promise，承認失約用 breach，明確報告已完成用 fulfillment，提議現在開始做用 none，為有紀錄的傷害向以寧直接致歉用 apology。僅僅自責、承認問題或解釋責任不代表致歉。首次披露違約但沒有舊約定時仍記 breach，parent 留空。
 日常新資訊、詢問、重提、他人行為、假設、引語、同理或理解感受都不是承諾、違約或致歉。沒有新關係事件用 none。
 event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear，quote 填能證明該行為的連續原文。無事件留空。
 promise_target 只在 event 為 promise 時按玩家原話獨立識別未來約定的物件。填 objects 的唯一 id 或 comic，無關、無法識別則留空。與當下的 action 授權分開。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
-approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。subjects 將字串索引映射到原文主體，多人各自的物件資料應歸於原文中的具體擁有者或製作者，帶上身分和名字。主體和值簡繁相同視為相符。
+索引從 0 開始，只有一項時索引必為 0。approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。每一項 approved 都要填 subjects 與 spans，沒有核准項才留空。spans 用字串索引對應最短又能同時證明主體與值的連續玩家原文，不混用不同子句。玩家本人在原文說我就填我。subjects 將字串索引映射到原文主體，多人各自的物件資料應歸於原文中的具體擁有者或製作者，帶上身分和名字。主體和值簡繁相同視為相符。
 retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
 不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。
 mind 檢查情緒和計畫符合情境、猜測未當成事實。action 獨立核對玩家此刻的請求是否符合 candidate.action、target 和 objects 可用動作。共同查看對應 inspect。即使沒有關係事件或還沒完成，符合就填 true。推薦由系統對照已核准的引用選物，不要求填 target。"""
@@ -68,11 +83,12 @@ SPEECH = """
 只核對以寧的草稿。先從玩家的問題獨立找出能直接回答的證據，answers 只列所問人物、屬性、時間的必要 e 編號。不涉及查詢或沒有資料填 []。
 輸出 {"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none","qualifier":""}
 只在台詞明說以寧立即操作具體物件時增填 execution，格式為 objects 中的 動作@物件id。無此能力填 unavailable。單純答應、提議、表達意願或談以後不填。
+涉及資料時間時增填 period。當下 current、平常 usual、比較新舊 history、最初 first、上一版 former、指定日期 day。先根據玩家要求獨立判斷，不能按草稿猜。
 request 僅在玩家請你依既有喜好選擇或指向物品時填 recommend，單純問記憶、追問過去不可選。qualifier 填玩家原文中區分同名人的身分詞，無則留空。
 answers 只填必要引用。確認查詢所指的人與每項歸屬，一旦答到另一個人，即使值也在證據內仍是 owner。
 roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。
 grounded 分四種，先判斷有沒有事實主張。
-unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
+unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。玩家提問中的假設不能證明發生過，回答不能暗示那次經歷為真。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
 present 指只接本句、表達自己的心情或創意、談現在和未來、安靜或移動。表達喜好不用證明。剛聽到的資訊不需要引用過去，不能把回應玩家本句誤判成記憶聲明。
 memory 指所述過去或玩家資料有相應證據，核對每個人、時間、值和引用。簡繁字視為相同。核對每個額外細節；即使答對核心值也不能另編背景。資料無變更時仍可回憶 active。依引用回答問題一定標為 memory，不能填 present。
 unsupported 只用於無根據地斷言或猜測玩家資料、經歷、動機。不能以沒有歷史資料為由拒絕沒有事實主張的回應。
