@@ -17,6 +17,8 @@ def views(evidence):
         item = dict(data)
         item.pop("owner", None)
         if "subject" in item:
+            if "value" in item and "action" not in item:
+                item["basis"] = "自述屬性，只證明值，不證明展示、目擊或交付"
             item["subject"] = owner_name(item["subject"])
         if "event" in item:
             item["actor"] = "玩家"
@@ -40,6 +42,17 @@ def contact(scene):
         o["id"] == scene.get("pointing") and o.get("background") for o in scene.get("objects", ())))
 
 
+def limit_recall(correction):
+    """A room full of candidates is not evidence of the player's past."""
+    correction.update(
+        scene={"source": correction["scene"]["source"], "senses": {}, "objects": []},
+        continuity={}, earlier=[], recent=[], delivery=[], avoid_phrasing=[],
+        objective={"answerable": False},
+        revision="目前無法確認問題的前提或答案。只用一句戀人之間自然的短句說自己沒把握。"
+                 "別重述問題，別補充情節、答案、候選、否認或理由，別反問。refs=[]，只說話。"
+    )
+
+
 def actor(packet):
     """Only this view can generate utterances. Do not put instructions into history."""
     current = packet["player"]
@@ -53,6 +66,8 @@ def actor(packet):
                   scene=room, state=packet["state"], continuity=packet["continuity"],
                   evidence=views(packet["evidence"]), avoid_phrasing=packet["avoid_phrasing"],
                   earlier_player_quotes=packet["earlier"], dialogue=dialogue(packet["recent"]))
+    if packet.get("objective", {}).get("answerable") is False:
+        result["character"] = {}
     if contact(room):
         # Keep relationship evidence and current state. Unrelated player facts are
         # especially prone to being attributed to the object receiving attention.

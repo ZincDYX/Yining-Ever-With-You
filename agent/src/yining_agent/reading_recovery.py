@@ -1,0 +1,45 @@
+"""Narrow recovery requests. They cannot mutate a different part of the interpretation."""
+import json
+
+from . import episodes
+
+
+def reassess(invalid):
+    def axes(fields):
+        return {key: 0 for key in fields._fields}
+
+    shape = dict(appraisal=axes(episodes.AppraisalFields), feeling=axes(episodes.AffectFields), reliability=0)
+    return episodes.BOUNDARY + f"""
+只重新評估以寧本輪心理變化。原始輸入、場景、已有狀態和證據都在資料中。需要修正的欄位為 {invalid}。
+只輸出這三個欄位，依本輪填整數，範例零值僅示格式。不要輸出事實、台詞、動作或意圖。
+{json.dumps(shape, separators=(',', ':'))}
+appraisal 是相關性、利弊、確定度、責任程度、能否應對、強度、第三者威脅、掩飾。只有 valence 可用 -9..9，其餘 0..9。
+feeling 是喜悅、憤怒、悲傷、焦慮、平靜的變化，延續度、靠近感、釋然。persistence 為 0..9，其餘為 -9..9。
+reliability 為可靠性變化 -9..9。只據已發生的新證據，重述往事不得再次改變長期關係。"""
+
+
+def merge_affect(raw, revision, trace):
+    # Revalidate the original object including its pre-existing attribution.
+    # Model-supplied replacements for non-affective fields have no authority.
+    original, changes = json.loads(raw), json.loads(revision)
+    if not isinstance(changes, dict) or set(changes) != set(episodes.AFFECT_KEYS):
+        raise ValueError("invalid_affect")
+    return episodes.decode(json.dumps({**original, **changes}), trace)
+
+
+FACTS_ONLY = """
+本次是補讀，僅輸出 {"who":"self","confidence":0.97,"new_facts":[]}，依 player 逐字核對主詞和值。
+只補齊本次原文的事實，保留正確的其他事實。不要填寫事件、行動、心理、計畫或台詞。"""
+
+
+def supplement(read, raw):
+    candidate = json.loads(raw)
+    if not isinstance(candidate, dict):
+        raise ValueError("invalid_supplement")
+    if "facts" in candidate and "new_facts" in candidate and candidate["facts"] != candidate["new_facts"]:
+        raise ValueError("conflicting_supplement")
+    updates = dict(who=candidate.get("who"), confidence=candidate.get("confidence"),
+                   facts=candidate.get("new_facts", candidate.get("facts")))
+    # Ownership may be re-read only for the supplementary facts. The caller
+    # retains the original decision, including every action and emotional axis.
+    return episodes.Reading.model_validate({**read.model_dump(mode="json"), **updates})

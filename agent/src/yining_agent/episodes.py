@@ -1,7 +1,7 @@
 """Semantic interpretation of a turn. No provider output is itself a database mutation."""
 import json
 import re
-from typing import Literal, NamedTuple
+from typing import Annotated, Literal, NamedTuple
 
 from pydantic import Field, field_serializer, StrictBool, StrictInt, ValidationError
 
@@ -17,26 +17,30 @@ from .memory.subjects import possessive
 from .story import norm
 
 
+Rating = Annotated[StrictInt, Field(ge=0, le=9)]
+Shift = Annotated[StrictInt, Field(ge=-9, le=9)]
+
+
 class AppraisalFields(NamedTuple):
-    relevance: StrictInt
-    valence: StrictInt
-    certainty: StrictInt
-    agency: StrictInt
-    coping: StrictInt
-    intensity: StrictInt
-    threat: StrictInt
-    reserve: StrictInt
+    relevance: Rating
+    valence: Shift
+    certainty: Rating
+    agency: Rating
+    coping: Rating
+    intensity: Rating
+    threat: Rating
+    reserve: Rating
 
 
 class AffectFields(NamedTuple):
-    joy: StrictInt
-    anger: StrictInt
-    sadness: StrictInt
-    anxiety: StrictInt
-    calmness: StrictInt
-    persistence: StrictInt
-    closeness: StrictInt
-    relief: StrictInt
+    joy: Shift
+    anger: Shift
+    sadness: Shift
+    anxiety: Shift
+    calmness: Shift
+    persistence: Rating
+    closeness: Shift
+    relief: Shift
 
 
 class Reading(Data):
@@ -51,9 +55,9 @@ class Reading(Data):
     select: list[str] = Field(default_factory=list, max_length=8)
     period: Literal["current", "usual", "former", "first", "day", "history"] = "current"
     day: StrictInt = 0
-    appraisal: AppraisalFields
-    feeling: AffectFields
-    reliability: StrictInt = Field(ge=-9, le=9)
+    appraisal: AppraisalFields | None
+    feeling: AffectFields | None
+    reliability: Shift | None
     mind: tuple[str, str, str] = ("", "", "")
     plan_execution: str = Field(default="", max_length=96)
     promise_window: PromiseWindow = "unknown"
@@ -69,14 +73,17 @@ class Reading(Data):
 
     @field_serializer("appraisal", "feeling")
     def named_state(self, values):
-        return values._asdict()
+        return values._asdict() if values is not None else None
 
     @field_serializer("facts")
     def serialize_claims(self, claims):
         return [row._asdict() for row in claims]
 
 
-def decode(raw, trace):
+AFFECT_KEYS = ("appraisal", "feeling", "reliability")
+
+
+def decode(raw, trace, *, without_affect=False):
     """Isolate optional plans, actions and individual fact errors from the core reading."""
     data = json.loads(raw)
     if not isinstance(data, dict):
@@ -86,6 +93,16 @@ def decode(raw, trace):
             raise ValueError("invalid_reading")
         data["facts"] = data.pop("new_facts")
     data = {k: v for k, v in data.items() if k in Reading.model_fields}
+    if without_affect:
+        # Unknown is distinct from a zero shift. Do not carry a proposed plan,
+        # a speculative belief or trust changes through a rejected appraisal.
+        data.update(appraisal=None, feeling=None, reliability=None, mind=("", "", ""))
+        for key in ("plan", "plan_execution"):
+            data.pop(key, None)
+    else:
+        for key in AFFECT_KEYS:
+            if data.get(key) is None:
+                data.pop(key, None)
     for key in ("day", "reliability", "plan", "feeling", "appraisal"):
         items = data.get(key)
         if isinstance(items, dict) and key in ("feeling", "appraisal"):
@@ -129,11 +146,6 @@ def decode(raw, trace):
             data["facts"] = [f for i, f in enumerate(data["facts"]) if i not in bad_items]
         for detail in defects:
             field = detail["loc"][0] if detail["loc"] else ""
-            if field == "reliability":
-                # A malformed confidence in reliability cannot justify a trust change.
-                data[field] = 0
-                trace["ignored_optional"] = field
-                continue
             if field == "facts" and bad_items and len(detail["loc"]) > 1:
                 continue
             if field not in ("promise_window", "affection_target", "target_span", "plan", "mind", "action", "target", "page", "select", "link", "outcome", "promise_target", "plan_execution"):
@@ -182,14 +194,15 @@ promise_window 表示承諾的履行期限。明確今天或本次約會內為 s
 promise_target 專指以後的約定。promise 涉及場景物件就填 objects 唯一 id 或 comic，否則留空。action 和 target 只指當下，單純承諾填 none 和空字串。邀請現在執行只填 action，不算履約。
 outcome 只能填 external_report、pending 或 unknown。玩家明確自述已完成房間外的約定，填 fulfillment 和 external_report。仍打算做、正在做、邀請一起做填 pending，無履約事件填 unknown。
 threat 只評估因第三者介入而產生的猜疑或嫉妒，沒有相關跡象填 0。被冷落、難過和失信可改變焦慮、悲傷、信任，不能單憑這些感覺推測情敵。
-appraisal 八整數 0 到 9 為相關性、利弊（-9 至9）、確定度、責任程度（0 到 9，不可負數）、能否應對、強度、威脅、掩飾。
-feeling 八整數 -9 到9 是此刻喜悅、憤怒、悲傷、焦慮、平靜的變化，延續度（0到9）、靠近感、釋然。
+appraisal 是八個整數。只有 valence 可為負值 (-9..9)。relevance、certainty、agency、coping、intensity、threat、reserve 各填 0..9 整數。
+依次是相關性、利弊、確定度、責任程度、能否應對、強度、威脅、掩飾。certainty 不用小數，勿與 confidence 混用。
+feeling 是八個整數。persistence 是延續度 (0..9)，其餘為當下喜悅、憤怒、悲傷、焦慮、平靜、靠近感、釋然的變化 (-9..9)。
 reliability 必須是單一整數，表示對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。確認欺瞞或背叛會損害可信度，依傷害程度評估負值；提出分手本身不等於欺瞞。考慮未解事件、先前的感受、意圖與關係。
 mind 是當下主觀猜測、意願、未解的問題，各一句極短的摘要。不要輸出推理過程。
 plan 是以寧自己的下一步 [none/propose/defer/drop/pursue,已有g編號,具體意圖,可行時機,最早約會日]。
 propose 若需要操作物件才完成，增填 plan_execution 為 objects 的 動作@物件id。僅說話或等待就留空。已有計畫的 requires 是達成條件，available=false 請等候或改期。計畫不能代替當下的操作授權。
 值得主動做才 propose，不要重複建立。pursue 表示本輪實際說出、問起或執行，若時機不對可 defer 或 drop。
-action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。請依習慣或偏好挑選、指示適合的物件，action 必填 recommend，不能用 none。根據記憶挑選物件一律用 recommend，勿預猜 target。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。
+action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。請依習慣或偏好挑選、指示適合的物件，action 必填 recommend，不能用 none。根據記憶挑選物件一律用 recommend，recall=true，target=""，能否選出取決於查到的證據。手勢的請求即使是問句也要獨立處理，不能只記在 plan。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。
 page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
 無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都必須使用列出的八個欄位。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
 
@@ -220,6 +233,7 @@ SPEAK = BOUNDARY + PERFORMANCE + """
 用自然短句。開頭先用一個能獨立聽懂的短句回應，通常整句 8 至 24 字。不要為了切句填語氣詞。明確的問題先答，簡單回憶題答完就停，不要加故事、感慨或猜想。聽到新消息，對其中有趣的地方說出你自己的具體聯想或感受。
 避免只複誦名詞、總是反問、說已經記住、心理諮商腔、旁白或講解規則。親疏和遲疑用停頓、眼神與聲線表現。
 過往事實只引用所問的人、物和時段。refs 必須是字串陣列如 ["e1"]。既有事實未改變的留在 active，舊版是 superseded。
+房間裡有的東西、以寧做過的準備和角色背景不能證明玩家偏好或共同參與。玩家要依個人資料選物也要先查 evidence。找不到就只說你不確定，別從現場列出候選、舉例、預設時間地點或追認提問中的事件。
 不可用同名另一個人。無對應證據就坦白自己想不起來，refs=[]，不猜答案，不斷言對方從未提過。問題問已改變的以前狀況時只回答過去的值。
 即使話題與以前有關，若只談玩家現在的話或自己的感受，refs 必須為空。player 裡的我就是你眼前的對方；回答時一定轉成「你」。回憶不靠你親眼見過，對方以前告訴過你的資訊就足夠。
 檢索 e 編號只是索引，不能據此推算先後。事件和玩家動作中的 order 由小到大代表從早到晚。若對方問最後說了什麼，要答上一回合最晚的實質內容，不要只復述開場的語氣或引子。
@@ -384,7 +398,9 @@ def authorize(req, read, verdict, book, trace, consent, now):
     # A mistaken romantic attribution must not survive as an internal belief
     # or a jealousy impulse after its supporting event was rejected.
     disputed_target = read.event == "attraction" and not verified_event
-    if verdict.mind and not disputed_target:
+    if read.appraisal is None or read.feeling is None or read.reliability is None:
+        trace["affect_unavailable"] = True
+    elif verdict.mind and not disputed_target:
         try:
             decision.mind = mind(read, book, req, book.rows, consent)
         except ValidationError:
@@ -406,6 +422,13 @@ def authorize(req, read, verdict, book, trace, consent, now):
                 item = item._replace(subject=subject)
             elif not same_subject(subject, item.subject):
                 conflict = True
+        # A witnessed time limit can narrow a write but cannot create a
+        # correction, change the owner, or erase a long-lived preference.
+        duration = locate(verdict.temporary.get(str(i), ""), text)
+        if (duration and item.operation in ("add", "update") and proof.verified
+                and i in verdict.approved and locate(item.value, duration)
+                and len(duration) > len(item.value) and text.count(duration) == 1):
+            item = item._replace(operation="temporary", previous="")
         fact = None if conflict else assertion(item, text, book)
         # Lower global confidence may reflect an unrelated clause. Only a new,
         # independently attributed, literal fact can qualify on its own.
@@ -429,6 +452,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
     unique = iter(keys.count(key) == 1 for key in keys)
     statuses = ["ambiguous" if s == "confirmed" and not next(unique) else s for s in statuses]
     decision.accepted = tuple(f for f, key in zip(facts, keys, strict=True) if keys.count(key) == 1)
+    trace["claim_scopes"] = [f.operation for f in decision.accepted]
     trace["claims"] = statuses
     if verdict.has_omission(text):
         trace["incomplete_input"] = True

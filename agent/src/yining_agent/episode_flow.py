@@ -9,6 +9,7 @@ import httpx
 from pydantic import ValidationError
 
 from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, resolution, semantic, working
+from . import reading_recovery, recall
 from .adjudication import InputAudit, SpeechAudit
 from .contracts import CATALOG, Proposal, TurnRequest
 from .dialogue import check_pending, elapsed
@@ -17,6 +18,10 @@ from .planning import validate
 from .providers import ChatProvider, layers
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
+
+
+def turn_budget(provider):
+    return min(18., provider.budget)
 
 
 class Delivery(acting.Performance):
@@ -92,30 +97,49 @@ async def request(model, instruction, packet, limit, review=None):
         return await asyncio.wait_for(invoke(), timeout)
 
 
-async def read_input(model, packet, trace, review, recovery=""):
+RECOVERY_ERRORS = (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError)
+
+
+async def read_input(model, packet, trace, review):
     started = perf_counter()
-    system = episodes.READ + recovery
-    for attempt in range(2):
-        try:
-            # The streaming provider can signal truncated JSON before decode.
-            # Give it the same single retry as a malformed complete document.
-            raw = await request(model, system, packet, 900, review)
-            result = episodes.decode(raw, trace)
-            trace["interpret_ms"] = elapsed(started)
-            return result
-        except ValueError as exc:
-            loc = (exc.errors(include_input=False, include_context=False, include_url=False)[0]["loc"]
-                   if isinstance(exc, ValidationError) else ())
-            field = loc[0] if loc and loc[0] in episodes.Reading.model_fields else "structure"
+    system = episodes.READ
+    try:
+        for attempt in range(2):
+            field = "structure"
+            try:
+                raw = await request(model, system, packet, 900, review)
+                return episodes.decode(raw, trace)
+            except ValidationError as exc:
+                loc = exc.errors(include_input=False, include_context=False, include_url=False)[0]["loc"]
+                if loc and loc[0] in episodes.Reading.model_fields:
+                    field = loc[0]
+                if field in episodes.AFFECT_KEYS:
+                    # Only a separately valid observation can survive a missing
+                    # appraisal. It still goes through normal independent review.
+                    try:
+                        observed = episodes.decode(raw, {}, without_affect=True)
+                    except ValueError:
+                        pass
+                    else:
+                        trace["affect_retry_field"] = field
+                        try:
+                            replacement = await asyncio.wait_for(
+                                request(model, reading_recovery.reassess(field), packet, 300), 4)
+                            result = reading_recovery.merge_affect(raw, replacement, trace)
+                            trace["affect_recovered"] = True
+                            return result
+                        except RECOVERY_ERRORS:
+                            trace["affect_unavailable"] = True
+                            return observed
+            except ValueError:
+                pass
             if attempt:
                 trace["reading_failed_field"] = field
                 raise ValueError("invalid_reading") from None
             trace["reading_retry_field"] = field
             system = episodes.READ + f"\n從原文重新獨立解讀，留意 {field} 的格式，所有欄位都要有。"
-            axes = {"appraisal": episodes.AppraisalFields, "feeling": episodes.AffectFields}
-            if field in axes:
-                names = "、".join(axes[field]._fields)
-                system += f"\n{field} 必須是 JSON 物件，包含且只包含 {names}。每一項填整數，不用機率、文字或空值。"
+    finally:
+        trace["interpret_ms"] = elapsed(started)
 
 
 async def perform(provider, packet, trace, review):
@@ -161,7 +185,7 @@ def checked_references(p, read, book, packet, scope):
 
 
 def ready_for_voice(core, line, read, previous=None):
-    if not line or not line.speech or not core.preview or not acting.safe_text(line.speech):
+    if not line or not line.speech or read.appraisal is None or not core.preview or not acting.safe_text(line.speech):
         return None
     reserve = min(1., max(0., read.appraisal[-1] / 9))
     direction = acting.direction_for_reserve(line, reserve)
@@ -267,7 +291,7 @@ async def audit(judge, message, view, schema, trace, timer):
     finally:
         trace[timer] = trace.get(timer, 0) + elapsed(started)
         trace["verify_ms"] = sum(trace.get(key, 0) for key in (
-            "input_review_ms", "speech_review_ms", "relation_review_ms", "stance_review_ms"))
+            "input_review_ms", "speech_review_ms", "relation_review_ms", "stance_review_ms", "intent_review_ms"))
 
 
 def input_check(judge, packet, trace, overlap=None):
@@ -322,39 +346,78 @@ class InputLane:
     def authorize(self, read, verdict, trace):
         return episodes.authorize(self.req, read, verdict, self.book, trace, self.notes, self.now)
 
-    async def understand(self, read, review, trace, confirmed):
+    async def understand(self, read, review, trace, confirmed, deadline):
         verdict = await review.resolve(read)
         read, verdict = await reconcile(self.judge, self.reader, read, verdict, trace)
+        trace["requested_action"] = read.action
+        trace["action_authorized"] = verdict.action
         decision = self.authorize(read, verdict, trace)
         retain(confirmed, self.book, decision)
         gaps = ("unbound", "ambiguous", "unconfirmed")
         incomplete = (verdict.has_omission(self.reader["player"]) or trace.get("invalid_claims")
                       or any(s in gaps for s in trace["claims"]))
         retryable = self.notes and self.reader["player"] and not trace.get("reading_retry_field")
-        if retryable and (incomplete or trace.get("mind_rejected")):
+        if retryable and incomplete:
+            # Reserve the end of the turn for the independent delivery check.
+            available = min(5., deadline - perf_counter() - 1.)
+            if available < .5:
+                trace["coverage_failure"] = "budget"
+                return read, decision
             trace["coverage_retry"] = True
-            repair = dict(self.reader, recent=[], invalid=trace["claims"],
-                          invalid_mind=bool(trace.get("mind_rejected")))
-            async with input_check(self.judge, repair, trace) as retry:
-                new = await read_input(self.model, repair, trace, retry,
-                                       "\n重新依 player 原話提取。每一組的主詞和值都是現在原文的連續字串，"
-                                       "親友用整個稱呼。一個事實只保留一個版本。不要重複或添加背景。")
-                second = await retry.resolve(new)
-            if not second.has_omission(self.reader["player"]):
-                details = {}
-                revised = self.authorize(new, second, details)
-                # A fact repair must not vote again on action, time, emotion or obligations.
-                # Keep original claims unless the independently reviewed bundle contains them.
-                if set(decision.accepted).issubset(revised.accepted):
-                    decision.accepted = revised.accepted
-                    trace["claims"] = details["claims"]
-                    if trace.get("mind_rejected") and revised.mind and (
-                            decision.event, decision.parent) == (revised.event, revised.parent):
-                        decision.mind = revised.mind
-                        trace.pop("mind_rejected", None)
-                    confirmed.decision = input_only(decision)
-                    trace.pop("incomplete_input", None)
+            # A supplementary extraction is optional. An outage, truncated
+            # response or negative vote must not discard the verified first pass.
+            try:
+                await asyncio.wait_for(self.complete_claims(read, decision, trace), timeout=available)
+            except RECOVERY_ERRORS as exc:
+                trace["coverage_failure"] = "timeout" if isinstance(exc, asyncio.TimeoutError) else "unavailable"
+            retain(confirmed, self.book, decision)
         return read, decision
+
+    async def complete_claims(self, read, decision, trace):
+        packet = dict(self.reader, recent=[], invalid=trace["claims"])
+        raw = await request(self.model, episodes.READ + reading_recovery.FACTS_ONLY, packet, 430)
+        revised = reading_recovery.supplement(read, raw)
+        async with input_check(self.judge, packet, trace) as retry:
+            checked = await retry.resolve(revised)
+        if checked.has_omission(packet["player"]):
+            trace["coverage_failure"] = "omission"
+            return
+        details = {}
+        correction = self.authorize(revised, checked, details)
+        if not set(decision.accepted).issubset(correction.accepted):
+            trace["coverage_failure"] = "lost_confirmed"
+            return
+        if len(correction.accepted) <= len(decision.accepted):
+            trace["coverage_failure"] = "no_gain"
+            return
+        decision.accepted = correction.accepted
+        trace["claims"] = details["claims"]
+        trace["coverage_recovered"] = True
+        trace.pop("incomplete_input", None)
+
+
+async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
+    """Resolve a split vote with the original request, never the proposed speech."""
+    text = req.input.text
+    if (read.action != "none" or decision.action or decision.reason or read.target
+            or req.input.source not in ("text", "asr") or read.who not in ("self", "question")
+            or read.confidence < .85 or review.request != "recommend" or review.grounded != "memory"
+            or len(chosen) != 1 or chosen[0].entry.category != "preference"
+            or read.period not in ("current", "usual") or semantic.AMBIGUOUS.search(text.rstrip("?？"))
+            or not recall.unique_point(req, chosen)):
+        return read
+    if "gesture_confirmed" not in trace:
+        try:
+            vote = await asyncio.wait_for(audit(
+                judge, adjudication.GESTURE, dict(player=text), adjudication.GestureRequest,
+                trace, "intent_review_ms"), timeout=3.)
+            trace["gesture_confirmed"] = vote.confirms(text)
+        except RECOVERY_ERRORS:
+            trace["gesture_confirmed"] = False
+    if trace["gesture_confirmed"]:
+        decision.reason = "recommend"
+        return read.model_copy(update={"action": "recommend"})
+    return read
 
 
 async def check_abstention(judge, text, line, eligible, trace):
@@ -429,11 +492,12 @@ async def run(dialogue, req, trace, confirmed):
                 trace["policy"] = "handoff"
             elif ambient:
                 read = await reading
-                base["initiative"] = dict(plan=read.plan, feeling=read.feeling._asdict(), goal=read.mind[1])
+                base["initiative"] = dict(plan=read.plan, feeling=read.feeling._asdict() if read.feeling else None, goal=read.mind[1])
                 trace["policy"] = "initiative"
             voice = asyncio.create_task(reviewed_line(core, judge, base, trace, reading, overlap=overlap))
             lane = InputLane(model, judge, reader, book, req, packet["notes"], now)
-            read, decision = await lane.understand(await reading, review, trace, confirmed)
+            read, decision = await lane.understand(
+                await reading, review, trace, confirmed, started + turn_budget(model))
             try:
                 line, verdict, ticket = await asyncio.wait_for(voice, timeout=min(12., model.budget * .35))
             except (ValueError, TypeError, OSError, httpx.HTTPError, asyncio.TimeoutError):
@@ -445,6 +509,13 @@ async def run(dialogue, req, trace, confirmed):
     trace["time_window"] = read.period
     scope = resolution.EvidenceScope.resolve(book, packet["player"], read, verdict)
     for attempt in range(2):
+        if verdict:
+            trace["review_ground"] = verdict.grounded
+            trace["review_request"] = verdict.request
+        # Choosing an item on personal history needs the same evidence as a
+        # recall question, even when the actor treats it as a present request.
+        if not read.recall and (read.action == "recommend" or (verdict and verdict.request == "recommend")):
+            read = read.model_copy(update={"recall": True})
         line = scope.bind(line, verdict)
         issue = checked_references(line, read, book, packet, scope)
         if not issue and perspective.contact(packet["scene"]) and line.move != "speak":
@@ -470,6 +541,7 @@ async def run(dialogue, req, trace, confirmed):
                 decision.reason = "ambiguous_owner"
                 line = line.model_copy(update=dict(movement="stay", gaze="player"))
             else:
+                read = await reconcile_gesture(judge, req, read, verdict, decision, chosen, trace)
                 resolution.align_action(req, read, verdict, decision, chosen, trace)
             action = decision.action
             execution = f"{action.type}@{action.target_id}" if action else ""
@@ -482,7 +554,7 @@ async def run(dialogue, req, trace, confirmed):
         trace["repairs"] = 1
         correction = dict(base, evidence=scope.allowed,
                           objective=dict(period=read.period, day=read.day, event=decision.event,
-                                         emotion=read.feeling._asdict(), chosen=read.select, reason=issue),
+                                         emotion=read.feeling._asdict() if read.feeling else None, chosen=read.select, reason=issue),
                           revision="只用真實證據，沒依據就坦白不確定。不要照抄。換自然口氣接話。")
         if issue == "premature":
             correction.update(revision="動作尚未確認。只表達此刻意願，不要描述或宣稱任何操作。")
@@ -508,6 +580,9 @@ async def run(dialogue, req, trace, confirmed):
                                            "不要新增情節、地點、日期或推測玩家。若只是閒聊就順著聊當下的想法。refs=[]。")
         if handoff:
             correction.update(revision="以寧是接收者。只回應玩家剛剛遞給你的物件，說一句感謝或此刻的感受，不推測動機、溫度、喜好，move=speak。")
+        if read.recall and not correction["evidence"] and not ambient:
+            perspective.limit_recall(correction)
+            trace["evidence_free_repair"] = True
         if scope.clarify:
             correction.update(continuity={}, recent=[], earlier=[], evidence={}, avoid_phrasing=[],
                               revision="有同名或歸屬不明。只問對方指的是哪一位或哪件物品。不要提供候選值、不要猜，refs=[]。")
