@@ -300,10 +300,14 @@ class Coordinator:
                 name = CATALOG[action.target_id].name
                 if action.type == "toggle":
                     speech = "燈亮了。" if event.active else "燈關了。"
-                    shared = "我們一起開了燈。" if event.active else "我們一起關了燈。"
+                    shared = "以寧開了燈，玩家在場。" if event.active else "以寧關了燈，玩家在場。"
                 else:
                     speech = f"我指的是{name}。" if action.type == "point_at" else f"我看到{name}了。"
-                    shared = f"我們一起看過{name}。"
+                    shared = {
+                        "point_at": f"以寧指了{name}給玩家看。",
+                        "inspect": f"以寧和玩家一起看過{name}。",
+                        "look_at": f"以寧看向了{name}，玩家在場。",
+                    }[action.type]
                 if self.mode != "NoMemory":
                     if (t["date_number"] and action.type == "inspect" and action.target_id in DATES.objects
                             and not late and "player" in event.participants):

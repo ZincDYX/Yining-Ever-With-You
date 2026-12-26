@@ -26,7 +26,15 @@ def views(evidence):
             item["subject"] = owner_name(item["subject"])
         if item.get("action") and item.get("target") in CATALOG:
             item["observed_target"] = CATALOG[item["target"]].name
-            item["basis"] = "場景成功回執，只有 shared 為真才是共同經歷"
+            # Old saves also contain a generic "we saw it" summary. Resolve
+            # the performer from the structured receipt, never that caption.
+            if item.get("actor") == "yining":
+                item["actor"] = "以寧"
+                item["basis"] = "以寧執行。shared 只證明玩家也在場，不能說是玩家做的。"
+            else:
+                item["basis"] = "場景成功回執，只有 shared 為真才是共同經歷"
+        if item.get("player_action") and item.get("actor") == "player":
+            item["actor"] = "玩家"
         if "event" in item:
             item["actor"] = "玩家"
             item["玩家原話"] = item.pop("source", "")

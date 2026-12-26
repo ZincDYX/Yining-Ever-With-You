@@ -71,3 +71,30 @@ def test_disclosure_repair_keeps_last_turn_without_reusing_unrelated_evidence():
     perspective.focus_disclosure(packet, ["過去", "剛才"])
     assert packet["recent"] == ["剛才"] and packet["state"]["trust"] == .3
     assert not packet["earlier"] and not packet["evidence"] and not packet["scene"]["objects"]
+
+
+@pytest.mark.parametrize("action,target", [
+    ("point_at", "tea_black"), ("inspect", "book_01"), ("look_at", "tea_oolong"),
+])
+def test_action_performer_is_preserved_even_when_the_partner_participates(action, target):
+    from test_api import feedback
+
+    with app() as (client, model):
+        _, frames, req = ask(client, model, "請你幫忙。", action=action, target=target)
+        result = feedback(frames[-1])
+        result.update(profile_id=req["profile_id"], session_id=req["session_id"])
+        assert client.post("/v1/actions/results", json=result).json()["status"] == "succeeded"
+        ask(client, model, "剛才是誰做的？", who="question")
+        record = next(r for r in model.packet["evidence"].values() if r.get("action") == action)
+        assert record["actor"] == "yining" and record["shared"]
+        assert model.review_input["prior_outcomes"][-1]["actor"] == "yining"
+        rendered = next(r for r in model.actor_input["evidence"].values() if r.get("action") == action)
+        assert rendered["actor"] == "以寧" and "在場" in rendered["basis"]
+
+
+def test_both_people_can_refer_to_the_same_prop_without_swapping_performers():
+    shared = {"target": "book_01", "action": "inspect", "actor": "yining", "shared": True}
+    sensor = {"target": "book_01", "player_action": "gaze", "actor": "player"}
+    results = perspective.views({"e0": shared, "e1": sensor})
+    assert [r["actor"] for r in results.values()] == ["以寧", "玩家"]
+    assert shared["actor"] == "yining" and sensor["actor"] == "player"

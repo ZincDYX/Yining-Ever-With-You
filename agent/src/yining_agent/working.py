@@ -131,8 +131,11 @@ class WorkingSet:
                 if row["id"] == receipt.turn_id:
                     outcome = dict(action=action.type, target=action.target_id, status=receipt.status)
                     if receipt.status == "succeeded":
-                        outcome["shared"] = any({"player", "yining"} <= set(event.participants)
-                                                for event in receipt.observed_events)
+                        # The coordinator has matched this observation to the action.
+                        # Presence never transfers agency to the other participant.
+                        event = receipt.observed_events[0]
+                        outcome.update(actor=event.actor,
+                                       shared={"player", "yining"} <= set(event.participants))
                     row.setdefault("outcomes", []).append(outcome)
                     return
 

@@ -199,7 +199,7 @@ def test_next_turn_receives_one_verified_outcome_even_on_duplicate_receipt(statu
         ask(client, model, "我們接著做什麼呢？", who="question")
         outcomes = [dict(action="inspect", target="book_01", status=status)]
         if status == "succeeded":
-            outcomes[0]["shared"] = True
+            outcomes[0].update(actor="yining", shared=True)
         assert model.packet["recent"][-1]["outcomes"] == outcomes
         assert model.review_input["prior_outcomes"] == outcomes
         assert ["場景回執", outcomes] in model.actor_input["dialogue"]

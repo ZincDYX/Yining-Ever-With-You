@@ -181,9 +181,9 @@ def directory(db, profile, rows, query, day, consent, now):
         if row.id in order:
             data["order"] = order[row.id]
         if row.source_kind == "room_topic":
-            data.update(player_action=row.key, target=row.value)
+            data.update(player_action=row.key, actor="player", target=row.value)
         if row.observation:
-            data.update(action=row.key, target=row.value,
+            data.update(action=row.key, actor=row.observation.actor, target=row.value,
                         previous_visit=bool(row.day and row.day == day - 1),
                         first_shared=row.id == first_shared.get(row.key),
                         shared={"player", "yining"} <= set(row.observation.participants))
