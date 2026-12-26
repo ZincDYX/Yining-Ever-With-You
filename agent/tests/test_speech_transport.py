@@ -1,7 +1,9 @@
 """Synthetic audio and isolated loopback handlers. No microphone or cloud credentials."""
 import importlib.util
+import io
 import struct
 import sys
+import wave
 from contextlib import contextmanager
 from http.server import HTTPServer
 from threading import Thread
@@ -31,6 +33,38 @@ def serve(handler):
         finally:
             server.shutdown()
             task.join(timeout=3)
+
+
+@pytest.mark.parametrize("amplitude,expected", [(0, ""), (2400, "好")])
+def test_only_an_audible_empty_final_pass_can_request_a_retry(amplitude, expected):
+    asr = module("yining_asr")
+    calls = []
+
+    def decode(audio, **options):
+        calls.append(options["vad_filter"])
+        assert audio.read(4) == b"RIFF"
+        if options["vad_filter"]:
+            return [], None
+        return [SimpleNamespace(text="好", no_speech_prob=.08, avg_logprob=-.2),
+                SimpleNamespace(text="幻覺", no_speech_prob=.96, avg_logprob=-1.9)], None
+
+    audio = io.BytesIO()
+    with wave.open(audio, "wb") as clip:
+        clip.setparams((1, 2, 16000, 0, "NONE", ""))
+        clip.writeframes(struct.pack("<hh", amplitude, -amplitude) * 6000)
+    recognizer = SimpleNamespace(transcribe=decode)
+    audio.seek(0)
+    assert asr.recognize(recognizer, audio, partial=True) == ""
+    audio.seek(0)
+    assert asr.recognize(recognizer, audio) == expected
+    assert calls == ([True, True, False] if amplitude else [True, True])
+
+
+def test_busy_recognizer_skips_stale_preview():
+    handler = module("yining_asr").SpeechHandler
+    with serve(handler) as (_, client), handler.decoder:
+        headers = {"X-Yining-ASR": "1", "X-Yining-Partial": "1", "Content-Type": "audio/wav"}
+        assert client.post("/transcribe", headers=headers, content=b"pending").json() == {"text": ""}
 
 
 def test_microphone_transport():

@@ -292,6 +292,22 @@ class MemoryStore(Database):
         return self._preference(db, profile_id, session_id, turn_id, key, canonical,
                                 bool(old.expires_at), "CORRECT", old.id, old.day, deadline=old.expires_at)
 
+    def record_topic(self, db, req, topic):
+        """A mention cannot satisfy a commitment, issue a receipt or certify a story as heard."""
+        key, target, content = topic
+        ref = json.dumps([req.session_id, req.turn_id])
+        if _receipt(db, req.profile_id, "topic", ref):
+            return
+        now = self.now()
+        record = MemoryRecord(
+            id=_id(), profile_id=req.profile_id, session_id=req.session_id, turn_id=req.turn_id,
+            kind="episode", key=key, value=target, day=req.date_number, object_ids=[target],
+            content=content, source_kind="room_topic", source_ref=req.turn_id,
+            created_at=now, updated_at=now, valid_from=now, confidence=1., importance=.7,
+        )
+        _write(db, record, "ADD", req.session_id, req.turn_id)
+        _remember(db, req.profile_id, "topic", ref, record.id)
+
     def observe(self, db: Connection, profile_id: str, session_id: str, turn_id: str, *,
                 event_id: str, action_id: str, actor: str, target_id: str, action: str,
                 participants: list[str], world_revision: int, content: str,

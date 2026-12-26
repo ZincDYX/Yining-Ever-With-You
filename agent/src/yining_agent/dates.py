@@ -73,13 +73,19 @@ def outcome(state, records):
         if m.value == "overnight":
             break
         today.append(m.value)
-        shared |= m.kind == "episode"
-    recent = next((x for x in today if x in ("denial", "apology", "clarification", "betrayal",
+        shared |= m.kind == "episode" and bool(m.observation)
+    recent = next((x for x in today if x in ("denial", "apology", "clarification", "breakup", "betrayal",
                                                "breach", "attraction", "mistake")), None)
     if trust <= DATES.farewell:
         return "goodbye"
     if trust <= DATES.edge:
         return "edge"
+    # A bounded display of unresolved threads can omit older serious events.
+    addressed = {ref for m in records if m.kind == "relationship" and m.value == "apology"
+                 for ref in m.related_event_ids}
+    if any(m.kind == "relationship" and m.value in ("breakup", "betrayal")
+           and m.id not in addressed for m in records):
+        return "uneasy"
     if recent in ("denial", "apology", "clarification") and feeling > .38:
         return "repair"
     if feeling < .58 or concern > .35 or recent in ("attraction", "betrayal", "breach", "mistake"):

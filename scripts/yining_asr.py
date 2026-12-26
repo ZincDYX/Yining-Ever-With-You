@@ -2,11 +2,15 @@ import io
 import json
 import sys
 import wave
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from array import array
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock
 from pathlib import Path
 
 
 class SpeechHandler(BaseHTTPRequestHandler):
+    decoder = Lock()
+
     def log_message(self, *args):
         pass
 
@@ -16,7 +20,10 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(b'{"service":"yining-asr","version":1,"model":"base"}')
+        try:
+            self.wfile.write(b'{"service":"yining-asr","version":1,"model":"base"}')
+        except ConnectionError:
+            return
 
     def do_POST(self):
         self.connection.settimeout(12)
@@ -33,8 +40,16 @@ class SpeechHandler(BaseHTTPRequestHandler):
         if len(body) != int(size) or self.headers.get_content_type() != "audio/wav":
             return self.send_error(400, "Invalid audio")
         audio = io.BytesIO(body)
+        partial = self.headers.get("X-Yining-Partial") == "1"
         try:
-            text = recognize(self.server.model, audio, partial=self.headers.get("X-Yining-Partial") == "1")
+            # Never queue stale intermediate decodes behind an in-flight clip.
+            # One decoder bounds CPU usage, including when a preview client disconnects.
+            text = ""
+            if self.decoder.acquire(blocking=not partial):
+                try:
+                    text = recognize(self.server.model, audio, partial=partial)
+                finally:
+                    self.decoder.release()
         except Exception as error:
             self.log_error("Transcription failed: %s", error)
             self.send_error(422, "Could not transcribe audio")
@@ -55,12 +70,45 @@ class SpeechHandler(BaseHTTPRequestHandler):
 def recognize(model, audio, *, partial=False):
     # A push-to-talk clip is a single independent utterance. Avoid multiple
     # temperature retries when the microphone picks up silence or background noise.
+    # A clipped word at the end of a growing prefix can make Whisper repeat
+    # the same phrase until the model's absolute token limit.
+    duration = 0.
+    if isinstance(audio, io.BytesIO) and audio.getbuffer()[:4] == b"RIFF":
+        with wave.open(audio, "rb") as wav:
+            duration = wav.getnframes() / wav.getframerate()
+        audio.seek(0)
+    limit = min(360, 18 + int(18 * duration)) if duration else None
     segments, _ = model.transcribe(audio, language="zh", vad_filter=True,
+                                   max_new_tokens=limit, no_repeat_ngram_size=5 if partial else 0,
                                    beam_size=1 if partial else 3, temperature=0.0, condition_on_previous_text=False,
                                    vad_parameters=dict(min_speech_duration_ms=100, threshold=.35,
                                                        min_silence_duration_ms=350, speech_pad_ms=200),
                                    hotwords="檯燈 台灯 烏龍茶 紅茶")
-    return "".join(segment.text for segment in segments).strip()
+    text = "".join(segment.text for segment in segments).strip()
+    if duration and len(text) > 10 + 12 * duration:
+        text = ""
+    if text or partial or not duration:
+        return text
+    # Short, soft utterances can miss VAD. Require actual energy and an
+    # independent speech probability before offering a second-pass draft.
+    audio.seek(0)
+    with wave.open(audio, "rb") as wav:
+        if wav.getsampwidth() != 2 or wav.getnchannels() != 1:
+            return ""
+        pcm = array("h", wav.readframes(wav.getnframes()))
+        if sys.byteorder != "little":
+            pcm.byteswap()
+        if len(pcm) < .25 * wav.getframerate() or len(pcm) > 25 * wav.getframerate():
+            return ""
+    mean = sum(pcm) / len(pcm)
+    variance = sum(x * x for x in pcm) / len(pcm) - mean * mean
+    if variance < (.004 * 32768) ** 2 or max(map(abs, pcm)) < .025 * 32768:
+        return ""
+    audio.seek(0)
+    retry, _ = model.transcribe(audio, language="zh", vad_filter=False, beam_size=3,
+                                temperature=0., max_new_tokens=limit, condition_on_previous_text=False)
+    draft = "".join(s.text for s in retry if s.no_speech_prob < .35 and s.avg_logprob > -1.).strip()
+    return draft if len(draft) <= 10 + 12 * duration else ""
 
 
 def load_model():
@@ -83,7 +131,7 @@ def main():
         audio.seek(0)
         print(json.dumps({"text": recognize(load_model(), audio)}))
         return
-    with HTTPServer(("127.0.0.1", 8766), SpeechHandler) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 8766), SpeechHandler) as server:
         server.model = load_model()
         # Initialise the decoder and VAD before reporting readiness. The first
         # microphone request should not pay for lazy model initialisation.

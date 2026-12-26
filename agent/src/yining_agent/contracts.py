@@ -64,9 +64,22 @@ class Item(Data):
     actions: list[Verb]
 
 
+class RoomDetail(Data):
+    name: Text
+    aliases: list[Text] = Field(default_factory=list)
+    background: Text
+
+
 class Catalog(Data):
     fixture: bool
     items: list[Item]
+    details: dict[Id, RoomDetail] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def distinct_objects(self) -> Self:
+        if set(self.details).intersection(item.id for item in self.items):
+            raise ValueError("a room detail must not shadow an actionable object")
+        return self
 
 
 class ActionSettings(Data):
@@ -90,7 +103,8 @@ def config(name, schema):
 
 PERSONA = config("character", Character)
 SCENE = config("scenario", Scenario)
-CATALOG = {o.id: o for o in config("objects", Catalog).items}
+ROOM = config("objects", Catalog)
+CATALOG = {o.id: o for o in ROOM.items}
 ACTIONS = config("actions", ActionSettings)
 RULES = config("behavior", Behavior)
 
@@ -109,6 +123,9 @@ class WorldObject(Data):
 class Senses(Data):
     """Measured by the client. No free text or claims about player intentions."""
     focus: Id | Literal[""] = ""
+    held: Id | Literal[""] = ""
+    partner_held: Id | Literal[""] = ""
+    handed: Id | Literal[""] = ""
     dwell: float = Field(default=0, ge=0, le=3600)
     revisits: int = Field(default=0, ge=0, le=999)
     idle: float = Field(default=0, ge=0, le=3600)
@@ -139,6 +156,13 @@ class WorldSnapshot(Data):
     def unique_targets(self) -> Self:
         if len({o.id for o in self.objects}) != len(self.objects):
             raise ValueError("duplicate object")
+        s = self.senses
+        if s:
+            ids = {o.id for o in self.objects}
+            if any(item and item not in ids for item in (s.held, s.partner_held, s.handed)):
+                raise ValueError("unknown held object")
+            if s.held and s.held == s.partner_held or s.handed and s.handed != s.partner_held:
+                raise ValueError("inconsistent possession")
         return self
 
 

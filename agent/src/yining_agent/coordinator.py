@@ -115,6 +115,8 @@ class Coordinator:
                 for n in decision.notes if self.provider.notes else ():
                     ops.append(self.store.remember_note(*args[:4], n.key, n.quote, n.operation, report=n.report))
                 op = next(code for code in ("CORRECT", "UPDATE", "CLARIFY", "ADD", "NO_OP") if code in ops)
+        if decision and decision.room_topic and self.mode == "FullSystem":
+            self.store.record_topic(db, req, decision.room_topic)
         if decision and decision.accepted and self.mode == "FullSystem":
             from .memory import ledger
             decision.outcomes = tuple(ledger.apply(self.store, db, req, claim, self.provider.notes)

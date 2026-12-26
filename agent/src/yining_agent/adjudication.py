@@ -8,7 +8,7 @@ from .memory.anchors import folded, locate
 from .memory.models import POLICY
 from .story import norm
 
-Event = Literal["none", "apology", "promise", "fulfillment", "breach", "betrayal",
+Event = Literal["none", "apology", "promise", "fulfillment", "breach", "betrayal", "breakup",
                 "attraction", "uncertainty", "denial", "clarification", "care",
                 "dismissal", "surprise", "recall", "forgot", "mistake"]
 
@@ -42,6 +42,7 @@ class Observation(Data):
 
 
 class InputAudit(Observation):
+    room_question: str = Field(default="", max_length=80)
     promise_window: PromiseWindow = "unknown"
     promise_target: str = Field(default="", max_length=64)
     approved: list[StrictInt] = Field(max_length=5)
@@ -85,7 +86,8 @@ RELATIONSHIP_SCOPE = """
 玩家正對戀人以寧說話。區分說話者、聽者與感情指向的人。直接稱呼的第二人稱預設指以寧，引語則依引語內的視角判斷。
 對伴侶示愛、關心或表達珍惜用 care，affection_target=partner。這本身不構成第三者威脅，也不證明履約。普通喜好、朋友來往、轉述、假設、否定或對象不明不能推論移情。
 attraction 僅限玩家自己明確對伴侶以外的真人產生戀愛意願，必填 affection_target=third_party 和 target_span（這個人的最短連續原文，必須在本輪，沒有則用 none 事件）。不可把聽者當第三人。其餘對象用 other/unclear，無情感對象填 none，target_span 留空。
-betrayal 需要本人明確承認已發生的背叛。否認或澄清不能沿用舊事件，也不能忽略本輪的新承認。
+直接向當前伴侶提出結束戀愛關係是 breakup，包括簡短的提議或決定。本人承認已經有不忠行為是 betrayal，與單純心動分開。兩者都是玩家本人對以寧的關係事件，對象默認為當前伴侶（agent=player，recipient=yining），即使省略主詞或牽涉第三人。兩者同時出現優先保留實際背叛及整段證詞。
+報告別人的事、假設、詢問、否定與回顧不能當成新的分手或背叛。只有這一輪的原話能證明當前言語行為。
 """
 FOCUS_SCOPE = """
 source 為 gaze 或 point 是玩家主動示意共同關注，沒有口述。以 pointing 和 objects 確認唯一可見目標，適合當下介紹且支援 inspect 時可共同查看。無法確認就留空，不授權其他操作或推測玩家偏好。
@@ -93,8 +95,9 @@ source 為 gaze 或 point 是玩家主動示意共同關注，沒有口述。以
 
 INPUT = RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
 你只審玩家本輪輸入和可寫入的資訊。approved 只能是從 0 開始的整數索引陣列，不得放物件或字串。戀愛關係事件不另作普通偏好。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
-{"event":"none","affection_target":"none","target_span":"","promise_window":"unknown","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"spans":{},"retractions":[],"coverage":true,"mind":true,"action":false}
-event 選 none/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
+{"event":"none","room_question":"","affection_target":"none","target_span":"","promise_window":"unknown","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"spans":{},"retractions":[],"coverage":true,"mind":true,"action":false}
+room_question 單獨判斷言語行為。若玩家在直接向以寧詢問一件當前房間物品本身、來歷、用途或感受，填 objects 中對應 id。這和物品歸屬是兩回事。回憶玩家問過什麼、轉述他人、假設、陳述、否定時留空。
+event 選 none/promise/fulfillment/breach/apology/betrayal/breakup/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
 只有玩家自己現在的承諾算 promise，承認失約用 breach，明確報告已完成用 fulfillment，提議現在開始做用 none，為有紀錄的傷害向以寧直接致歉用 apology。僅僅自責、承認問題或解釋責任不代表致歉。首次披露違約但沒有舊約定時仍記 breach，parent 留空。
 日常新資訊、詢問、重提、他人行為、假設、引語、同理或理解感受都不是承諾、違約或致歉。沒有新關係事件用 none。
 event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear。recipient 表示這次告知或行為影響的關係對象，不是被提及或好感指向的第三人。quote 填能證明該行為的連續原文。無事件留空。
@@ -114,9 +117,11 @@ player_profile 只證明這份存檔的玩家稱呼及自選性別。與設定�
 涉及資料時間時增填 period。當下 current、平常 usual、比較新舊 history、最初 first、上一版 former、指定日期 day。先根據玩家要求獨立判斷，不能按草稿猜。
 request 僅在玩家請你依既有喜好選擇或指向物品時填 recommend，單純問記憶、追問過去不可選。qualifier 填玩家原文中區分同名人的身分詞，無則留空。
 answers 只填必要引用。確認查詢所指的人與每項歸屬，一旦答到另一個人，即使值也在證據內仍是 owner。
+scene.handoff 有值時，玩家是送出者，以寧是收下者。以寧若自稱給玩家東西、提醒玩家接住或喝下就是 swapped。只有交接本身有證據，勿替雙方推論物品溫度或偏好。
 roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。把承諾人與受益人互換，即使反問也算 swapped。回應玩家的完成報告可以是 present，沒有證據卻自稱已親眼查驗結果才是 unsupported。
 grounded 分四種，先判斷有沒有事實主張。
 unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。玩家提問中的假設不能證明發生過，回答不能暗示那次經歷為真。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
+同日先後依 order 數字判斷，大的較晚，e 編號無時間意義。player_action 是觀察到玩家所做的事，asked_about 只證明問過，point/gaze 只證明指過或看過，handed 證明已接過。scene.objects 的 background 是以寧自己的設定，只轉述這些資料或現在的感受才是 present，不需 refs。額外聲稱的來源、時間、所有權、次序、買賣經過或過去發生的具體事情，若無 background 或 evidence 證明，判 unsupported。scene.senses 是當下的觀察，可直接回應，不必引用。
 present 指只接本句、表達自己的心情或創意、談現在和未來、安靜或移動。表達喜好不用證明。剛聽到的資訊不需要引用過去，不能把回應玩家本句誤判成記憶聲明。
 memory 指所述過去或玩家資料有相應證據，核對每個人、時間、值和引用。簡繁字視為相同。核對每個額外細節；即使答對核心值也不能另編背景。資料無變更時仍可回憶 active。依引用回答問題一定標為 memory，不能填 present。
 unsupported 只用於無根據地斷言或猜測玩家資料、經歷、動機。不能以沒有歷史資料為由拒絕沒有事實主張的回應。
@@ -174,7 +179,7 @@ agent=player/other/unclear，recipient=yining/other/unclear。quote 是證明事
 {"event":"none","parent":"","agent":"unclear","recipient":"unclear","quote":""}"""
 
 LINKED = frozenset({"breach", "fulfillment", "apology"})
-SIGNIFICANT = LINKED | {"promise", "betrayal"}
+SIGNIFICANT = LINKED | {"promise", "betrayal", "breakup"}
 
 
 def disputed(read, audit, text):

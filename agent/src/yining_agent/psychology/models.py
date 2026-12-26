@@ -98,7 +98,7 @@ class Appraisal(StrictModel):
     evaluated: bool = False
     event_id: Identifier
     kind: Literal["impression", "promise", "breach", "fulfillment", "uncertainty", "clarification",
-                  "disappointment", "shared", "surprise", "betrayal", "attraction", "denial",
+                  "disappointment", "shared", "surprise", "breakup", "betrayal", "attraction", "denial",
                   "apology", "recall", "forgot", "mistake", "overnight", "care", "dismissal"]
     source_kind: Identifier
     source_ref: Identifier

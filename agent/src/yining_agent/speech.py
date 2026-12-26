@@ -95,7 +95,8 @@ def _perform(renderer, body):
     """Offer a stable tone ID to opt-in adapters without parsing dialogue or prose."""
     voice = STILL_VOICE if body.tone == "still" else VOICE
     instruction = voice + DIRECTION.get(body.tone, DIRECTION["gentle"])
-    text = spoken_text(body.text)
+    # Pronunciation override for directed speech only (jīng yà). Keep the transcript intact.
+    text = spoken_text(body.text).replace("驚訝", "惊亚").replace("惊讶", "惊亚")
     try:
         tone = inspect.signature(renderer).parameters.get("tone")
     except (TypeError, ValueError):

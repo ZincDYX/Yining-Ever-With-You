@@ -21,7 +21,7 @@ class Snapshot(StrictModel):
 
 
 def fingerprint(config):
-    reducer = f"v4|{DATES.recovery}|{DATES.edge}|{config.model_dump_json()}"
+    reducer = f"v5|{DATES.recovery}|{DATES.edge}|{config.model_dump_json()}"
     return sha256(reducer.encode()).hexdigest()
 
 
@@ -53,7 +53,7 @@ def materialize(db, profile, store, updater, timeline):
     cutoff, prior = load(db, profile, config)
     end, records = events_since(db, profile, cutoff)
     if prior and not records:
-        return updater.decay(prior.state, now)
+        return prior.state if prior.state.model_affect else updater.decay(prior.state, now)
     if not records:
         return updater.initial(now)
     first = records[-1]
@@ -91,4 +91,4 @@ def materialize(db, profile, store, updater, timeline):
     db.execute("""INSERT INTO mem_snapshots(profile_id, cutoff, config, payload) VALUES (?,?,?,?)
         ON CONFLICT(profile_id) DO UPDATE SET cutoff=excluded.cutoff, config=excluded.config,
         payload=excluded.payload""", (profile, end, config, snapshot.model_dump_json()))
-    return updater.decay(state, now)
+    return state if state.model_affect else updater.decay(state, now)

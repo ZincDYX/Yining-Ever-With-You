@@ -24,6 +24,7 @@ class Insight(StrictModel):
     attitude: str
     events: int
     gauges: list[Gauge]
+    traits: list[Gauge] = Field(default_factory=list)
 
 
 def levels(state: PsychologicalState) -> dict[str, float]:
@@ -38,5 +39,7 @@ def describe(state: PsychologicalState, changes: dict[str, float]) -> Insight:
     bond = "信任你" if trust >= .7 else "還在磨合" if trust >= .45 else "有所防備"
     feeling = MOODS.get(state.active_emotion, "平靜")
     return Insight(attitude=f"{bond}  ·  此刻{feeling}", events=len(state.source_event_ids),
+                   traits=[Gauge(key=k, label=label, value=state.traits[k], delta=0)
+                           for k, label in (("attachment_anxiety", "依戀焦慮"), ("attachment_avoidance", "依戀迴避"))],
                    gauges=[Gauge(key=key, label=label, value=current[key], delta=round(changes.get(key, 0.), 4))
                            for key, label in AXES])

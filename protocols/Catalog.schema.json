@@ -53,6 +53,38 @@
       ],
       "title": "Item",
       "type": "object"
+    },
+    "RoomDetail": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "aliases": {
+          "items": {
+            "maxLength": 600,
+            "minLength": 1,
+            "type": "string"
+          },
+          "title": "Aliases",
+          "type": "array"
+        },
+        "background": {
+          "maxLength": 600,
+          "minLength": 1,
+          "title": "Background",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "background"
+      ],
+      "title": "RoomDetail",
+      "type": "object"
     }
   },
   "additionalProperties": false,
@@ -67,6 +99,15 @@
       },
       "title": "Items",
       "type": "array"
+    },
+    "details": {
+      "patternProperties": {
+        "^[a-zA-Z0-9_-]{1,80}$": {
+          "$ref": "#/$defs/RoomDetail"
+        }
+      },
+      "title": "Details",
+      "type": "object"
     }
   },
   "required": [

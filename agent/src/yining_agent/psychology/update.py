@@ -31,6 +31,9 @@ class StateUpdater:
 
     def decay(self, state: PsychologicalState, now: datetime) -> PsychologicalState:
         """Recover toward baselines; trust is deliberately independent of elapsed time."""
+        # Live appraisals advance on evidence, never on polling cadence or API latency.
+        if state.model_affect:
+            return state.model_copy(update={"updated_at": max(now, state.updated_at)})
         times = self.config.time_seconds
         dt = min(times.max_gap, max(0.0, (now - state.updated_at).total_seconds()))
         relationship = dict(state.relationship)
@@ -66,6 +69,8 @@ class StateUpdater:
             return self._next(state, state.updated_at, relation, dict(state.affect), event.event_id)
         if event.kind == "overnight":
             # One explicit chapter transition, independent of the real time spent offline.
+            if state.model_affect:
+                return self._next(state, state.updated_at, relation, dict(state.affect), event.event_id)
             k = DATES.recovery * (1 - state.persistence)
             affect = {name: v + k * (self.config.affect[name] - v) for name, v in state.affect.items()}
             for name in ("cognitive_jealousy", "emotional_jealousy"):
@@ -87,7 +92,11 @@ class StateUpdater:
         if confirmed and event.reliability is not None:
             change = event.reliability / 9
             if event.kind in ("breach", "betrayal"):
+                # Do not let a positive appraisal of candour cancel the independently
+                # verified conduct. Magnitude still comes from this model appraisal.
                 change = min(0., change)
+                if event.kind == "betrayal" and not change:
+                    change = min(0., event.goal_congruence, -event.perceived_threat)
             if event.kind in ("apology", "promise"):
                 change = 0.
             relation["trust"] = _clip(relation["trust"] + g.trust * evidence * change)

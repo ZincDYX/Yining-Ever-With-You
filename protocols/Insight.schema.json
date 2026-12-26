@@ -52,6 +52,13 @@
       },
       "title": "Gauges",
       "type": "array"
+    },
+    "traits": {
+      "items": {
+        "$ref": "#/$defs/Gauge"
+      },
+      "title": "Traits",
+      "type": "array"
     }
   },
   "required": [

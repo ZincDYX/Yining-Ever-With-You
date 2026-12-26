@@ -30,6 +30,7 @@ _STATEMENTS = {
 LABELS = {
     "care": "玩家向以寧表達關心或愛意",
     "dismissal": "玩家明確貶低以寧的感受",
+    "breakup": "玩家向以寧提出分手",
     "betrayal": "玩家在劇情中明確自述背叛",
     "attraction": "玩家提及對他人心動，尚待釐清",
     "denial": "玩家澄清先前關於感情的話",
@@ -51,6 +52,7 @@ LABELS = {
 _RULES = {
     "care": (.8, .85, .9, .0, .9, "none", .75),
     "dismissal": (.8, -.8, .9, .65, .6, "none", .7),
+    "breakup": (0., 0., 0., 0., 0., "none", 0.),
     "betrayal": (1., -1., 1., 1., .85, "confirmed", 1.),
     "attraction": (.95, -.45, .25, .0, .6, "uncertain", .95),
     "denial": (1., 1., 1., .0, .9, "none", .85),

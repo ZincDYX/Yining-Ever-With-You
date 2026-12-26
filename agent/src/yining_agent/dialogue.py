@@ -268,7 +268,8 @@ class Dialogue:
                                    else self.draft(req, trace))
         core.pending[key] = task
         try:
-            proposal, decision, candidates = await asyncio.wait_for(task, core.provider.budget)
+            budget = min(18., core.provider.budget) if use_episodes else core.provider.budget
+            proposal, decision, candidates = await asyncio.wait_for(task, budget)
         except asyncio.CancelledError:
             core.cancel(req.profile_id, req.session_id, req.turn_id)
             raise HTTPException(409, "cancelled") from None

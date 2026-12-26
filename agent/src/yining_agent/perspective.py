@@ -34,6 +34,12 @@ def dialogue(turns):
     return result
 
 
+def contact(scene):
+    """An immediate transfer or a witnessed look at an observation-only detail."""
+    return bool(scene.get("handoff") or scene.get("source") in ("point", "gaze") and any(
+        o["id"] == scene.get("pointing") and o.get("background") for o in scene.get("objects", ())))
+
+
 def actor(packet):
     """Only this view can generate utterances. Do not put instructions into history."""
     current = packet["player"]
@@ -47,6 +53,13 @@ def actor(packet):
                   scene=room, state=packet["state"], continuity=packet["continuity"],
                   evidence=views(packet["evidence"]), avoid_phrasing=packet["avoid_phrasing"],
                   earlier_player_quotes=packet["earlier"], dialogue=dialogue(packet["recent"]))
+    if contact(room):
+        # Keep relationship evidence and current state. Unrelated player facts are
+        # especially prone to being attributed to the object receiving attention.
+        target = room.get("handoff", {}).get("item") or room.get("pointing")
+        room["objects"] = [o for o in room["objects"] if o["id"] == target]
+        result.update(dialogue=[], earlier_player_quotes=[], continuity={},
+                      evidence={k: v for k, v in result["evidence"].items() if v.get("event")})
     if packet.get("player_profile"):
         result["player_profile"] = packet["player_profile"]
     if packet.get("delivery"):
@@ -78,7 +91,7 @@ def speech_review(base, line):
     """The critic identifies required evidence before seeing any reader votes."""
     card = base["character"]
     scene = base["scene"]
-    fields = ("day", "source", "senses", "pointing", "objects", "told", "comic")
+    fields = ("day", "source", "senses", "pointing", "objects", "told", "comic", "handoff")
     return dict(player_profile=base.get("player_profile", {}), character={k: card[k] for k in ("identity", "voice", "limits", "bio", "interests")},
                 scene={k: scene[k] for k in fields if k in scene},
                 dialogue=dialogue(base["recent"][-2:]), evidence=views(base["evidence"]),

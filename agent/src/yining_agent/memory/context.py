@@ -117,19 +117,39 @@ def directory(db, profile, rows, query, day, consent, now):
                 selected.append(m)
         observations = selected
     chosen.extend(observations)
+    topics = [m for m in visible if m.kind == "episode" and m.source_kind == "room_topic"]
+    seen = set()
+    for m in weighted(query, topics):
+        key = m.key, m.value, m.day
+        if key not in seen:
+            chosen.append(m)
+            seen.add(key)
+        if len(seen) == 8:
+            break
     pending = [m for m, item in events if item["status"] in ("unresolved", "open")]
     pending_ids = {m.id for m in pending}
-    chosen.extend(weighted(query, pending)[:8])
+    # Reserve the newest of each serious outstanding issue even after many small requests.
+    anchors = [next((m for m in pending if m.value == kind), None) for kind in ("breakup", "betrayal")]
+    chosen.extend([m for m in anchors if m])
+    chosen.extend([m for m in weighted(query, pending) if m not in anchors][:8 - sum(map(bool, anchors))])
     chosen.extend(weighted(query, [m for m, _ in events if m.id not in pending_ids])[:8])
+    # Handles are relevance-ranked. Supply chronological order independently
+    # for questions such as "what happened last?" even on clock rollbacks.
+    order = {row.id: i for i, row in enumerate(reversed(visible), start=1)
+             if row.kind in ("episode", "relationship")}
     handles = {f"e{i}": r for i, r in enumerate(chosen)}
     evidence = {}
     for handle, row in handles.items():
         if row.id in info:
-            evidence[handle] = info[row.id]
+            evidence[handle] = dict(info[row.id], order=order[row.id])
             continue
         data = dict(day=row.day or days.get(row.turn_id, 0), status=row.status)
         if row.expires_at:
             data["temporary"] = True
+        if row.id in order:
+            data["order"] = order[row.id]
+        if row.source_kind == "room_topic":
+            data.update(player_action=row.key, target=row.value)
         if row.observation:
             data.update(action=row.key, target=row.value,
                         previous_visit=bool(row.day and row.day == day - 1),

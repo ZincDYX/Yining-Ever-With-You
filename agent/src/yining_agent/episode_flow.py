@@ -51,6 +51,10 @@ def snapshot(dialogue, req, trace):
         history, immediate = ((dict(recent=[], earlier=[]), None) if blind
                               else dialogue.working.view(req, expiry=expiry))
     scene["senses"] = req.world.senses.model_dump()
+    if req.world.senses.handed:
+        handoff = semantic.room_topic(req, now)
+        if handoff:
+            scene["handoff"] = dict(giver="玩家", receiver="以寧", item=handoff[1], observed=handoff[2])
     scene["comic"] = dict(edition=dates.edition(current, req.date_number),
                           pages=list(ACTIVE.get()[0].staging.pages))
     arc, _ = working.relationship_arc(current, req.date_number, consent)
@@ -70,9 +74,19 @@ def snapshot(dialogue, req, trace):
 async def request(model, instruction, packet, limit, review=None):
     job = live.payload(model, instruction, packet, limit)
     job["response_format"] = {"type": "json_object"}
-    if review is not None:
-        return await review.consume(model.events(job))
-    return await model._complete(job)
+
+    async def invoke():
+        if review is not None:
+            return await review.consume(model.events(job))
+        return await model._complete(job)
+
+    # A stalled connection used to consume the entire turn. Only retry a
+    # broken connection, never a rejected claim or partially delivered turn.
+    timeout = min(10., model.budget)
+    try:
+        return await asyncio.wait_for(invoke(), timeout)
+    except (BrokenPipeError, ConnectionResetError, httpx.ConnectError):
+        return await asyncio.wait_for(invoke(), timeout)
 
 
 async def read_input(model, packet, trace, review, recovery=""):
@@ -100,7 +114,9 @@ async def perform(provider, packet, trace, review):
     start = perf_counter()
     view = perspective.actor(packet)
     system = episodes.SPEAK
-    if packet["scene"]["source"] == "ambient":
+    if perspective.contact(packet["scene"]):
+        system = episodes.CONTACT
+    elif packet["scene"]["source"] == "ambient":
         system = episodes.INITIATIVE
         view["initiative"] = packet["initiative"]
     raw = await request(provider, system, view, 360, review)
@@ -392,12 +408,18 @@ async def run(dialogue, req, trace, confirmed):
     # The speech request has no authority to change memory. A transport or schema
     # failure there still allows independent verification of the input.
     ambient = req.input.source == "ambient"
-    overlap = VoiceOverlap(core, trace) if core.preview and not ambient else None
+    handoff = ambient and "handoff" in packet["scene"]
+    overlap = VoiceOverlap(core, trace) if core.preview and (not ambient or handoff) else None
     async with input_check(judge, reader, trace, overlap) as review:
         reading = asyncio.create_task(read_input(model, reader, trace, review))
         voice = None
         try:
-            if ambient:
+            if handoff:
+                # A completed transfer already has an actor and recipient. We can
+                # draft concurrently while the separate appraisal is being read.
+                base["initiative"] = dict(received=packet["scene"]["handoff"])
+                trace["policy"] = "handoff"
+            elif ambient:
                 read = await reading
                 base["initiative"] = dict(plan=read.plan, feeling=read.feeling._asdict(), goal=read.mind[1])
                 trace["policy"] = "initiative"
@@ -417,6 +439,8 @@ async def run(dialogue, req, trace, confirmed):
     for attempt in range(2):
         line = scope.bind(line, verdict)
         issue = checked_references(line, read, book, packet, scope)
+        if not issue and perspective.contact(packet["scene"]) and line.move != "speak":
+            issue = "missing"
         if not issue and scope.clarify and (line.refs or verdict.grounded != "unknown"):
             issue = "owner"
         if not issue and not scope.clarify and scope.required and not scope.required.issubset(line.refs):
@@ -466,6 +490,8 @@ async def run(dialogue, req, trace, confirmed):
             correction.update(recent=[], earlier=[], evidence=requested,
                               revision="核對所問的人、屬性和時段，只有話題相似並不足夠。若直接回答事實，"
                                        "使用記錄的值；無對應證據只說自己不清楚，別斷言從未告知。")
+        if handoff:
+            correction.update(revision="以寧是接收者。只回應玩家剛剛遞給你的物件，說一句感謝或此刻的感受，不推測動機、溫度、喜好，move=speak。")
         if scope.clarify:
             correction.update(continuity={}, recent=[], earlier=[], evidence={}, avoid_phrasing=[],
                               revision="有同名或歸屬不明。只問對方指的是哪一位或哪件物品。不要提供候選值、不要猜，refs=[]。")

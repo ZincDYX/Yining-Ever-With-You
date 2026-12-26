@@ -41,7 +41,7 @@ function show(s){
  put('attitude',attitude);put('status','●  实时同步 · '+count+' 件心理事件')
  put('day','第 '+s.day+' 次约会')
  group('traits','01　稳定性格',[['依恋焦虑',s.traits.attachment_anxiety],['依恋回避',s.traits.attachment_avoidance]])
- const values=gauges.map(v=>[v.label,v.value,v.delta])
+ const values=gauges.filter(v=>v.key!=="persistence").map(v=>[v.label,v.value,v.delta])
  group('relation','02　关系积累 · 最近变化',values.slice(0,4))
  group('affect','03　此刻情绪 · 最近变化',values.slice(4))
  const log=el('notes'),scroll=log.scrollTop;log.replaceChildren()

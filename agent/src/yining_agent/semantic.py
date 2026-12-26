@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import Field, StrictBool, StrictFloat, StrictStr
 
 from . import dates
-from .contracts import CATALOG, Data, Intent, Proposal
+from .contracts import CATALOG, ROOM, Data, Intent, Proposal
 from .memory import MemoryRecord, Statement, normalize
 from .memory.models import POLICY, Perspective, ReportSubject
 from .memory.statements import canonical_value
@@ -75,6 +75,7 @@ class Decision:
     parent: str | None = None
     accepted: tuple = ()
     outcomes: tuple[str, ...] = ()
+    room_topic: tuple[str, str, str] | None = None
     embodied: bool = False
     event: str | None = None
     prior: MemoryRecord | None = None
@@ -109,7 +110,36 @@ def valid_records(records):
     return [m for m in records if m.source_kind != "date" and m.kind != "reflection" and (m.key != "heard" or m in heard)]
 
 
-OBSERVABLE = {"cat_cushion": "黑白貓抱枕", "bass": "電貝斯", "comic": "漫畫草稿"}
+ROOM_ITEMS = {**CATALOG, **ROOM.details}
+
+
+def room_topic(req, now, question=False):
+    """Describe only witnessed attention or a named subject, never an executed action."""
+    from .memory.anchors import folded
+
+    senses = req.world.senses
+    if not req.date_number or not senses or not senses.room:
+        return None
+    visible = {o.id for o in req.world.objects if o.visible}
+    names = {key: item.name for key, item in ROOM_ITEMS.items()}
+    if senses.handed in names:
+        target = senses.handed
+        return "handed", target, "玩家把" + names[target] + "遞給以寧，以寧接到了"
+    if req.input.source in ("point", "gaze"):
+        target = reference(req, now)
+        if target in visible and target in names:
+            verb = "注視" if req.input.source == "gaze" else "指向"
+            return req.input.source, target, "玩家" + verb + "了" + names[target]
+    elif question and req.input.source in ("text", "asr"):
+        text = folded(req.input.text).casefold()
+        matches = []
+        for key, name in names.items():
+            aliases = ROOM_ITEMS[key].aliases
+            if key in visible and any(len(alias) > 1 and folded(alias).casefold() in text for alias in [name, *aliases]):
+                matches.append(key)
+        if len(matches) == 1:
+            return "asked_about", matches[0], "玩家問起了" + names[matches[0]]
+    return None
 
 
 def scene(req, records, now):
@@ -123,8 +153,9 @@ def scene(req, records, now):
                             if allowed(req, Intent(type=a, target_id=obj.id))]}
                for obj in req.world.objects if obj.id in CATALOG and obj.visible]
     if req.world.senses:
-        objects.extend(dict(id=o.id, name=OBSERVABLE[o.id], active=False, actions=[])
-                       for o in req.world.objects if o.id in OBSERVABLE and o.visible)
+        objects.extend(dict(id=o.id, name=ROOM.details[o.id].name, active=False, actions=[],
+                            background=ROOM.details[o.id].background)
+                       for o in req.world.objects if o.id in ROOM.details and o.visible)
     return dict(day=req.date_number, source=req.input.source, pointing=reference(req, now), objects=objects,
                 layout=book.finals.get("layout", "")[:500],
                 told=stories, last_story=heard[0].value if heard else None)

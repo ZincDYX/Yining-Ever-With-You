@@ -97,7 +97,7 @@ def events(rows, consent):
         status = "observed"
         if m.value == "promise":
             status = "closed" if m.id in closed else "open"
-        if m.value in ("breach", "betrayal", "mistake"):
+        if m.value in ("breach", "betrayal", "breakup", "mistake"):
             status = "acknowledged" if m.id in addressed else "unresolved"
         # Never reconstruct an activity or a player's words from an event label.
         items.append((m, dict(event=m.value, day=m.day or (p.date if p else 0),

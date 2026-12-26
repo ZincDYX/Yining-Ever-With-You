@@ -111,7 +111,7 @@ def verified_records(records, timeline=None):
 
 def unresolved(records, *, notes=False):
     """Project live evidence into a bounded, revisable set of open threads."""
-    relevant = {"mistake", "betrayal", "breach", "promise"}
+    relevant = {"mistake", "betrayal", "breakup", "breach", "promise"}
     if not any(m.kind == "relationship" and m.value in relevant for m in records):
         return []
     events = _timeline(records)
@@ -172,12 +172,12 @@ class Psychology:
             if kind == "apology" and linked:
                 addressed = {key for m in records if m.value == "apology" for key in m.related_event_ids}
                 if parent in addressed or not any(m.id == parent and m.kind == "relationship"
-                                                 and m.value in ("breach", "betrayal", "mistake") for m in records):
+                                                 and m.value in ("breach", "betrayal", "breakup", "mistake") for m in records):
                     return self.state(db, profile_id)
             elif kind == "apology":
-                last = next((m for m in records if m.value in ("breach", "betrayal", "mistake",
+                last = next((m for m in records if m.value in ("breach", "betrayal", "breakup", "mistake",
                              "apology", "clarification", "denial")), None)
-                if not last or last.value not in ("breach", "betrayal", "mistake"):
+                if not last or last.value not in ("breach", "betrayal", "breakup", "mistake"):
                     return self.state(db, profile_id)
                 parent = last.id
             if kind == "clarification" and not contested and not linked:
