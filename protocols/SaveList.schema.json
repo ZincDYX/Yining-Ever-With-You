@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:SaveList",
+  "$defs": {
+    "SaveEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "day": {
+          "title": "Day",
+          "type": "integer"
+        },
+        "phase": {
+          "title": "Phase",
+          "type": "string"
+        },
+        "updated": {
+          "title": "Updated",
+          "type": "string"
+        },
+        "available": {
+          "default": true,
+          "title": "Available",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "day",
+        "phase",
+        "updated"
+      ],
+      "title": "SaveEntry",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "current": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Current",
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/$defs/SaveEntry"
+      },
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "required": [
+    "current",
+    "items"
+  ],
+  "title": "SaveList",
+  "type": "object"
+}

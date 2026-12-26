@@ -108,7 +108,9 @@ class Database:
         self._anchor = None
         if self._memory:
             self.path = f"file:{uuid4().hex}?mode=memory&cache=shared"
-            self._anchor = self._connect()
+            # The anchor only holds the shared database alive. Shutdown may
+            # release it on the ASGI lifecycle thread, after all requests.
+            self._anchor = self._connect(anchor=True)
         else:
             Path(path).parent.mkdir(exist_ok=True, parents=True)
         with self.transaction() as db:
@@ -126,9 +128,9 @@ class Database:
             raise ValueError("timezone_required")
         return stamp.astimezone(timezone.utc)
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self, *, anchor=False) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=5, isolation_level=None, uri=self._memory,
-                             factory=Transaction)
+                             factory=Transaction, check_same_thread=not anchor)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
         db.execute("PRAGMA secure_delete=ON")

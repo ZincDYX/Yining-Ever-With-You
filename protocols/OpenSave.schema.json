@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:OpenSave",
+  "additionalProperties": false,
+  "properties": {
+    "profile_id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Profile Id",
+      "type": "string"
+    },
+    "id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "profile_id",
+    "id"
+  ],
+  "title": "OpenSave",
+  "type": "object"
+}

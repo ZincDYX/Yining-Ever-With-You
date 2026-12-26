@@ -8,13 +8,14 @@ root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "agent/src"))
 
 from yining_agent import contracts as c
+from yining_agent.save_library import SaveList, SelectedSave, OpenSave
 from yining_agent.story import DateSettings, StoryBook, DateCommand, DateView, Heard
 from yining_agent.semantic import AttributionEdit, Interpretation, Reaction, Recommendation, Verdict
 
 schemas = [c.Presentation, c.TurnRequest, c.TurnPlan, c.ActionResult, c.Receipt, c.Proposal, c.ASRResult,
            c.SpeechRequest, c.SpeechPlaybackEvent, c.Character, c.Scenario, c.Behavior,
            c.Catalog, c.ActionSettings, DateSettings, StoryBook, DateCommand, DateView, Heard,
-           Interpretation, Reaction, Recommendation, Verdict, AttributionEdit]
+           SaveList, SelectedSave, OpenSave, Interpretation, Reaction, Recommendation, Verdict, AttributionEdit]
 if (root / "agent/src/yining_agent/memory/__init__.py").exists():
     from yining_agent.memory import MemoryPolicy, MemoryRecord
     from yining_agent.psychology.snapshots import Snapshot

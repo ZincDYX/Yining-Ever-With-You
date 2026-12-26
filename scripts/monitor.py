@@ -1,11 +1,9 @@
 """Optional, read-only desktop companion for a running local game."""
 
 import argparse
-from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
-import sqlite3
 
 import httpx
 
@@ -16,17 +14,19 @@ SERVICE = "http://127.0.0.1:8765"
 
 
 def snapshot(client, file, profile):
+    # Capture one file identity for the entire refresh, including a concurrent menu switch.
+    current = client.get("/v1/saves/current", params={"profile_id": profile}).raise_for_status().json()
+    last = current["turn"]
+
     def read(name, **query):
-        response = client.get("/v1/" + name, params=dict(profile_id=profile, **query))
+        response = client.get("/v1/" + name, params=dict(profile_id=profile, **query),
+                              headers={"X-Yining-Save": current["id"]})
         response.raise_for_status()
         return response.json()
-    with closing(sqlite3.connect(file.resolve().as_uri() + "?mode=ro", uri=True, timeout=.25)) as db:
-        last = db.execute("select turn from turns where profile=? and trace is not null "
-                          "and trace!='' order by rowid desc limit 1", (profile,)).fetchone()
     trace = {}
     if last:
         try:
-            trace = read("trace/" + last[0])
+            trace = read("trace/" + last)
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code != 404:
                 raise
@@ -72,7 +72,7 @@ def snapshot(client, file, profile):
                           used=m["id"] in trace.get("retrieved",[]), active=flag == "active"))
     info = dict(insight=read("state/insight"), day=date["day"], traits=state["traits"],
                 memory=sorted(items, key=lambda r: not r["used"])[:18], total=len(items),
-                key=last[0][:10] if last else "")
+                key=last[:10] if last else "")
     for field in ("elapsed_ms", "story_event", "results", "fact_results", "error", "repairs"):
         info[field] = trace.get(field)
     info["linked_event"] = bool(trace.get("linked_event"))
@@ -95,7 +95,7 @@ def serve(file, profile="local_demo"):
                 try:
                     with httpx.Client(base_url=SERVICE, trust_env=False, timeout=2) as client:
                         raw = json.dumps(snapshot(client, file, profile)).encode()
-                except (sqlite3.Error, httpx.HTTPError, ValueError, KeyError, TypeError):
+                except (httpx.HTTPError, ValueError, KeyError, TypeError):
                     raw = b"{}"
                 mime = "application/json"
             self.send_response(200)

@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:SelectedSave",
+  "$defs": {
+    "DateView": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "default": "",
+          "maxLength": 16,
+          "pattern": "^[\\p{L}\\p{M}\\p{N}·・' -]*$",
+          "title": "Address",
+          "type": "string"
+        },
+        "address_style": {
+          "default": "name",
+          "enum": [
+            "name",
+            "repeat"
+          ],
+          "title": "Address Style",
+          "type": "string"
+        },
+        "display_name": {
+          "default": "",
+          "maxLength": 16,
+          "pattern": "^[\\p{L}\\p{M}\\p{N}·・' -]*$",
+          "title": "Display Name",
+          "type": "string"
+        },
+        "gender": {
+          "default": "",
+          "enum": [
+            "",
+            "female",
+            "male",
+            "nonbinary",
+            "private"
+          ],
+          "title": "Gender",
+          "type": "string"
+        },
+        "window_arrival": {
+          "default": false,
+          "title": "Window Arrival",
+          "type": "boolean"
+        },
+        "live_arrival": {
+          "default": false,
+          "title": "Live Arrival",
+          "type": "boolean"
+        },
+        "affinity": {
+          "default": 0.5,
+          "title": "Affinity",
+          "type": "number"
+        },
+        "edition": {
+          "default": "original",
+          "enum": [
+            "original",
+            "keep",
+            "revise"
+          ],
+          "title": "Edition",
+          "type": "string"
+        },
+        "day": {
+          "title": "Day",
+          "type": "integer"
+        },
+        "phase": {
+          "enum": [
+            "new",
+            "playing",
+            "ended",
+            "finished"
+          ],
+          "title": "Phase",
+          "type": "string"
+        },
+        "opening": {
+          "title": "Opening",
+          "type": "string"
+        },
+        "line": {
+          "title": "Line",
+          "type": "string"
+        },
+        "ending": {
+          "title": "Ending",
+          "type": "string"
+        },
+        "emotion": {
+          "title": "Emotion",
+          "type": "string"
+        },
+        "trust": {
+          "title": "Trust",
+          "type": "number"
+        },
+        "mood": {
+          "title": "Mood",
+          "type": "number"
+        },
+        "concern": {
+          "title": "Concern",
+          "type": "number"
+        },
+        "linger": {
+          "title": "Linger",
+          "type": "number"
+        },
+        "stories": {
+          "title": "Stories",
+          "type": "integer"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "day",
+        "phase",
+        "opening",
+        "line",
+        "ending",
+        "emotion",
+        "trust",
+        "mood",
+        "concern",
+        "linger",
+        "stories",
+        "revision"
+      ],
+      "title": "DateView",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "pattern": "^[a-zA-Z0-9_-]{1,80}$",
+      "title": "Id",
+      "type": "string"
+    },
+    "date": {
+      "$ref": "#/$defs/DateView"
+    }
+  },
+  "required": [
+    "id",
+    "date"
+  ],
+  "title": "SelectedSave",
+  "type": "object"
+}

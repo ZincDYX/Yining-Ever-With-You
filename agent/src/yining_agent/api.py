@@ -5,12 +5,13 @@ import json
 import os
 import base64
 import subprocess
+import sqlite3
 from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Literal
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import Field
@@ -22,7 +23,7 @@ from .coordinator import Coordinator, scrub
 from .memory import MemoryStore
 from .psychology.service import verified_records
 from .providers import configured_provider
-from . import dates, speech
+from . import dates, speech, save_library
 from .psychology import snapshots, insight
 from .contracts import Presentation
 from .story import ACTIVE, DateCommand, DateView, Heard, parse_content
@@ -72,13 +73,17 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     if source not in ("unity", "mock_world", "cli"):
         raise ValueError("unknown_source")
     selected = provider or configured_provider()
-    store = MemoryStore(path or os.getenv("YINING_DB") or ROOT / "runtime/chat.sqlite3", clock)
+    path = path or os.getenv("YINING_DB") or ROOT / "runtime/chat.sqlite3"
+    store = MemoryStore(path, clock)
     core = Coordinator(store, selected, mode, source)
+    library = save_library.SaveLibrary(core, path)
+
     @asynccontextmanager
     async def lifespan(app):
         async with AsyncExitStack() as stack:
             if getattr(selected, "connections", None):
                 await stack.enter_async_context(selected.connections())
+            stack.callback(library.close)
             if core.preview:
                 stack.callback(core.preview.close)
             yield
@@ -201,26 +206,57 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                     output=getattr(selected, "output", "mock"),
                     flow="episodes" if getattr(selected, "episodes", False) else "classic")
 
+    def game(request: Request):
+        return library.coordinator(request.headers.get("X-Yining-Save"))
+
+    @app.get("/v1/saves", response_model=save_library.SaveList)
+    def saves(request: Request, profile_id: Id):
+        slot = request.headers.get("X-Yining-Save")
+        library.coordinator(slot)
+        return library.listing(profile_id, slot)
+
+    @app.get("/v1/saves/current")
+    def selected_save(profile_id: Id):
+        return library.monitor(profile_id)
+
+    @app.post("/v1/saves/new", response_model=save_library.SelectedSave)
+    def new_save(body: DateCommand):
+        try:
+            return library.create(body)
+        except (OSError, sqlite3.Error, ValueError):
+            raise HTTPException(409, "cannot_create_save") from None
+
+    @app.post("/v1/saves/open", response_model=save_library.SelectedSave)
+    def open_save(body: save_library.OpenSave):
+        try:
+            return library.select(body)
+        except (OSError, sqlite3.Error, ValueError, TypeError, RuntimeError):
+            raise HTTPException(409, "cannot_read_save") from None
+
     @app.get("/v1/dates", response_model=DateView)
-    def date_view(profile_id: Id):
+    def date_view(profile_id: Id, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             return dates.snapshot(core, db, profile_id)
 
     @app.post("/v1/dates", response_model=DateView)
-    def date_action(body: DateCommand):
+    def date_action(body: DateCommand, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             view = dates.transition(core, db, body)
             core.dialogue.forget(body.profile_id)
             return view
 
     @app.post("/v1/presentation")
-    def presentation(body: Presentation):
+    def presentation(body: Presentation, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             remember = core.mode == "FullSystem" and getattr(core.provider, "notes", False)
             return {"accepted": core.dialogue.working.present(body, db if remember else None)}
 
     @app.post("/v1/dates/heard")
-    def confirm_line(body: Heard):
+    def confirm_line(body: Heard, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             return dates.heard(core, db, body)
 
@@ -233,7 +269,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         return body
 
     @app.post("/v1/turns")
-    async def turn(body: TurnRequest, request: Request) -> TurnPlan:
+    async def turn(body: TurnRequest, request: Request, core: Coordinator = Depends(game)) -> TurnPlan:
         if (request.headers.get("accept") == "application/x-ndjson" and getattr(selected, "output", "") == "live"
                 and mode in ("FullSystem", "NoMemory") and body.world.senses is not None and body.input.source in ("text", "asr")):
             from .live import delivery
@@ -245,16 +281,17 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         return await core.turn(body)
 
     @app.post("/v1/turns/{turn_id}/cancel")
-    async def cancel(turn_id: Id, body: Session):
+    async def cancel(turn_id: Id, body: Session, core: Coordinator = Depends(game)):
         return core.cancel(body.profile_id, body.session_id, turn_id)
 
     @app.post("/v1/actions/results")
     @app.post("/v1/events")
-    def result(body: ActionResult) -> Receipt:
+    def result(body: ActionResult, core: Coordinator = Depends(game)) -> Receipt:
         return core.result(body)
 
     @app.get("/v1/trace/{turn_id}")
-    def trace(turn_id: Id, profile_id: Id):
+    def trace(turn_id: Id, profile_id: Id, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             row = db.execute("SELECT trace FROM turns WHERE profile=? AND turn=?",
                              (profile_id, turn_id)).fetchone()
@@ -267,12 +304,14 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             return data
 
     @app.get("/v1/state")
-    def state(profile_id: Id):
+    def state(profile_id: Id, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             return core.psy.state(db, profile_id)
 
     @app.get("/v1/state/insight", response_model=insight.Insight)
-    def state_insight(profile_id: Id):
+    def state_insight(profile_id: Id, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             if core.mode == "NoMemory":
                 return insight.describe(core.psy.updater.initial(store.now()), {})
@@ -281,7 +320,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             return insight.describe(current, saved.changes if saved else {})
 
     @app.get("/v1/memories")
-    def memories(profile_id: Id, history: bool = False, choices: bool = False):
+    def memories(profile_id: Id, history: bool = False, choices: bool = False, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             items = verified_records(store.list(db, profile_id, history))
             if not choices:
@@ -294,7 +334,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             ]}
 
     @app.patch("/v1/memories/{memory_id}")
-    def correct(memory_id: Id, profile_id: Id, body: Edit):
+    def correct(memory_id: Id, profile_id: Id, body: Edit, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             try:
                 change = store.correct(db, profile_id, memory_id, body.value)
@@ -305,7 +346,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             return change
 
     @app.delete("/v1/memories/{memory_id}")
-    def delete(memory_id: Id, profile_id: Id):
+    def delete(memory_id: Id, profile_id: Id, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             if not store.delete(db, profile_id, memory_id):
                 raise HTTPException(404)
@@ -315,7 +357,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             return {"deleted": True}
 
     @app.post("/v1/memories/clear")
-    def clear(body: Clear):
+    def clear(body: Clear, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             store.clear(db, body.profile_id)
             db.execute("UPDATE dates SET phase='playing',ending='' WHERE profile=?", (body.profile_id,))
@@ -324,7 +367,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             return {"cleared": True}
 
     @app.post("/v1/profiles/reset")
-    def reset(body: Clear):
+    def reset(body: Clear, core: Coordinator = Depends(game)):
+        store = core.store
         with store.transaction() as db:
             store.reset(db, body.profile_id)
             core.dialogue.forget(body.profile_id)
