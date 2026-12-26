@@ -37,6 +37,9 @@ class Stage(ChatProvider):
             audit = dict(agent="player", recipient="yining", quote=self.review_input["player"],
                          parent=self.input.get("link", ""))
             schema = adjudication.InputAudit
+        elif system.startswith(episodes.BOUNDARY + adjudication.NAMED_POINT):
+            return json.dumps(getattr(self, "named_point", dict(target="", quote="", immediate=False,
+                                                                 sole_request=False, unconditional=False)))
         elif system.startswith(episodes.BOUNDARY + adjudication.RELATION):
             return json.dumps(getattr(self, "arbitration", {"event": "none"}))
         elif system.startswith(episodes.BOUNDARY + adjudication.ABSTENTION):

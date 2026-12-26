@@ -455,6 +455,27 @@ class InputLane:
         trace.pop("incomplete_input", None)
 
 
+async def confirm_named_point(judge, req, read, decision, trace):
+    """Disambiguate a named target without showing the judge the proposed answer."""
+    point = resolution.named_point(req, read, trace["preference_request"])
+    if not point or decision.links or decision.action and decision.action != point:
+        return False
+    if trace["action_authorized"]:
+        return decision.action == point
+    available = {o.id: CATALOG[o.id].name for o in req.world.objects if o.visible and o.id in CATALOG}
+    try:
+        vote = await asyncio.wait_for(audit(
+            judge, adjudication.NAMED_POINT, dict(player=req.input.text, available=available),
+            adjudication.NamedPoint, trace, "intent_review_ms"), timeout=3.)
+        trace["named_point_verified"] = vote.confirms(req.input.text, point.target_id)
+    except RECOVERY_ERRORS:
+        trace["named_point_verified"] = False
+    if not trace["named_point_verified"]:
+        return False
+    decision.action = point
+    return True
+
+
 async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
     """Resolve a split vote with the original request, never the proposed speech."""
     text = req.input.text
@@ -480,9 +501,17 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
                  review.grounded == "present" and read.recall and bool(read.select)
                  and set(review.answers) == set(read.select))
     requested = review.request == "recommend" or permission == "choose"
+    # The analyst's confidence concerns interpretation and writes. A missed
+    # command can be proposed independently by two other reviewers. Require
+    # a third, blind, verbatim vote for the player before acting on that split.
+    independent = (omitted and permission == "choose" and review.request == "recommend"
+                   and review.grounded == "memory" and not read.facts and read.event == "none"
+                   and read.who not in ("sensor", "other") and len(chosen) == 1
+                   and chosen[0].entry.subject_id == "player")
+    reliable = read.who in ("self", "question") and read.confidence >= .85
     if (not (omitted or unbound or split or disputed) or decision.action or decision.reason and not split
-            or req.input.source not in ("text", "asr") or read.who not in ("self", "question")
-            or read.confidence < .85 or not requested or not supported
+            or req.input.source not in ("text", "asr") or not (reliable or independent)
+            or not requested or not supported
             or len(chosen) != 1 or chosen[0].entry.category != "preference"
             or read.period not in ("current", "usual") or not semantic.direct_request(text)
             or not (point := recall.unique_point(req, chosen))
@@ -494,7 +523,7 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
                 judge, adjudication.GESTURE, dict(player=text), adjudication.GestureRequest,
                 trace, "intent_review_ms"), timeout=3.)
             trace["gesture_confirmed"] = vote.confirms(text)
-            if disputed:
+            if disputed or not reliable:
                 trace["player_choice_verified"] = vote.confirms(text) and vote.owner == "player"
                 trace["gesture_confirmed"] = trace["player_choice_verified"]
         except RECOVERY_ERRORS:
@@ -668,14 +697,15 @@ async def run(dialogue, req, trace, confirmed):
     read = resolution.reconcile_period(book, read, verdict, line)
     trace["time_window"] = read.period
     scope = resolution.EvidenceScope.resolve(book, packet["player"], read, verdict)
+    if (line and verdict and not line.refs and not line.task and not verdict.answers
+            and verdict.roles == "aligned" and verdict.speech not in ("ooc", "owner", "time")
+            and (not trace["action_authorized"] or verdict.request == "recommend")
+            and await confirm_named_point(judge, req, read, decision, trace)):
+        return receipt_performance(req, decision, trace)
     for attempt in range(2):
         if verdict:
             trace["review_ground"] = verdict.grounded
             trace["review_request"] = verdict.request
-        if (trace["action_authorized"] and req.input.source in ("text", "asr")
-                and resolution.names_point_target(packet["player"], read, verdict, line,
-                                                  decision, trace["preference_request"])):
-            return receipt_performance(req, decision, trace)
         # Choosing an item on personal history needs the same evidence as a
         # recall question, even when the actor treats it as a present request.
         if resolution.present_exchange(read, verdict, line, decision, trace["preference_request"]):

@@ -32,22 +32,20 @@ def present_exchange(read, review, line, decision, permission):
     return permission == "character" or bool(disclosure)
 
 
-def names_point_target(text, read, review, line, decision, permission):
-    """A named prop is a direct command, not a preference inferred from history."""
-    action = decision.action
-    if (not line or not review or not action or permission != "unknown" or read.recall
-            or read.who not in ("self", "question") or read.facts or read.event != "none"
-            or read.select or line.refs or line.task or decision.links or review.answers
-            or review.roles != "aligned" or review.speech not in ("ok", "premature", "unsupported")
-            or review.request != "recommend" or read.action != "point_at"
-            or action.type != "point_at" or read.target != action.target_id):
-        return False
-    from .contracts import CATALOG
+def named_point(req, read, permission):
+    """Resolve literal identity only. A candidate carries no permission to act."""
+    from .contracts import CATALOG, Intent
+    from .planning import allowed
     from .semantic import direct_request
-    # Use all known names, not just the first visible match. Authorization,
-    # execution and the eventual world receipt are still checked separately.
+    text = req.input.text
+    if (req.input.source not in ("text", "asr") or permission != "unknown"
+            or read.who not in ("self", "question") or read.facts or read.event != "none"
+            or read.select or read.recall or read.action != "point_at" or read.confidence < .85
+            or read.target not in CATALOG or not direct_request(text)):
+        return None
     names = {key for key, item in CATALOG.items() if locate(item.name, text)}
-    return names == {read.target} and direct_request(text)
+    candidate = Intent(type="point_at", target_id=read.target)
+    return candidate if names == {read.target} and allowed(req, candidate) else None
 
 
 def requires_receipt(req, read, review, line, decision):

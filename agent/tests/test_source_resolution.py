@@ -139,3 +139,46 @@ def test_literal_pointing_never_requires_an_invented_preference(text, permission
         if point:
             assert trace["receipt_only"] and frames[-1]["speech_before"] == ""
             assert frames[-1]["actions"][0]["target_id"] == "tea_black"
+
+
+@pytest.mark.parametrize("override,permit", [
+    ({}, True), ({"target": "tea_oolong"}, False), ({"immediate": False}, False),
+    ({"quote": "紅茶"}, False), ({"sole_request": False}, False), ({"unconditional": False}, False),
+])
+def test_direct_point_requires_agreement_on_the_full_command(override, permit):
+    with app() as (client, model):
+        text = "能指給我看紅茶在哪裡嗎？"
+        model.named_point = {**dict(target="tea_black", quote=text, immediate=True,
+                                    sole_request=True, unconditional=True), **override}
+        trace, frames, _ = ask(client, model, text, who="question", action="point_at", target="tea_black",
+                               approved=False, spoken="我看看。")
+        assert trace["named_point_verified"] == permit
+        assert bool(frames[-1]["actions"]) == permit
+        if permit:
+            assert frames[-1]["speech_before"] == ""
+            assert frames[-1]["actions"][0]["target_id"] == "tea_black"
+
+
+@pytest.mark.parametrize("owner,immediate,granted", [
+    ("player", True, True), ("player", False, False), ("other", True, False)
+])
+def test_low_confidence_reading_needs_three_direct_request_votes(owner, immediate, granted):
+    with app() as (client, model):
+        ask(client, model, "我愛喝烏龍茶。", facts=[("我", "飲品", "烏龍茶", "add", "", "drink")])
+        model.secondary = dict(action=False, preference_request="choose")
+        original = model._complete
+        text = "能根據我的口味，指給我看是哪一款嗎？"
+
+        async def judge(job):
+            policy = job["messages"][0]["content"]
+            if policy.startswith(episodes.BOUNDARY + adjudication.GESTURE):
+                return json.dumps(dict(intent="choose", quote=text, owner=owner, immediate=immediate))
+            data = json.loads(await original(job))
+            if policy.startswith(episodes.BOUNDARY + adjudication.SPEECH):
+                data["request"] = "recommend"
+            return json.dumps(data)
+
+        model._complete = judge
+        _, frames, _ = ask(client, model, text, who="hypothetical", update={"confidence": .74},
+                           grounded="memory", spoken="烏龍茶。", recall=True, refs=["e0"])
+        assert bool(frames[-1]["actions"]) == granted

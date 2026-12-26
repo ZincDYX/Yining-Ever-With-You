@@ -254,6 +254,29 @@ def consensus(read, audit, other, text):
     return read, audit
 
 
+class NamedPoint(Data):
+    """An independent reading of a single, unqualified in-room request."""
+    target: str = Field(max_length=64)
+    quote: str = Field(max_length=600)
+    immediate: StrictBool
+    sole_request: StrictBool
+    unconditional: StrictBool
+
+    def confirms(self, text, target):
+        return (self.target == target and bool(target) and self.quote == text
+                and self.immediate and self.sole_request and self.unconditional)
+
+
+NAMED_POINT = """
+只讀取 player 和 available。玩家是否明確請以寧現在用手指示一個直接點名的物品？
+逐字複製整句原文含所有前後文及標點到 quote。target 只填被點名物品唯一 id，否則留空。
+immediate 表示此時要以寧指出實物。sole_request 表示整句只有這個請求，禮貌問句也可以。
+unconditional 只在沒有否定、撤回、假設、轉述、模仿、條件或將來安排時為 true。
+查詢喜好、考記憶、僅問位置、想聽介紹、回顧操作或語義含糊都不授權。
+只輸出 {"target":"","quote":"","immediate":false,"sole_request":false,"unconditional":false}。
+"""
+
+
 class GestureRequest(Data):
     owner: Literal["player", "yining", "other", "unclear"] = "unclear"
     intent: Literal["choose", "recall", "other"]
