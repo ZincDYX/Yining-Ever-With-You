@@ -101,8 +101,8 @@ def test_denied_recommendation_does_not_turn_a_statement_into_a_recall_question(
 
 @pytest.mark.parametrize("override,ok", [
     ({}, True),
-    ({"purpose": "fact"}, False),
-    ({"stance": "claim"}, False),
+    ({"asks_current_feeling": False}, False),
+    ({"only_current_feeling": False}, False),
     ({"event_ref": "e999"}, False),
     ({"quote": "漏掉了一句话"}, False),
     ({"consistent": False}, False),
@@ -125,7 +125,7 @@ def test_present_affect_review_is_narrow_and_independent(override, ok):
                 seen.append(payload)
                 ref, = payload["pending"]
                 assert payload["pending"][ref]["event"] == "breach"
-                vote = dict(purpose="feeling_now", stance="feeling_only",
+                vote = dict(asks_current_feeling=True, only_current_feeling=True,
                             event_ref=ref, quote=answer, consistent=True)
                 return json.dumps({**vote, **override})
             return await send(job)
@@ -157,7 +157,7 @@ def test_unknown_draft_is_replaced_only_by_verified_present_speech(accept):
             if system.startswith(episodes.BOUNDARY + adjudication.FEELING_REVIEW):
                 data = json.loads(packet)
                 assert data["speech"] == fresh
-                return json.dumps(dict(purpose="feeling_now", stance="feeling_only" if accept else "claim",
+                return json.dumps(dict(asks_current_feeling=True, only_current_feeling=accept,
                                        quote=fresh, event_ref=next(iter(data["pending"])), consistent=True))
             return await send(job)
 
@@ -168,3 +168,11 @@ def test_unknown_draft_is_replaced_only_by_verified_present_speech(accept):
         assert (frames[-1]["speech_before"] == fresh) is accept
         assert bool(frames[-1]["memory_refs"]) is accept
         assert not frames[-1]["actions"]
+
+
+@pytest.mark.parametrize("invalid", ["support", "true", 1, None])
+def test_review_requires_boolean_decisions(invalid):
+    with pytest.raises(ValueError):
+        adjudication.FeelingReview.model_validate(dict(
+            asks_current_feeling=True, only_current_feeling=invalid, consistent=True,
+            event_ref="e0", quote="我還是有點不安。"))

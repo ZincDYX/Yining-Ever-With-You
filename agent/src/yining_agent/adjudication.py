@@ -234,25 +234,26 @@ FEELING_DRAFT = """
 
 
 class FeelingReview(Data):
-    purpose: Literal["feeling_now", "fact", "other"]
-    stance: Literal["feeling_only", "claim", "other"]
+    asks_current_feeling: StrictBool
+    only_current_feeling: StrictBool
     event_ref: str = Field(max_length=16)
     quote: str = Field(max_length=135)
     consistent: StrictBool
 
     def confirms(self, line, pending):
-        return (self.purpose == "feeling_now" and self.stance == "feeling_only"
+        return (self.asks_current_feeling and self.only_current_feeling
                 and self.consistent and self.event_ref in pending and self.quote == line.speech
                 and set(line.refs) <= {self.event_ref})
 
 
 FEELING_REVIEW = """
-只核對當下感受。若玩家以過去的事為話題、只問以寧現在的感受，用 feeling_now；
-問發生過什麼、時間、責任人、偏好、動作或混合問題填 fact。無法確定填 other。
-僅表達以寧自己的當下主觀感受才用 feeling_only。提到任何具體經歷、猜測對方、承諾、行動、
-暗示之前或之後怎樣、聲稱和好都填 claim。判斷是否與角色狀態一致。
-event_ref 只填原話唯一明確對應的未解事件，無或不清楚就留空。quote 必須逐字複製回話。
-只輸出 {"purpose":"other","stance":"other","event_ref":"","quote":"","consistent":false}。
+逐項核對，必須填齊下面五個鍵。三個判斷各自填 JSON 布林值 true 或 false，不要用文字或數字。
+asks_current_feeling：player 只問以寧此刻的感受嗎？過去事件可以是話題背景，但查問經過、時間、偏好、責任人或混合問題填 false。
+only_current_feeling：speech 只表達以寧自己的當下主觀感受嗎？若包含具體經歷、推測別人、暗示之前或之後怎樣、承諾、行動或聲稱和好，填 false。
+consistent：speech 的感受和 state 是否相容？不確定填 false。
+event_ref：從 pending 的鍵選出 player 唯一指涉的未解事件。無法判斷填空字串。
+quote：完整逐字複製 speech，保留標點。
+只輸出 {"asks_current_feeling":false,"only_current_feeling":false,"consistent":false,"event_ref":"","quote":""}。
 """
 
 

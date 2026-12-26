@@ -440,7 +440,8 @@ async def current_feeling(model, judge, packet, line, eligible, trace):
         vote = await asyncio.wait_for(audit(
             judge, adjudication.FEELING_REVIEW, dict(view, speech=line.speech), adjudication.FeelingReview,
             trace, "feeling_review_ms"), timeout=3.)
-        trace["feeling_review"] = dict(purpose=vote.purpose, stance=vote.stance,
+        trace["feeling_review"] = dict(asks_current_feeling=vote.asks_current_feeling,
+                                       only_current_feeling=vote.only_current_feeling,
                                        subject_match=vote.event_ref == draft.event_ref,
                                        verbatim=vote.quote == line.speech, consistent=vote.consistent)
         valid = vote.confirms(line, pending)
