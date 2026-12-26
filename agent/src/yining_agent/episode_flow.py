@@ -403,9 +403,14 @@ class InputLane:
         verdict = await review.resolve(read)
         read, verdict, corroborated = await reconcile(self.judge, self.reader, read, verdict, trace)
         trace["event_confidence"] = read.confidence
-        if (verdict.preference_request in ("decline", "character", "recall") and
-                (read.action == "recommend" or read.recall and read.action in ("look_at", "point_at"))):
-            verdict = verdict.model_copy(update={"action": False})
+        # An explicit refusal applies even to a named, present-tense prop.
+        # Veto before authorization, including the receipt-only path.
+        if read.action in ("look_at", "point_at", "recommend"):
+            veto = verdict.preference_request == "decline"
+            unrelated = (verdict.preference_request in ("character", "recall")
+                         and (read.action == "recommend" or read.recall))
+            if veto or unrelated:
+                verdict = verdict.model_copy(update={"action": False})
         trace["requested_action"] = read.action
         trace["action_authorized"] = verdict.action
         trace["preference_request"] = verdict.preference_request

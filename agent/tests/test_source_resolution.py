@@ -182,3 +182,15 @@ def test_low_confidence_reading_needs_three_direct_request_votes(owner, immediat
         _, frames, _ = ask(client, model, text, who="hypothetical", update={"confidence": .74},
                            grounded="memory", spoken="烏龍茶。", recall=True, refs=["e0"])
         assert bool(frames[-1]["actions"]) == granted
+
+
+@pytest.mark.parametrize("action", ["point_at", "look_at"])
+@pytest.mark.parametrize("speech", ["ok", "premature"])
+def test_decline_veto_precedes_a_present_tense_action_even_without_memory(action, speech):
+    with app() as (client, model):
+        model.secondary = dict(action=True, preference_request="decline")
+        tr, frames, _ = ask(client, model, "不要指那杯紅茶，也別看它。", who="self",
+                            action=action, target="tea_black", recall=False, grounded="present",
+                            spoken="好，我不動。", verdict=speech)
+        assert not frames[-1]["actions"]
+        assert not tr["action_authorized"] and not tr.get("receipt_only")
