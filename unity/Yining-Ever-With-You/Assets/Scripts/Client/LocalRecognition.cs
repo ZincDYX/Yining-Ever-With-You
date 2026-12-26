@@ -25,6 +25,7 @@ namespace Yining
         private AudioClip recording;
         private string device;
         private DateTime startedAt;
+        private string utterance;
         private CancellationTokenSource preview;
         private int nextFrame, captured;
         private string chosen;
@@ -74,13 +75,14 @@ namespace Yining
             recording = clip;
             microphone = live;
             startedAt = DateTime.UtcNow;
+            utterance = Guid.NewGuid().ToString("N");
             preview = new CancellationTokenSource();
             Interim = "";
             decoding = false;
             captured = 0;
             Level = 0;
             samples = new float[Mathf.Max(1, clip.frequency / 20) * clip.channels];
-            nextFrame = Mathf.CeilToInt(clip.frequency * .55f);
+            nextFrame = Mathf.CeilToInt(clip.frequency * .40f);
         }
 
         public void Poll()
@@ -103,7 +105,7 @@ namespace Yining
         internal void Poll(int frames)
         {
             if (!recording || preview == null || decoding || frames < nextFrame) return;
-            nextFrame = frames + Mathf.CeilToInt(recording.frequency * .7f);
+            nextFrame = frames + Mathf.CeilToInt(recording.frequency * .35f);
             decoding = true;
             _ = Preview(frames, preview.Token);
         }
@@ -115,7 +117,7 @@ namespace Yining
                 var wav = EncodeWav(recording, frames);
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                string text = await Decode(wav, true, deadline.Token);
+                string text = await Decode(wav, utterance, true, deadline.Token);
                 if (!token.IsCancellationRequested && text.Length > 0) Interim = text;
             }
             catch (Exception e) when (e is OperationCanceledException || e is AgentException ||
@@ -162,7 +164,7 @@ namespace Yining
             string text;
             try
             {
-                text = await Decode(wav, false, token);
+                text = await Decode(wav, utterance, false, token);
             }
             catch (HttpRequestException)
             {
@@ -178,10 +180,12 @@ namespace Yining
             };
         }
 
-        private static async Task<string> Decode(byte[] wav, bool partial, CancellationToken token)
+        private static async Task<string> Decode(byte[] wav, string utterance, bool partial, CancellationToken token)
         {
             using var message = new HttpRequestMessage(HttpMethod.Post, Endpoint);
             message.Headers.Add("X-Yining-ASR", "1");
+            // Each request still carries the full recording so a lost preview is recoverable.
+            message.Headers.Add("X-Yining-Utterance", utterance);
             if (partial) message.Headers.Add("X-Yining-Partial", "1");
             message.Headers.ExpectContinue = false;
             message.Content = new ByteArrayContent(wav);

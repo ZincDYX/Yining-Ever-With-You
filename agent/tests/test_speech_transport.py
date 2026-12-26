@@ -67,6 +67,75 @@ def test_busy_recognizer_skips_stale_preview():
         assert client.post("/transcribe", headers=headers, content=b"pending").json() == {"text": ""}
 
 
+def test_stream_transport_passes_utterance_id_and_keeps_legacy_clients():
+    handler = module("yining_asr").SpeechHandler
+    calls = []
+
+    def decode(clip, uid, partial):
+        calls.append((clip.read(), uid, partial))
+        return "我還在聽"
+
+    with serve(handler) as (server, client):
+        server.streaming = SimpleNamespace(transcribe=decode)
+        assert client.get("/health").json()["model"] == "zipformer-zh"
+        path = "/transcribe"
+        headers = {"X-Yining-ASR": "1", "Content-Type": "audio/wav"}
+        assert client.post(path, headers=headers, content=b"a").status_code == 200
+        headers.update({"X-Yining-Utterance": "bad", "X-Yining-Partial": "1"})
+        assert client.post(path, headers=headers, content=b"bad").status_code == 400
+        headers["X-Yining-Utterance"] = "a" * 32
+        assert client.post(path, headers=headers, content=b"b").json()["text"] == "我還在聽"
+        assert calls == [(b"a", "", False), (b"b", "a" * 32, True)]
+
+
+def test_incremental_pcm_delivery_skipped_preview_and_release(monkeypatch):
+    pytest.importorskip("numpy")
+    streaming = module("mandarin_stream")
+    clock = [1.]
+    monkeypatch.setattr(streaming, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    streams = []
+
+    class Stream:
+        def __init__(self):
+            streams.append(self)
+            self.sizes = []
+            self.finished = False
+
+        def accept_waveform(self, rate, samples):
+            assert rate == 16000 and not self.finished
+            self.sizes.append(len(samples))
+
+        def input_finished(self):
+            self.finished = True
+
+    decoder = streaming.MandarinStream(SimpleNamespace(
+        create_stream=Stream, is_ready=lambda stream: False, get_result=lambda stream: ""))
+
+    def deliver(frames, identity="a", partial=True):
+        clip = io.BytesIO()
+        with wave.open(clip, "wb") as audio:
+            audio.setparams((1, 2, 16000, 0, "NONE", ""))
+            audio.writeframes(bytes(frames * 2))
+        clip.seek(0)
+        decoder.transcribe(clip, identity, partial)
+
+    deliver(4000)
+    deliver(4000)
+    deliver(17000)
+    deliver(17000, partial=False)
+    assert len(streams) == 1 and streams[0].finished
+    assert streams[0].sizes == [3200, 4000, 13000, 8000]
+    deliver(5000)
+    deliver(6000, "b")
+    deliver(4000, "b")
+    clock[0] += 30
+    decoder.expire()
+    deliver(9000, "b", False)
+    deliver(9000, "")
+    deliver(10000, "", False)
+    assert [s.sizes[1] for s in streams[1:]] == [5000, 6000, 4000, 9000, 9000, 10000]
+
+
 def test_microphone_transport():
     beams = []
 

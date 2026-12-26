@@ -1,2 +1,4 @@
 faster-whisper==1.2.1
+sherpa-onnx==2.0.1
+numpy>=1.26,<3
 av==18.1.1

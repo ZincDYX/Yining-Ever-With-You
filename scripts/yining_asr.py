@@ -1,11 +1,24 @@
 import io
 import json
+import re
 import sys
 import wave
 from array import array
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock
 from pathlib import Path
+
+
+class RecognitionServer(ThreadingHTTPServer):
+    streaming = None
+
+    def service_actions(self):
+        super().service_actions()
+        if self.streaming and SpeechHandler.decoder.acquire(blocking=False):
+            try:
+                self.streaming.expire()
+            finally:
+                SpeechHandler.decoder.release()
 
 
 class SpeechHandler(BaseHTTPRequestHandler):
@@ -21,7 +34,8 @@ class SpeechHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.end_headers()
         try:
-            self.wfile.write(b'{"service":"yining-asr","version":1,"model":"base"}')
+            model = "zipformer-zh" if getattr(self.server, "streaming", None) else "base"
+            self.wfile.write(json.dumps(dict(service="yining-asr", version=1, model=model)).encode())
         except ConnectionError:
             return
 
@@ -41,13 +55,20 @@ class SpeechHandler(BaseHTTPRequestHandler):
             return self.send_error(400, "Invalid audio")
         audio = io.BytesIO(body)
         partial = self.headers.get("X-Yining-Partial") == "1"
+        utterance = self.headers.get("X-Yining-Utterance", "")
+        if utterance and not re.fullmatch("[0-9a-fA-F]{32}", utterance):
+            return self.send_error(400, "Invalid utterance id")
         try:
             # Never queue stale intermediate decodes behind an in-flight clip.
             # One decoder bounds CPU usage, including when a preview client disconnects.
             text = ""
             if self.decoder.acquire(blocking=not partial):
                 try:
-                    text = recognize(self.server.model, audio, partial=partial)
+                    streaming = getattr(self.server, "streaming", None)
+                    if streaming:
+                        text = streaming.transcribe(audio, utterance, partial)
+                    else:
+                        text = recognize(self.server.model, audio, partial=partial)
                 finally:
                     self.decoder.release()
         except Exception as error:
@@ -119,6 +140,8 @@ def load_model():
 
 
 def main():
+    import mandarin_stream
+    streaming = mandarin_stream.load() if mandarin_stream.installed() else None
     if sys.argv[1:] == ["--stdin-pcm"]:
         # Authoring stays independent of game service lifetime and port ownership.
         pcm = sys.stdin.buffer.read(1_600_001)
@@ -129,18 +152,27 @@ def main():
             stream.setparams((1, 2, 16000, 0, "NONE", ""))
             stream.writeframes(pcm)
         audio.seek(0)
-        print(json.dumps({"text": recognize(load_model(), audio)}))
+        text = streaming.transcribe(audio, "", False) if streaming else recognize(load_model(), audio)
+        print(json.dumps({"text": text}))
         return
-    with ThreadingHTTPServer(("127.0.0.1", 8766), SpeechHandler) as server:
-        server.model = load_model()
-        # Initialise the decoder and VAD before reporting readiness. The first
-        # microphone request should not pay for lazy model initialisation.
-        import numpy as np
-        silence = np.zeros(8000, dtype=np.float32)
-        warm, _ = server.model.transcribe(silence, language="zh", temperature=0.0,
-                                          beam_size=1, max_new_tokens=4)
-        list(warm)
-        recognize(server.model, silence)
+    with RecognitionServer(("127.0.0.1", 8766), SpeechHandler) as server:
+        server.streaming = streaming
+        if streaming:
+            # Pay the initial ONNX allocation before the first key press.
+            silence = io.BytesIO()
+            with wave.open(silence, "wb") as wav:
+                wav.setparams((1, 2, 16000, 0, "NONE", ""))
+                wav.writeframes(bytes(16000))
+            silence.seek(0)
+            streaming.transcribe(silence, "", False)
+        else:
+            server.model = load_model()
+            import numpy as np
+            silence = np.zeros(8000, dtype=np.float32)
+            warm, _ = server.model.transcribe(silence, language="zh", temperature=0.0,
+                                              beam_size=1, max_new_tokens=4)
+            list(warm)
+            recognize(server.model, silence)
         print("Speech recognizer ready on http://127.0.0.1:8766", flush=True)
         server.serve_forever()
 

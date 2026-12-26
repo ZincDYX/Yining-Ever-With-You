@@ -14,7 +14,10 @@ foreach ($name in $services) {
     & $exe -m pip install -r "scripts/requirements-$name.txt"
     if ($LASTEXITCODE) {throw "Failed to install $name"}
 }
-if (!(Test-Path runtime/whisper-base/model.bin)) {
+& .venv-asr/Scripts/python.exe scripts/install_mandarin.py
+if ($LASTEXITCODE) {
+    Write-Warning "Streaming model unavailable. Using Whisper base instead. Rerun setup-voice.ps1 to retry."
+    if (Test-Path runtime/whisper-base/model.bin) { return }
     & .venv-asr/Scripts/python.exe -c "from faster_whisper import WhisperModel; WhisperModel('base',device='cpu',compute_type='int8')"
     if ($LASTEXITCODE) {throw 'Whisper model download failed'}
 }

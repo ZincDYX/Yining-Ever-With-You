@@ -81,7 +81,13 @@ class Services:
         provider.local_revision = not provider.key and provider.output == "json_schema"
 
     def speech(self):
-        self.ensure(8766, "health", lambda data: data["service"] == "yining-asr" and data["version"] == 1,
+        from mandarin_stream import installed
+        streaming = installed()
+        def ready(data):
+            return (data["service"] == "yining-asr" and data["version"] == 1 and
+                    (not streaming or data.get("model") == "zipformer-zh"))
+
+        self.ensure(8766, "health", ready,
                     [ASR, ROOT / "scripts/yining_asr.py"], {},
                     "语音识别未就绪。请先运行 scripts/setup-voice.ps1，或取消麦克风选项用 T 输入。")
 

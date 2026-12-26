@@ -115,7 +115,7 @@ class Window:
         self.clear_btn.pack(anchor="w", pady=(3, 0))
         self.line()
         voices = self.row()
-        self.checkbox(voices, "按住 V 说话 · 本地 Whisper", self.mic).pack(side="left")
+        self.checkbox(voices, "按住 V 说话 · 本地中文识别", self.mic).pack(side="left")
         self.checkbox(voices, "Azure 云端朗读" if self.azure else "本地语音 · 离线", self.audio).pack(side="right")
         self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
