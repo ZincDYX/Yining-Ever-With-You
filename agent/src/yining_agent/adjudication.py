@@ -65,13 +65,20 @@ class SpeechAudit(Data):
     answers: list[str] = Field(max_length=6)
 
 
-INPUT = """
+RELATIONSHIP_SCOPE = """
+區分感受、意向和已發生的行為。僅表達好感或想發展的意願是 attraction，betrayal 需要本人明確承認已發生的背叛。否認或澄清不能沿用舊事件，也不能忽略本輪的新承認。
+"""
+FOCUS_SCOPE = """
+source 為 gaze 或 point 是玩家主動示意共同關注，沒有口述。以 pointing 和 objects 確認唯一可見目標，適合當下介紹且支援 inspect 時可共同查看。無法確認就留空，不授權其他操作或推測玩家偏好。
+"""
+
+INPUT = RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
 你只審玩家本輪輸入和可寫入的資訊。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
 {"event":"none","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"spans":{},"retractions":[],"coverage":true,"mind":true,"action":false}
 event 選 none/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
 只有玩家自己現在的承諾算 promise，承認失約用 breach，明確報告已完成用 fulfillment，提議現在開始做用 none，為有紀錄的傷害向以寧直接致歉用 apology。僅僅自責、承認問題或解釋責任不代表致歉。首次披露違約但沒有舊約定時仍記 breach，parent 留空。
 日常新資訊、詢問、重提、他人行為、假設、引語、同理或理解感受都不是承諾、違約或致歉。沒有新關係事件用 none。
-event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear，quote 填能證明該行為的連續原文。無事件留空。
+event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear。recipient 表示這次告知或行為影響的關係對象，不是被提及或好感指向的第三人。quote 填能證明該行為的連續原文。無事件留空。
 promise_target 只在 event 為 promise 時按玩家原話獨立識別未來約定的物件。填 objects 的唯一 id 或 comic，無關、無法識別則留空。與當下的 action 授權分開。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
 索引從 0 開始，只有一項時索引必為 0。approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。每一項 approved 都要填 subjects 與 spans，沒有核准項才留空。spans 用字串索引對應最短又能同時證明主體與值的連續玩家原文，不混用不同子句。玩家本人在原文說我就填我。subjects 將字串索引映射到原文主體，多人各自的物件資料應歸於原文中的具體擁有者或製作者，帶上身分和名字。主體和值簡繁相同視為相符。
@@ -137,7 +144,7 @@ def speech_issue(audit, line, read, eligible):
     return ""
 
 
-RELATION = """
+RELATION = RELATIONSHIP_SCOPE + """
 獨立記錄這一句帶來了什麼新資訊，不要猜測潛台詞。假設、轉述、共情、詢問、回顧已知事件填 none。
 先確定原事件 parent 和它的狀態。對於 open 的承諾，只判斷有沒有報告實際結果，履行填 fulfillment，沒有履行填 breach，沒說結果填 none。
 apology 僅當已經有 unresolved 的具體傷害，且玩家有向以寧明確表達歉意，quote 要含直接致歉的用語。敘述經過或感到自責不等於表達歉意。

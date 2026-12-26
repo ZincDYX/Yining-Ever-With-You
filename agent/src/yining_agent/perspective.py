@@ -47,6 +47,8 @@ def actor(packet):
                   scene=room, state=packet["state"], continuity=packet["continuity"],
                   evidence=views(packet["evidence"]), avoid_phrasing=packet["avoid_phrasing"],
                   earlier_player_quotes=packet["earlier"], dialogue=dialogue(packet["recent"]))
+    if packet.get("delivery"):
+        result["recent_delivery"] = packet["delivery"]
     if "objective" in packet:
         result["revision"] = packet["revision"]
         result["objective"] = packet["objective"]

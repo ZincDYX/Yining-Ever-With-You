@@ -33,6 +33,59 @@ def test_even_approved_sibling_cannot_be_assigned_another_owners_literal(spans):
         assert [m["binding"]["subject"] for m in memories(client) if m["binding"]] == ["學長小喬"]
 
 
+@pytest.mark.parametrize("owner,other,value", [
+    ("學長阿宏", "學弟阿宏", "紫蘇"), ("領隊小呈", "室友禾禾", "青梅"),
+])
+@pytest.mark.parametrize("whole", [True, False])
+def test_missing_second_candidate_cannot_extend_a_subject_to_another_clause(owner, other, value, whole):
+    text = f"{owner}喜歡桂花，{other}喜歡{value}。"
+    with app() as (client, model):
+        model.secondary = dict(subjects={"0": owner}, spans={"0": text} if whole else {})
+        trace, _, _ = ask(client, model, text, who="other",
+                          facts=[(owner, "香味", value, "add", "")])
+        assert trace["claims"] == ["unbound"]
+        assert not any(m["binding"] for m in memories(client))
+
+
+@pytest.mark.parametrize("presented", [True, False])
+def test_actor_sees_only_confirmed_recent_delivery(presented):
+    with app() as (client, model):
+        ask(client, model, "最近課多嗎？", receipt=presented, spoken="這星期還好。")
+        ask(client, model, "我先坐一下。", spoken="嗯，那我挪一點。")
+        assert model.actor_input.get("recent_delivery", []) == (["soft"] if presented else [])
+
+
+@pytest.mark.parametrize("source", ["gaze", "point"])
+@pytest.mark.parametrize("target,age,action,authorized,reachable,ok", [
+    ("book_01", 0, "inspect", True, True, True),
+    ("lamp_01", 0, "look_at", True, True, True),
+    ("book_02", 0, "point_at", True, True, False),
+    ("book_01", 60, "inspect", True, True, False),
+    ("lamp_01", 0, "lamp_on", True, True, False),
+    ("book_01", 0, "inspect", False, True, False),
+    ("book_01", 0, "inspect", True, False, False),
+])
+def test_joint_attention_uses_visible_fresh_focus_not_verbal_confidence(
+        source, target, age, action, authorized, reachable, ok):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from yining_agent.episodes import focused_action
+
+    now = datetime.now(timezone.utc)
+    focus = "lamp_01" if target == "lamp_01" else "book_01"
+    obj = SimpleNamespace(id=focus, visible=True, state="available", actions=[action],
+                          reachable=reachable, position=(1, 0, 0))
+    world = SimpleNamespace(pointed_at=now - timedelta(seconds=age), pointed_object_id=focus,
+                            character_position=(0, 0, 0), capabilities=[action], objects=[obj])
+    req = SimpleNamespace(input=SimpleNamespace(source=source), world=world)
+    read = SimpleNamespace(action=action, target=target, confidence=.42)
+    intent = focused_action(req, read, SimpleNamespace(action=authorized), now)
+    assert bool(intent) == ok
+    if ok:
+        assert (intent.type, intent.target_id) == (action, focus)
+
+
 def test_a_single_owner_does_not_lose_all_facts_on_bad_proof():
     with app() as (client, model):
         model.secondary = dict(spans={"0": "我在做皮雕", "1": "我在做皮雕"})

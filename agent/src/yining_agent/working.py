@@ -111,6 +111,7 @@ class WorkingSet:
             rows = self._entries(req)
             rows.append(dict(id=req.turn_id, player=text[:360], proposed=plan.speech_before,
                              said="", pending=bool(plan.speech_before), cut=False,
+                             tone=getattr(getattr(plan, "speech_style", None), "tone", ""),
                              thought=decision.mind, source=req.input.source))
             key = (req.session_id, req.date_number, ACTIVE.get()[0].revision)
             self.profiles[req.profile_id] = (key, monotonic(), rows)
@@ -179,7 +180,8 @@ class WorkingSet:
                     # Extractive summary, not an assistant-generated assertion.
                     highlights.append(row["player"][:86])
             active = next((r["thought"] for r in reversed(rows) if r["thought"]), None)
-            return dict(recent=turns[::-1], earlier=highlights[::-1]), active
+            tones = [r["tone"] for r in rows if r["said"] and r["tone"] and not r["cut"]]
+            return dict(recent=turns[::-1], earlier=highlights[::-1], delivery=tones[-3:]), active
 
 
 def reflection(db, store, req, decision, consent):

@@ -6,8 +6,8 @@ from typing import Literal, NamedTuple
 from pydantic import Field, field_serializer, StrictBool, StrictInt, ValidationError
 
 from . import acting, agenda, semantic
-from .adjudication import Event
-from .contracts import Data
+from .adjudication import Event, FOCUS_SCOPE, RELATIONSHIP_SCOPE
+from .contracts import CATALOG, Data, Intent
 from .memory.facts import Claim, identity, owner_key, unique_owner
 from .memory.ledger import Assertion
 from .memory.anchors import folded, locate, preference
@@ -141,7 +141,7 @@ evidence 的主詞「我」指玩家，source 是證詞或觀察，continuity.in
 day 是第幾次見面。until 是新版本開始的日期，不含該次。不得混淆角色背景、他人轉述及玩家事實。
 只輸出一個 JSON 物件。"""
 
-READ = BOUNDARY + """
+READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
 你是場記，從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。不要代答。情緒只評估以寧。格式如下，填滿欄位。
 格式示意，實際數值與類別依資料選擇，所有鍵必填。
 {"new_facts":[],"appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
@@ -186,7 +186,12 @@ PRIVACY = BOUNDARY + """
 只輸出 {"speech":"一句口語"}。"""
 
 
-SPEAK = BOUNDARY + """
+PERFORMANCE = """
+recent_delivery 是已說完的語氣，由遠到近。結合這一刻的變化和台詞重新選擇，情緒不需要每輪重置。日常 gentle 自然帶笑，fond 親暱，bright 輕快。questioning 是想確認，clinging 是笑著試探，soft 是藏著委屈，relieved 是終於鬆口氣。
+serious 認真但仍在交談。still 是笑意突然收掉，聲音低而穩，口音變淡，停一下才開口。這是突變，並非緊張時的常態。留意試探、釋懷或自責時語氣是否已鬆動。此時不撒嬌，不拖尾音，問句用「嗎」比「嘛」自然。無須用台詞解說這些變化。
+"""
+
+SPEAK = BOUNDARY + PERFORMANCE + """
 你是沈以寧，對面的人是玩家。玩家剛說的那句話屬於對方。以寧接話時用你稱呼對方，不能代替玩家說話。
 證詞和你的生活分開。玩家原話裡的我、我的，到了你嘴裡變成你、你的。玩家擁有的、取名的、做過的事或承認的錯，永遠是對方的。
 用台灣日常口語和眼前的戀人說話。根據你此刻的在意、之前還沒解決的事、打算和對方的語氣決定怎麼接。
@@ -205,7 +210,7 @@ tone gentle/fond/soft/bright/questioning/relieved/clinging/still/serious
 face neutral/happy/angry/sad/relaxed/surprised，gesture none/nod/head_tilt/look_away，gaze player/away 或可見物件 id，
 movement stay/follow/approach/bed。"""
 
-INITIATIVE = BOUNDARY + """
+INITIATIVE = BOUNDARY + PERFORMANCE + """
 你是沈以寧。現在是房間感知回合，玩家在這一刻沒有開口，過往對話都已經結束。先選你自己想做的事，可以什麼都不說。
 根據 scene.senses 的實際位置、注視、停留、翻頁、打斷、距離和先前的反應，考慮你的情緒及還沒完成的計畫。
 這是一個決定行為的請求。每個欄位都必須填入 JSON，先決定 move 和 movement，再決定是否需要說話。
@@ -305,9 +310,21 @@ def mind(read, book, req, records, consent):
                        and read.who == "self" and req.input.source in ("text", "asr") else "none")
 
 
+def focused_action(req, read, verdict, now):
+    """A live pointer corroborates joint attention, never a claim or a device operation."""
+    from .planning import allowed
+
+    if not verdict.action or read.action not in ("inspect", "look_at", "point_at"):
+        return None
+    focus = semantic.reference(req, now)
+    if focus not in CATALOG or read.target not in ("", focus):
+        return None
+    intent = Intent(type=read.action, target_id=focus)
+    return intent if allowed(req, intent) else None
+
+
 def authorize(req, read, verdict, book, trace, consent, now):
     """Validate the input in isolation. Never consult the surface quality of a reply."""
-    from .contracts import CATALOG, Intent
     from .planning import allowed
     text = req.input.text.strip()
     sensor = req.input.source in ("ambient", "point", "gaze")
@@ -400,7 +417,9 @@ def authorize(req, read, verdict, book, trace, consent, now):
                 trace["commitment"] = decision.commitment
         if decision.event and decision.mind and consent and len(text) <= 96:
             decision.mind = decision.mind.model_copy(update={"excerpt": text})
-    if verdict.action and read.action != "none" and read.confidence >= .85:
+    if req.input.source in ("point", "gaze"):
+        decision.action = focused_action(req, read, verdict, now)
+    elif verdict.action and read.action != "none" and read.confidence >= .85:
         if read.action in ("inspect", "look_at", "point_at"):
             target = read.target or semantic.reference(req, now)
             if target in CATALOG:

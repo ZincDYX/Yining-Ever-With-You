@@ -8,6 +8,7 @@ import wave
 from threading import BoundedSemaphore
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -236,6 +237,33 @@ def test_directed_stream_negotiation_and_pre_audio_fallback(tmp_path, monkeypatc
         provider.speech_streamer = lambda *_: iter([])
         r = client.post("/v1/speech", json=body, headers=headers)
         assert r.headers["x-yining-voice"] == "kokoro"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows voice opt-in")
+@pytest.mark.parametrize("framed", [True, False])
+def test_required_voice_reports_outage_and_recovers_without_changing_speaker(tmp_path, monkeypatch, framed):
+    monkeypatch.delenv("YINING_VOICE_ENGINE", raising=False)
+    monkeypatch.setattr(speech, "installed", lambda: True)
+    monkeypatch.setattr(speech, "preload", lambda: pytest.fail("unexpected offline preload"))
+    monkeypatch.setattr(speech, "render", lambda _: pytest.fail("unexpected voice substitution"))
+    provider = MockProvider()
+    provider.require_directed_voice = True
+    provider.speech_streamer = lambda *_: iter([])
+    with TestClient(create_app(tmp_path / "db", provider=provider, local_voice=True)) as client:
+        body = dict(text="早安。", locale="zh-CN", tone="still")
+        headers = {"X-Yining-Frames": "1"} if framed else {}
+        r = client.post("/v1/speech", json=body, headers=headers)
+        assert r.status_code == 503 and r.json()["detail"] == "directed_voice_unavailable"
+
+        def disconnected(*args):
+            raise httpx.ReadTimeout("upstream timeout")
+
+        provider.speech_streamer = disconnected
+        r = client.post("/v1/speech", json=body, headers=headers)
+        assert r.status_code == 503 and r.json()["detail"] == "directed_voice_unavailable"
+        provider.speech_streamer = lambda *_: iter([bytes(960)])
+        r = client.post("/v1/speech", json=body, headers=headers)
+        assert r.status_code == 200 and r.headers["x-yining-voice"] == "directed"
 
 
 @pytest.mark.parametrize("tail", ["」", "’", "）", "……」\n", "。 🐾"])

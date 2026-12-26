@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Literal
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response, StreamingResponse
@@ -90,7 +91,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     local_voice_enabled = (os.name == "nt" or speech.installed()) and (
         os.getenv("YINING_LOCAL_VOICE") == "1" if local_voice is None else local_voice)
 
-    if local_voice_enabled and speech.installed():
+    require_directed = bool(getattr(selected, "require_directed_voice", False))
+    if local_voice_enabled and not require_directed and speech.installed():
         speech.preload()
         if (getattr(selected, "output", None) == "live"
                 and not getattr(selected, "speech_streamer", None)
@@ -124,8 +126,10 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                         audio = speech.wav(b"".join(speech.directed_chunks(streamer, body)))
                     return Response(audio, media_type="audio/wav",
                                     headers={"X-Yining-Voice": "directed"})
-                except (OSError, RuntimeError, ValueError):
+                except (OSError, RuntimeError, ValueError, httpx.HTTPError):
                     pass
+            if require_directed:
+                raise HTTPException(503, "directed_voice_unavailable")
             if speech.installed():
                 try:
                     ready = core.preview.take(body) if core.preview else None

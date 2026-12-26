@@ -44,6 +44,10 @@ def support(index, item, candidates, verdict, text):
     def local(c, s):
         return s and s in c and not (s == "我" and possessive(c))
 
+    # An omitted sibling cannot make a whole-utterance quote proof of
+    # ownership. Named subjects need an explicit local pairing.
+    if subject and subject != "我" and not any(local(c, subject) for c in parts):
+        return Support(owner, False, True)
     if parts and not any(local(c, subject) for c in parts) and all(
             any(local(c, other) and other not in literal for other in others) for c in parts):
         return Support(owner, False, True)

@@ -59,7 +59,8 @@ def snapshot(dialogue, req, trace):
                       affinity=round(state.affinity, 3), persistence=round(state.persistence, 3),
                       recent_changes=[dict(day=p.date, feeling=p.feeling.model_dump()) for p in impressions[:3]])
     packet = dict(scene=scene, state=layers(state), continuity=continuity, evidence=book.evidence,
-                  recent=history["recent"], earlier=history["earlier"], player=text, notes=consent)
+                  recent=history["recent"], earlier=history["earlier"], player=text, notes=consent,
+                  delivery=history.get("delivery", []))
     trace.update(window=len(history["recent"]), pool_size=len(book.handles), embodied=True,
                  retriever="episode_directory", agenda_size=len(book.goals), notes=consent)
     return book, packet, previous, avoid, now
