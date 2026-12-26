@@ -421,27 +421,28 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
     return read
 
 
-async def current_feeling(model, judge, packet, line, eligible, review, trace):
+async def current_feeling(model, judge, packet, line, eligible, trace):
     pending = {k: v for k, v in eligible.items() if v.get("event") and v.get("status") == "unresolved"}
     if not pending:
         return None
     view = dict(player=packet["player"], state=packet["state"], pending=perspective.views(pending))
-    direct = review.grounded == "present" and review.speech == "ok" and set(line.refs) <= pending.keys()
-    trace["feeling_route"] = "review" if direct else "redraft"
+    trace["feeling_route"] = "redraft"
     try:
-        if not direct:
-            # Never approve a disputed utterance by relaxing its original
-            # verdict. Discard it and expose only confirmed emotional context.
-            response = await asyncio.wait_for(request(
-                model, episodes.BOUNDARY + adjudication.FEELING_DRAFT, view, 145), timeout=3.)
-            draft = adjudication.FeelingDraft.model_validate_json(response)
-            if (draft.event_ref not in pending or not draft.speech.strip() or not acting.safe_text(draft.speech)
-                    or norm(draft.speech) == norm(packet["player"])):
-                return None
-            line = line.model_copy(update=dict(speech=draft.speech, refs=[draft.event_ref], gesture="none"))
+        # Never approve a disputed utterance by relaxing its original
+        # verdict. Discard it and expose only confirmed emotional context.
+        response = await asyncio.wait_for(request(
+            model, episodes.BOUNDARY + adjudication.FEELING_DRAFT, view, 145), timeout=3.)
+        draft = adjudication.FeelingDraft.model_validate_json(response)
+        if (draft.event_ref not in pending or not draft.speech.strip() or not acting.safe_text(draft.speech)
+                or norm(draft.speech) == norm(packet["player"])):
+            return None
+        line = line.model_copy(update=dict(speech=draft.speech, refs=[draft.event_ref], gesture="none"))
         vote = await asyncio.wait_for(audit(
             judge, adjudication.FEELING_REVIEW, dict(view, speech=line.speech), adjudication.FeelingReview,
             trace, "feeling_review_ms"), timeout=3.)
+        trace["feeling_review"] = dict(purpose=vote.purpose, stance=vote.stance,
+                                       subject_match=vote.event_ref == draft.event_ref,
+                                       verbatim=vote.quote == line.speech, consistent=vote.consistent)
         valid = vote.confirms(line, pending)
     except RECOVERY_ERRORS:
         valid = False
@@ -568,7 +569,7 @@ async def run(dialogue, req, trace, confirmed):
                 and read.action == "none" and not decision.action and not line.task and line.move == "speak"
                 and verdict.roles == "aligned" and not verdict.execution and verdict.request == "none"
                 and verdict.speech in ("ok", "unsupported")):
-            revised = await current_feeling(model, judge, packet, line, scope.allowed, verdict, trace)
+            revised = await current_feeling(model, judge, packet, line, scope.allowed, trace)
             if (revised and not checked_references(revised, read, book, packet, scope)
                     and scope.required.issubset(revised.refs) and not working.repeated(revised.speech, previous)):
                 line, ticket, issue = revised, None, ""

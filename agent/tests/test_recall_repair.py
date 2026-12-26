@@ -117,6 +117,9 @@ def test_present_affect_review_is_narrow_and_independent(override, ok):
 
         async def adjudicate(job):
             system, packet = [m["content"] for m in job["messages"]]
+            if system.startswith(episodes.BOUNDARY + adjudication.FEELING_DRAFT):
+                data = json.loads(packet)
+                return json.dumps(dict(event_ref=next(iter(data["pending"])), speech=answer))
             if system.startswith(episodes.BOUNDARY + adjudication.FEELING_REVIEW):
                 payload = json.loads(packet)
                 seen.append(payload)
@@ -132,7 +135,7 @@ def test_present_affect_review_is_narrow_and_independent(override, ok):
                                who="question", recall=True, spoken=answer, grounded="present")
         assert len(seen) == 1 and trace["feeling_verified"] is ok
         assert (frames[-1]["speech_before"] == answer) is ok
-        assert not frames[-1]["actions"] and not frames[-1]["memory_refs"]
+        assert not frames[-1]["actions"] and bool(frames[-1]["memory_refs"]) is ok
         assert not trace["error"] if ok else trace["error"] == "review_unsupported"
 
 

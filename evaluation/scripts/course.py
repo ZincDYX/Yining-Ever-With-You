@@ -32,7 +32,7 @@ from yining_agent.providers import configured_provider
 PROFILE = "unity_probe"
 PORT = 18765
 BUILD = ROOT / "runtime/Windows"
-TRACES = ("feeling_route", "feeling_verified", "feeling_review_ms", "claim_scopes", "gesture_confirmed", "intent_review_ms", "requested_action", "action_authorized", "review_ground", "review_request", "action_check",
+TRACES = ("feeling_review", "feeling_route", "feeling_verified", "feeling_review_ms", "claim_scopes", "gesture_confirmed", "intent_review_ms", "requested_action", "action_authorized", "review_ground", "review_request", "action_check",
           "abstention_verified", "evidence_free_repair", "stance_review_ms", "phase", "error", "flow", "window", "pool_size", "claims", "fact_results", "input_scope",
           "event_check", "story_event", "relationship_delta", "operation", "confirmed_input",
           "constraint", "retrieval_ms", "interpret_ms", "verify_ms", "input_review_ms", "response_ms",
