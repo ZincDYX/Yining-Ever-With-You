@@ -104,13 +104,18 @@ async def read_input(model, packet, trace, review, recovery=""):
             trace["interpret_ms"] = elapsed(started)
             return result
         except ValueError as exc:
-            if attempt:
-                raise ValueError("invalid_reading") from None
             loc = (exc.errors(include_input=False, include_context=False, include_url=False)[0]["loc"]
                    if isinstance(exc, ValidationError) else ())
             field = loc[0] if loc and loc[0] in episodes.Reading.model_fields else "structure"
+            if attempt:
+                trace["reading_failed_field"] = field
+                raise ValueError("invalid_reading") from None
             trace["reading_retry_field"] = field
             system = episodes.READ + f"\n從原文重新獨立解讀，留意 {field} 的格式，所有欄位都要有。"
+            axes = {"appraisal": episodes.AppraisalFields, "feeling": episodes.AffectFields}
+            if field in axes:
+                names = "、".join(axes[field]._fields)
+                system += f"\n{field} 必須是 JSON 物件，包含且只包含 {names}。每一項填整數，不用機率、文字或空值。"
 
 
 async def perform(provider, packet, trace, review):

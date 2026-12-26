@@ -109,6 +109,58 @@ def test_gaze_requires_fresh_visible_pointer():
     assert not room_topic(TurnRequest.model_validate(req), now)
 
 
+@pytest.mark.parametrize("source", ["asr", "text"])
+def test_live_pointer_reveals_the_same_canon_after_release_and_restart(source, monkeypatch, tmp_path):
+    def pointed():
+        req = body()
+        req["world"]["objects"].append(dict(id="shelf_cat", name="紅項圈貓玩偶", position=[0, 1, 0], actions=[]))
+        req["world"].update(pointed_at=datetime.now(timezone.utc).isoformat(), pointed_object_id="shelf_cat")
+        return req
+
+    path = tmp_path / "pointer.sqlite"
+    with scene.app(path) as (client, stage):
+        monkeypatch.setattr(scene, "body", pointed)
+        scene.ask(client, stage, "這個怎麼在妳這裡？", source=source, who="question")
+        assert any(o.get("first_sight") and o["keepsake"] for o in stage.packet["objects"])
+        items = [m for m in scene.memories(client) if m["value"] == "shelf_cat"]
+        assert [m["key"] for m in items] == ["point"]
+        scene.command(client, 1, "end")
+    monkeypatch.setattr(scene, "body", body)
+    with scene.app(path, day=2) as (client, stage):
+        scene.ask(client, stage, "那你為什麼留下來？", day=2, who="question")
+        prop = next(o for o in stage.packet["objects"] if o["id"] == "shelf_cat")
+        assert not prop["first_sight"] and not prop["visible"] and prop["keepsake"]
+
+
+@pytest.mark.parametrize("age,visible", [(30, True), (0, False)])
+def test_voice_cannot_reveal_hidden_or_expired_target(age, visible):
+    from datetime import timedelta
+    from yining_agent.semantic import scene as room_view
+
+    now = datetime.now(timezone.utc)
+    req = body()
+    req.update(input=dict(text="这个呢？", source="asr"), date_number=1)
+    req["world"]["objects"].append(dict(id="shelf_cat", name="貓玩偶", position=[0, 1, 0],
+                                         visible=visible, actions=[]))
+    req["world"].update(pointed_at=now - timedelta(seconds=age), pointed_object_id="shelf_cat")
+    request = TurnRequest.model_validate(req)
+    assert not room_topic(request, now)
+    assert not any(o.get("keepsake") for o in room_view(request, [], now)["objects"])
+
+
+def test_gesture_and_spoken_question_have_distinct_receipts(monkeypatch):
+    def two_cues():
+        req = body()
+        req["world"].update(pointed_object_id="tea_oolong", pointed_at=datetime.now(timezone.utc).isoformat())
+        return req
+
+    with scene.app() as (client, stage):
+        monkeypatch.setattr(scene, "body", two_cues)
+        scene.ask(client, stage, "那紅茶呢？", source="asr", who="question")
+        events = {(m["key"], m["value"]) for m in scene.memories(client) if m["kind"] == "episode"}
+        assert ("point", "tea_oolong") in events and ("asked_about", "tea_black") in events
+
+
 def test_directed_pronunciation_does_not_change_subtitles():
     line = SimpleNamespace(text="有點驚訝。", tone="gentle")
     assert _perform(lambda text, instruction: text, line) == "有點惊亚。"

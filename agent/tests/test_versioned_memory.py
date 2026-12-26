@@ -133,6 +133,10 @@ def test_named_and_legacy_psychology_decode_to_identical_values():
     original = episodes.decode(json.dumps(raw), {})
     packet = original.model_dump(mode="json")
     packet["appraisal"]["certainty"] = "3"
+    packet["appraisal"]["agency"] = 1.0
+    packet["feeling"]["anxiety"] = -1.0
+    raw["appraisal"][0] = 5.0
+    assert episodes.decode(json.dumps(raw), {}) == original
     assert episodes.decode(json.dumps(packet), {}) == original
 
 

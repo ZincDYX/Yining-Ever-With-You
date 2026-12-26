@@ -76,6 +76,7 @@ class Decision:
     accepted: tuple = ()
     outcomes: tuple[str, ...] = ()
     room_topic: tuple[str, str, str] | None = None
+    room_pointer: tuple[str, str, str] | None = None
     embodied: bool = False
     event: str | None = None
     prior: MemoryRecord | None = None
@@ -125,11 +126,14 @@ def room_topic(req, now, question=False):
     if senses.handed in names:
         target = senses.handed
         return "handed", target, "玩家把" + names[target] + "遞給以寧，以寧接到了"
-    if req.input.source in ("point", "gaze"):
+    # Unity can attach a controller selection to speech or typed text. A
+    # physical selection is evidence even if the utterance only says "this".
+    if not question and req.input.source in ("point", "gaze", "asr", "text"):
         target = reference(req, now)
         if target in visible and target in names:
-            verb = "注視" if req.input.source == "gaze" else "指向"
-            return req.input.source, target, "玩家" + verb + "了" + names[target]
+            if req.input.source == "gaze":
+                return "gaze", target, "玩家注視了" + names[target]
+            return "point", target, "玩家指向了" + names[target]
     elif question and req.input.source in ("text", "asr"):
         text = folded(req.input.text).casefold()
         matches = []

@@ -295,7 +295,8 @@ class MemoryStore(Database):
     def record_topic(self, db, req, topic):
         """A mention cannot satisfy a commitment, issue a receipt or certify a story as heard."""
         key, target, content = topic
-        ref = json.dumps([req.session_id, req.turn_id])
+        # A confirmed question and a simultaneous gesture are distinct facts.
+        ref = json.dumps([req.session_id, req.turn_id, key])
         if _receipt(db, req.profile_id, "topic", ref):
             return
         now = self.now()
