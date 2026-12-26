@@ -40,7 +40,7 @@ namespace Yining
 
         void Update()
         {
-            if (!done && Time.realtimeSinceStartup - started > (FullVoice && (phase == "dates" || phase == "slots") ? 155 : 110)) Finish(3, "watchdog");
+            if (!done && Time.realtimeSinceStartup - started > (FullVoice && (phase is "dates" or "slots" or "finale") ? 155 : 110)) Finish(3, "watchdog");
         }
 
         void Finish(int code, string result)
@@ -529,6 +529,9 @@ namespace Yining
             Require(room && room.Interact(client.World.Pick(ray), ray), "click to pick up");
             yield return new WaitForSecondsRealtime(1.2f);
             Require(room.Owner == WHRoomInteraction.Holder.Player, "pickup " + room.LastResult);
+            var capsule = view.GetComponentInParent<CharacterController>();
+            var collider = tea.GetComponent<BoxCollider>();
+            Require(Physics.GetIgnoreCollision(capsule, collider), "own collider blocks player");
             var head = client.Room.Head;
             Require(client.Room.Seated, "expected seated companion");
             Vector3 destination = client.Room.Position + Vector3.left * .87f + Vector3.up * 1.47f + Vector3.forward * .29f;
@@ -551,9 +554,15 @@ namespace Yining
             Capture("live-sip");
             yield return new WaitForSecondsRealtime(1.65f);
             Require(room.Owner == WHRoomInteraction.Holder.Yining, "lost grip");
-            Require(client.LastInitiative == "speak" && !client.SubtitleOnly, "handoff response " + client.LastInitiative);
+            bool responded = client.LastInitiative == "speak" && !client.SubtitleOnly;
+            Require(client.Submit("站起来"), "stand carrying");
+            while (client.Busy) yield return null;
+            Require(!client.Room.Seated && room.Owner == WHRoomInteraction.Holder.Yining, "stand with cup " + room.LastResult);
+            Capture("carry-stand");
             room.ResetLab();
+            Require(!Physics.GetIgnoreCollision(capsule, collider), "prop collision not restored");
             view.SetPositionAndRotation(original.position, original.rotation);
+            Require(responded, "handoff response");
             Debug.Log("YINING_LIVE_HANDOFF seated with speech");
 
             var bass = client.World.Find("bass");
@@ -571,6 +580,56 @@ namespace Yining
             Capture("live-gaze");
             view.SetPositionAndRotation(original.position, original.rotation);
             Debug.Log("YINING_LIVE_GAZE bass dwell with speech");
+        }
+
+        IEnumerator FinaleChecks(DialogueView ui)
+        {
+            var eye = Camera.main.transform;
+            var initial = new Pose(eye.position, eye.rotation);
+            var cat = client.World.Find("shelf_cat");
+            Require(cat, "shelf keepsake missing");
+            var group = cat.transform.parent;
+            var chair = group.TransformPoint(new Vector3(-1.30f,.67f,-1.64f));
+            eye.position = chair + new Vector3(.63f,.46f,.95f);
+            eye.LookAt(chair);
+            yield return null;
+            Capture("coat");
+            var center = cat.LookPoint.position;
+            eye.position = center + group.forward*.83f + Vector3.up*.18f + Vector3.forward*.33f;
+            eye.LookAt(center);
+            yield return null;
+            var ray = new Ray(eye.position, eye.forward);
+            Require(client.World.Pick(ray) == cat, "shelf ray");
+            Require(client.Attend(cat.Id, true), "point at cat");
+            while (client.Busy) yield return null;
+            Capture("lost-cat");
+            Require(client.Error == "" && client.Provider.StartsWith("chat:") && !string.IsNullOrEmpty(client.Subtitle)
+                    && (!FullVoice || !client.SubtitleOnly), "cat feedback");
+            eye.SetPositionAndRotation(initial.position, initial.rotation);
+            foreach (var line in new[] { "原来是你捡到的？你为什么没还我？", "我其实出轨了。", "我想跟你分手。" })
+            {
+                Require(client.Submit(line), "send dialogue");
+                while (client.Busy) yield return null;
+                Debug.Log($"YINING_FINALE answer={!string.IsNullOrEmpty(client.Subtitle)} voice={!client.SubtitleOnly} error={client.Error.Length}");
+            }
+            ui.AskEnd();
+            var end = ui.Advance();
+            while (!end.IsCompleted) yield return null;
+            Require(client.Date.cinematic && ui.InFinale, "ending " + client.Date.ending);
+            bool walked = false;
+            int frame = 0;
+            float rendered = 0;
+            var nav = client.Character.GetComponent<YiningNavigationController>();
+            while (ui.InFinale)
+            {
+                if (nav.IsMoving) walked = true;
+                rendered += Mathf.Min(Time.unscaledDeltaTime,.075f);
+                if (rendered > 1f + frame*.47f)
+                    Capture("finale-" + frame++);
+                yield return null;
+            }
+            Capture("kept");
+            Require(walked && ui.OnCover && client.Date.phase == "finished", "missing approach or title");
         }
 
         IEnumerator SaveChecks()
@@ -679,7 +738,7 @@ namespace Yining
                 yield return SaveChecks();
                 yield break;
             }
-            if (phase is "room" or "roomchat" or "desktop")
+            if (phase is "room" or "roomchat" or "desktop" or "finale")
             {
                 var ui = FindAnyObjectByType<DialogueView>();
                 var visitor = FindAnyObjectByType<YiningPlayer>();
@@ -706,6 +765,11 @@ namespace Yining
                 var hips = actor.GetComponent<Animator>().GetBoneTransform(HumanBodyBones.Hips);
                 Debug.Log($"YINING_BED hip={hips.position:F3} root={actor.transform.position:F3}");
                 Require(Mathf.Abs(hips.position.y - .673f) < .045f, "hip placement");
+                if (phase == "finale")
+                {
+                    yield return FinaleChecks(ui);
+                    yield break;
+                }
                 if (phase == "desktop")
                 {
                     yield return DesktopChecks(actor);

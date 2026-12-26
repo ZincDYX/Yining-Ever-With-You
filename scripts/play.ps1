@@ -1,4 +1,4 @@
-param([switch]$XR, [switch]$Sim, [switch]$StickTravel, [switch]$LocalVoice, [switch]$AzureVoice, [switch]$NoAgent)
+param([switch]$XR, [switch]$Sim, [switch]$StickTravel, [switch]$RoomScaleOnly, [switch]$LocalVoice, [switch]$AzureVoice, [switch]$NoAgent)
 $ErrorActionPreference="Stop"
 
 function Assert-YiningAutoMode {
@@ -51,7 +51,8 @@ if ($LocalVoice -and $AzureVoice) {throw "Choose one voice"}
 $flags=@()
 if ($StickTravel -and !$XR) {throw "Use -StickTravel with -XR"}
 if ($XR) {$flags+="--xr"}
-if ($StickTravel) {$flags+="--stick-travel"}
+if ($RoomScaleOnly -and (!$XR -or $StickTravel)) {throw "Use -RoomScaleOnly with -XR and without -StickTravel"}
+if ($RoomScaleOnly) {$flags+="--room-scale-only"}
 if ($Sim) {$flags+="--xr-sim"}
 if ($AzureVoice) {$flags+="--azure-voice"}
 if (!$NoAgent) {

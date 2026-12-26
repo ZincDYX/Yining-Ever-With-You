@@ -21,7 +21,7 @@ namespace Yining
         Quaternion spawnRotation, look;
         float pitch;
         float deviceHeight;
-        bool trigger, grip, snap, menu, sim, hardware;
+        bool trigger, grip, snap, menu, seatClick, sim, hardware;
         string watching;
         public string Seat { get; private set; } = "standing";
         bool movementProbe;
@@ -466,7 +466,8 @@ namespace Yining
             Color color = uiHit ? new Color(1f,.72f,.12f) :
                 item ? new Color(.12f,1f,.3f) : new Color(.08f,.83f,1f);
             WHShowRay(ray, length, color);
-            ui.WHAimHint(uiHit ? "介面" : blocked ? "請關閉選單或輸入框" : item ? item.Label : "未瞄準物品");
+            ui.WHAimHint(uiHit ? "介面" : blocked ? null : client.PlayerCarrying ? "左扳機遞出 · A 放回" :
+                item ? item.Label + (WHRoomInteraction.Portable(item.Id) ? "  ·  A 拿取" : "  ·  扳機看看") : null);
             whGrabFrame = Time.frameCount;
             whGrabId = item ? item.Id : "";
             if (click && !uiHit && !blocked) Choose(item);
@@ -532,7 +533,21 @@ namespace Yining
                 bool rightOK = InputDevices.GetDeviceAtXRNode(XRNode.RightHand).isValid;
                 Debug.Log($"[WH/XR] rot={rotOK} pos={posOK} yaw={view.transform.localEulerAngles.y:F1} center={center.isValid} head={head.isValid} L={left.isValid} R={rightOK}");
             }
-            left.TryGetFeatureValue(CommonUsages.primary2DAxis, out var stick);
+            left.TryGetFeatureValue(CommonUsages.primary2DAxisClick, out var seatedButton);
+            if (seatedButton && !seatClick && !ui.BlocksMovement)
+            {
+                if (Seated) Stand();
+                else
+                {
+                    Vector3 headPos = view.transform.position;
+                    var bed = Vector3.ProjectOnPlane(headPos - new Vector3(.897f, 0, -1.344f), Vector3.up);
+                    var chair = Vector3.ProjectOnPlane(headPos - new Vector3(-1.043f, 0, -.642f), Vector3.up);
+                    Sit(bed.sqrMagnitude < chair.sqrMagnitude ? "bed" : "chair");
+                }
+            }
+            seatClick = seatedButton;
+            var hand = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
+            hand.TryGetFeatureValue(CommonUsages.primary2DAxis, out var stick);
             if (Mathf.Abs(stick.x) > .75f && !snap && !ui.BlocksMovement)
             {
                 transform.RotateAround(view.transform.position, Vector3.up, 30 * Mathf.Sign(stick.x));
@@ -542,7 +557,6 @@ namespace Yining
             left.TryGetFeatureValue(CommonUsages.primaryButton, out var opening);
             if (opening && !menu) ui.ToggleMenu();
             menu = opening;
-            var hand = InputDevices.GetDeviceAtXRNode(XRNode.RightHand);
             if (!hand.isValid || (hand.TryGetFeatureValue(CommonUsages.isTracked, out var hasPose) && !hasPose))
             {
                 if (grip) client.CancelTurn();

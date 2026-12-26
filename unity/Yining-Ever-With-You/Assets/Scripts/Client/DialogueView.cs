@@ -21,6 +21,7 @@ namespace Yining
         Text chapter, dateTitle, dateCopy, dateNote, dayLabel, dateActionText, secondaryText;
         Button primary, secondary, finish;
         bool endingPrompt;
+        internal bool InFinale { get; private set; }
         public bool OnCover => dateScreen && dateScreen.gameObject.activeSelf;
         public bool CanAttend => Ready && !BlocksMovement && !drawer.gameObject.activeSelf && !client.Busy && input.text.Length == 0 &&
             client.State != DialogueState.Review && (!debug || !debug.gameObject.activeSelf);
@@ -80,7 +81,7 @@ namespace Yining
         public bool TextFocused => Ready && (input.isFocused || chatEditor.Editing || correctionEditor.Editing || nickname.isFocused || nameEditor.Editing || edit.isFocused);
 
         public bool Ready { get; private set; }
-        bool Modal => OnCover || memory.gameObject.activeSelf || pause.gameObject.activeSelf;
+        bool Modal => InFinale || OnCover || memory.gameObject.activeSelf || pause.gameObject.activeSelf;
         public bool BlocksMovement => Ready && (TextFocused || Modal);
 
         public void Initialize(YiningClient coordinator, YiningPlayer rig, Camera camera)
@@ -456,7 +457,7 @@ namespace Yining
             chapter.text = $"DATE   {client.Date.day:00}    /    道別";
             dateTitle.text = "今天就到這裡？";
             dateCopy.text = "以寧會記得你們一起做過的事，也會帶著今天的感受，和你道別。";
-            dateNote.text = "結束後會保存今天的結局。";
+            dateNote.text = "結束後會保存今天的結局。部分結局含突發驚嚇與持刀畫面。";
             dateActionText.text = "結束今天";
             secondaryText.text = "再待一下";
         }
@@ -508,8 +509,33 @@ namespace Yining
             ProfileStep(false);
             endingPrompt = false;
             if (command == "") client.Room?.ResumeVisit(client.Date.day);
-            if (command == "end") ShowDate();
+            if (command == "end" && client.Date.cinematic)
+                StartCoroutine(PlayFinale());
+            else if (command == "end") ShowDate();
             else Cover(false);
+        }
+
+        System.Collections.IEnumerator PlayFinale()
+        {
+            InFinale = true;
+            dateScreen.gameObject.SetActive(false);
+            chat.gameObject.SetActive(false);
+            cursor.gameObject.SetActive(false);
+            try
+            {
+                yield return BedroomFinale.Play(view, controls, client.Character);
+            }
+            finally
+            {
+                InFinale = false;
+                if (this && cursor)
+                {
+                    cursor.gameObject.SetActive(true);
+                    Cover(true);
+                    ShowDate();
+                    if (hardware) SetPanelPose();
+                }
+            }
         }
 
         void Secondary()
@@ -542,8 +568,8 @@ namespace Yining
             controllerHelp = Rect(pause, "Controllers", 0, 43, 628, 172);
             HelpRow(controllerHelp, -166, 65, "右扳機", "指向物品或選擇按鈕", true);
             HelpRow(controllerHelp, -166, 22, "右握把", "按住說話，放開後用扳機送出或重錄", true);
-            HelpRow(controllerHelp, -166, -21, "左搖桿", "左右撥動轉向", true);
-            HelpRow(controllerHelp, -166, -64, "左主鍵", "開關選單，或合上手記", true);
+            HelpRow(controllerHelp, -166, -21, "左搖桿", "往前後左右移動，按下坐下或起身", true);
+            HelpRow(controllerHelp, -166, -64, "右搖桿", "左右撥動轉 30°　左主鍵 X 開關選單", true);
             Btn(pause, "繼續約會", -240, -94, 148, Plum, ToggleMenu);
             Btn(pause, "翻開手記", -80, -94, 148, Sea, () => { ToggleMenu(); ToggleMemory(); });
             Btn(pause, "重設存檔", 80, -94, 148, Blush, () => _ = ResetSave());
@@ -665,6 +691,7 @@ namespace Yining
 
         public void ToggleMenu()
         {
+            if (InFinale) return;
             if (OnCover) { if (endingPrompt || Browsing || ChoosingProfile) Secondary(); return; }
             if (memory.gameObject.activeSelf) { ToggleMemory(); return; }
             if (debug) debug.gameObject.SetActive(false);
@@ -673,7 +700,7 @@ namespace Yining
             CloseManuscript();
             resetPending = false;
             ShowControls();
-            menuMessage.text = hardware ? "右手指向物品，按 A 拿起或接過，左扳機遞給以寧。" :
+            menuMessage.text = hardware ? "A 拿取或放回　左扳機遞給她　B 復位　Y 邀她走動" :
                 "注視聽介紹。點書或飲料拿起，走近點以寧遞給她，點別處放回。";
             if (controls.Notice != "") menuMessage.text += "\n" + controls.Notice;
             pause.gameObject.SetActive(!pause.gameObject.activeSelf);
@@ -808,7 +835,7 @@ namespace Yining
 
         void LateUpdate()
         {
-            if (!Ready) return;
+            if (!Ready || InFinale) return;
             UpdateMind();
             chat.gameObject.SetActive(!Modal);
             backdrop.gameObject.SetActive(!hardware && (memory.gameObject.activeSelf || pause.gameObject.activeSelf));
@@ -829,7 +856,7 @@ namespace Yining
                 lastSent = "";
             }
             if (!client.Busy && !failed && !review) lastSent = "";
-            inputHint.text = hardware ? "按住右握把說話，鬆開後確認" : "V 說話   ·   T 打字   ·   F4 換麥克風";
+            inputHint.text = hardware ? "左搖桿走　右搖桿轉　右握把說話　X 說明" : "V 說話   ·   T 打字   ·   F4 換麥克風";
             if (review && previousReview && !TextFocused && !Modal && Keyboard.current?.enterKey.wasPressedThisFrame == true)
                 Submit();
             previousReview = review;
@@ -949,7 +976,7 @@ namespace Yining
             if (whLastAim == label) return;
             whLastAim = label;
             whAimText.transform.parent.gameObject.SetActive(true);
-            whAimText.text = "瞄準  " + label;
+            whAimText.text = label;
         }
 
         public bool PointAtUI(Ray ray, bool click) => PointAtUI(ray, click, out _);

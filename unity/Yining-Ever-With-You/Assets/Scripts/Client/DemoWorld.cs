@@ -149,6 +149,9 @@ namespace Yining
                 }
                 Detail("Bedding", "cat_cushion", "黑白貓抱枕", new(1.107f,.92f,-1.8f), new(.43f,.49f,.33f));
                 Detail("Shell", "bass", "電貝斯", new(-.711f,.65f,-1.739f), new(.31f,1.07f,.13f));
+                // The single Bookcase collision volume fills the shelf recesses.
+                // Project the toy's silhouette onto its open face, not behind that wall.
+                Detail("Study", "shelf_cat", "紅項圈貓玩偶", new(.014f,1.262f,-2.18f), new(.222f,.29f,.045f));
                 Detail("Study", "comic", "漫畫草稿", new(-1.368f,.80f,-1.957f), new(.30f,.042f,.19f));
                 items = observed.ToArray();
             }

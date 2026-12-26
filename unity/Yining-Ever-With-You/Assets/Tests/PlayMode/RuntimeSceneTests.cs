@@ -139,6 +139,23 @@ namespace Yining.Tests
         }
 
         [UnityTest]
+        public IEnumerator StickTravelFollowsHeadYawWithoutMovingVertically()
+        {
+            yield return SceneManager.LoadSceneAsync("YiningDemo");
+            yield return null;
+            var travel = ComponentNamed("WHPlayerTravel");
+            var method = travel.GetType().GetMethod("TravelVector");
+            Vector3 Step(Vector2 stick, Vector3 forward) =>
+                (Vector3)method.Invoke(null, new object[] { stick, forward, Vector3.forward });
+            Assert.That(Step(new Vector2(.13f, .12f), Vector3.forward), Is.EqualTo(Vector3.zero));
+            Assert.That(Step(Vector2.right, Vector3.right), Is.EqualTo(Vector3.back));
+            Assert.That(Step(Vector2.up, Vector3.down), Is.EqualTo(Vector3.forward));
+            var diagonal = Step(Vector2.one, new Vector3(1,-1,0));
+            Assert.That(diagonal.magnitude, Is.EqualTo(1).Within(.001f));
+            Assert.That(diagonal.y, Is.Zero);
+        }
+
+        [UnityTest]
         public IEnumerator ColdLookDoesNotSmileAndClearsOnInterruption()
         {
             yield return SceneManager.LoadSceneAsync("YiningDemo");

@@ -5,7 +5,7 @@ using UnityEngine;
 namespace Yining
 {
     // A named subasset per movable group keeps the prefab editable without storing binary meshes.
-    [ScriptedImporter(3, "yiningroom")]
+    [ScriptedImporter(5, "yiningroom")]
     public sealed class BedroomImporter : ScriptedImporter
     {
         public override void OnImportAsset(AssetImportContext ctx)

@@ -107,6 +107,8 @@ namespace Yining
                 "held_by_yining" or "awaiting_receive" or "use_G_to_receive" => $"以寧拿著物品。靠近並對準它，按 {take} 接過。",
                 "stand_up_first" or "too_far_use_1_for_table" => "靠近以寧再遞給她。",
                 "bring_hand_closer" or "move_item_toward_yining" => "再靠近一點，讓手碰得到物品。",
+                "motion_blocked" => "手上的東西碰到了，稍微挪一下。",
+                "hold_item_steady" => "等手裡的東西穩住再遞給她。",
                 "step_back" => "太近了，稍微退一步。",
                 "occluded" or "unavailable" => "請靠近物品，確認中間沒有遮擋。",
                 "offering" => "正在遞給以寧…",
@@ -375,7 +377,30 @@ namespace Yining
             client && client.Date?.phase == "playing" && !commandRunning && !reaching && !lifting;
         internal bool Holding => item;
         internal bool ControlsBody => OwnsArm || commandRunning || walking;
+        internal bool TravelLocked => reaching || lifting || commandRunning || walking || (armOwned && !Carrying);
+        internal bool IsCarried(Collider hit) => box && hit == box;
         bool commandRunning;
+        CharacterController capsule;
+        float reachLostAt;
+
+        // Keep world and selection queries active. Only the player's own capsule
+        // must never collide with a prop swept towards the camera or the wrist.
+        void BindProp(RoomItem selected, BoxCollider shape)
+        {
+            item = selected;
+            box = shape;
+            original = item.transform.position;
+            orientation = item.transform.rotation;
+            xrAtPick = rig.Hardware;
+            capsule = GetComponent<CharacterController>();
+            SyncCollision();
+        }
+
+        void SyncCollision()
+        {
+            if (box && capsule && capsule.enabled && !Physics.GetIgnoreCollision(capsule, box))
+                Physics.IgnoreCollision(capsule, box, true);
+        }
         bool Carrying => item && box && Owner == Holder.Yining && armOwned && !reaching;
         internal void Observe(Senses senses, string handed)
         {
@@ -386,7 +411,7 @@ namespace Yining
             if (handed == item.Id) senses.handed = item.Id;
         }
 
-        static bool Portable(string id) => id is "tea_oolong" or "tea_black" or "water" or "book_01" or "book_02";
+        internal static bool Portable(string id) => id is "tea_oolong" or "tea_black" or "water" or "book_01" or "book_02";
 
         internal bool Interact(RoomItem aimed, Ray ray)
         {
@@ -454,11 +479,15 @@ namespace Yining
         {
             if (!Carrying || !actor || !gestures || !gestures.RightHand || !item.Available) return false;
             if (sipPending && actor.Head) Sip();
-            if (!actor.IsReaching && !sipPending)
+            if (!sipPending && !awaitingHand)
             {
-                Debug.LogWarning("[WH/Room] reach target lost");
-                return false;
+                // The shoulder, not the root, moves through the seat blend and walk cycle.
+                Vector3 anchor = rightArm.position + actor.transform.TransformDirection(new Vector3(.075f, -.17f, .29f));
+                wrist.position = Vector3.MoveTowards(wrist.position, anchor, Time.deltaTime * 1.65f);
             }
+            if (actor.IsReaching || sipPending) reachLostAt = 0;
+            else if (reachLostAt == 0) reachLostAt = Time.unscaledTime;
+            else if (Time.unscaledTime - reachLostAt > .45f) return false;
             if (item.Id is "water" or "tea_oolong" or "tea_black")
             {
                 // The handle is on local +X. Turn it toward the supporting hand.
@@ -524,11 +553,7 @@ namespace Yining
                 if (!chosen || !shape || !chosen.Available || Vector3.Distance(initial,shape.bounds.center) > .04f)
                     return "target_changed";
                 if (Flat(initial-actor.transform.position).magnitude > 1.32f) return "out_of_reach";
-                item = chosen;
-                box = shape;
-                original = item.transform.position;
-                orientation = item.transform.rotation;
-                xrAtPick = rig.Hardware;
+                BindProp(chosen, shape);
                 Owner = Holder.None;
                 actor.LookAt(chosen.LookPoint);
                 // Offset the torso so the right shoulder faces the object.
@@ -831,11 +856,7 @@ namespace Yining
                 Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) &&
                 hit.collider.GetComponentInParent<RoomItem>() != selected)
             { Report("occluded"); return false; }
-            item = selected;
-            box = shape;
-            original = item.transform.position;
-            orientation = item.transform.rotation;
-            xrAtPick = rig.Hardware;
+            BindProp(selected, shape);
             lifting = true;
             deadline = Now + 3;
             liftPoint = Center + Vector3.up * .21f;
@@ -851,6 +872,8 @@ namespace Yining
         public bool Offer()
         {
             if (!Free || !Valid) return Refuse("not_ready");
+            if (client.Room.Following && !client.Room.Moving && Owner == Holder.Player)
+                client.Room.ToggleFollow();
             if (client.Room.Moving || client.Room.Following) return Refuse("wait_for_arrival");
             if (nav.IsMoving || walking) return Refuse("wait_for_arrival");
             if (!item || !box) return Refuse("take_item_first");
@@ -877,7 +900,7 @@ namespace Yining
         {
             if (armOwned && actor && actor.isActiveAndEnabled) { actor.ClearPoint(); actor.LookAtPlayer(); }
             sipPending = false;
-            sipAngle = sipTime = 0;
+            reachLostAt = sipAngle = sipTime = 0;
             reaching = armOwned = false;
         }
 
@@ -929,6 +952,8 @@ namespace Yining
         {
             ReleaseArm();
             if (item) item.transform.SetPositionAndRotation(original,orientation);
+            if (box && capsule && capsule.enabled) Physics.IgnoreCollision(capsule, box, false);
+            capsule = null;
             Owner = Holder.None;
             lifting = blocked = false;
             Report(why);
@@ -945,6 +970,7 @@ namespace Yining
         }
         void LateUpdate()
         {
+            if (box) SyncCollision();
             if (label && Now > hideAt && label.text.Length > 0) label.text = "";
             var k = Keyboard.current;
             bool a = Edge(XRNode.RightHand,Uses.primaryButton,ref prevA);
@@ -1015,7 +1041,7 @@ namespace Yining
                 if (client.Submit(text) && xr && y) nextPlace = (nextPlace + 1) % 4;
                 return;
             }
-            if (!walking && nav.IsMoving && Owner != Holder.Player)
+            if (!walking && nav.IsMoving && Owner != Holder.Player && !Carrying)
             {
                 if (item) Restore("interrupted");
                 if (input) Report("external_navigation_busy");
@@ -1045,6 +1071,7 @@ namespace Yining
             if (!MoveItem(target))
             {
                 if (Owner == Holder.None) { Restore("pickup_blocked"); return; }
+                if (Vector3.Distance(Center, hand) > .82f) { Restore("restored"); return; }
                 if (!blocked) Report("motion_blocked");
                 blocked = true;
                 return;

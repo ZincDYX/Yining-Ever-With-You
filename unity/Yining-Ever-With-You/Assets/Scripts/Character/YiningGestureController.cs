@@ -118,7 +118,7 @@ namespace Yining
         {
             if (!isActiveAndEnabled || !target || !target.gameObject.activeInHierarchy ||
                 IsGesturing || anchor || rig == null || !animator.isActiveAndEnabled) return false;
-            useRight = transform.InverseTransformPoint(target.position).x >= 0;
+            useRight = reach || transform.InverseTransformPoint(target.position).x >= 0;
             var arm = useRight ? rig.Right : rig.Left;
             if (!arm.CanTarget(target.position, reach)) return false;
             anchor = target;

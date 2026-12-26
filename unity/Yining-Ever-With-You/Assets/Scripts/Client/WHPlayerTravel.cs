@@ -11,7 +11,8 @@ namespace Yining
     [DisallowMultipleComponent]
     public sealed class WHPlayerTravel : MonoBehaviour
     {
-        [SerializeField] bool enableStickTravel;
+        bool roomScaleOnly;
+        readonly RaycastHit[] obstacles = new RaycastHit[24];
         [SerializeField, Range(.2f, 1f)] float speed = .65f;
         YiningPlayer player;
         Camera eye;
@@ -22,7 +23,7 @@ namespace Yining
 
         void Start()
         {
-            enableStickTravel |= System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "--stick-travel") >= 0;
+            roomScaleOnly = System.Array.IndexOf(System.Environment.GetCommandLineArgs(), "--room-scale-only") >= 0;
             player = GetComponent<YiningPlayer>();
             eye = GetComponentInChildren<Camera>();
             body = GetComponent<CharacterController>();
@@ -36,27 +37,24 @@ namespace Yining
         {
             if (!player || !player.PoseReady || player.Seated || !player.isActiveAndEnabled || !eye || !actor || !ui || !ui.Ready ||
                 ui.BlocksMovement || !client || client.State == DialogueState.Review) return;
-            float axis;
+            Vector2 stick;
             if (player.Hardware)
             {
-                if (!enableStickTravel) return;
-                var head = XRDevices.GetDeviceAtXRNode(XRNode.CenterEye);
-                if (!head.isValid) head = XRDevices.GetDeviceAtXRNode(XRNode.Head);
+                if (roomScaleOnly) return;
                 var left = XRDevices.GetDeviceAtXRNode(XRNode.LeftHand);
-                if (!head.isValid || !head.TryGetFeatureValue(XRUsages.isTracked, out var tracked) || !tracked ||
-                    !left.TryGetFeatureValue(XRUsages.primary2DAxis, out var stick) || Mathf.Abs(stick.x) > .35f) return;
-                axis = Mathf.Sign(stick.y) * Mathf.InverseLerp(.25f, 1f, Mathf.Abs(stick.y));
+                if (!left.isValid || (left.TryGetFeatureValue(XRUsages.isTracked, out var tracked) && !tracked) ||
+                    !left.TryGetFeatureValue(XRUsages.primary2DAxis, out stick)) return;
             }
             else
             {
                 var keys = Keyboard.current;
                 if (player.Mode != "XR 模擬" || keys == null || !body || !body.enabled) return;
-                axis = keys.iKey.ReadValue() - keys.kKey.ReadValue();
+                stick = new Vector2(keys.lKey.ReadValue() - keys.jKey.ReadValue(),
+                                    keys.iKey.ReadValue() - keys.kKey.ReadValue());
             }
-            if (Mathf.Abs(axis) < .01f) return;
-            Vector3 forward = Vector3.ProjectOnPlane(eye.transform.forward, Vector3.up);
-            if (forward.sqrMagnitude < .01f) return;
-            Vector3 step = forward.normalized * (axis * speed * Mathf.Min(Time.deltaTime, .05f));
+            var step = TravelVector(stick, eye.transform.forward, transform.forward) *
+                       (speed * Mathf.Min(Time.deltaTime, .05f));
+            if (step.sqrMagnitude < .00000001f) return;
             Vector3 from = eye.transform.position;
             from.y = transform.position.y;
             var filter = new NavMeshQueryFilter { agentTypeID = actor.agentTypeID, areaMask = actor.areaMask };
@@ -70,10 +68,24 @@ namespace Yining
             if ((separation + step).sqrMagnitude < .36f &&
                 (separation + step).sqrMagnitude < separation.sqrMagnitude) return;
             if (!player.Hardware) { body.Move(step); return; }
-            if (Physics.CapsuleCast(from + Vector3.up * .23f, from + Vector3.up * 1.43f,
-                .18f, step.normalized, step.magnitude + .02f, Physics.DefaultRaycastLayers,
-                QueryTriggerInteraction.Ignore)) return;
+            int n = Physics.CapsuleCastNonAlloc(from + Vector3.up * .23f, from + Vector3.up * 1.43f,
+                .18f, step.normalized, obstacles, step.magnitude + .02f, Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore);
+            if (n == obstacles.Length) return;
+            for (int i = 0; i < n; i++)
+                if (!client.IsCarried(obstacles[i].collider)) return;
             transform.position += step;
+        }
+
+        // A radial dead zone gives the same speed on diagonals; pitching the
+        // headset down to inspect the carried prop never moves the rig vertically.
+        public static Vector3 TravelVector(Vector2 stick, Vector3 gaze, Vector3 fallback)
+        {
+            var heading = Vector3.ProjectOnPlane(gaze, Vector3.up);
+            if (heading.sqrMagnitude < .01f) heading = Vector3.ProjectOnPlane(fallback, Vector3.up);
+            heading.Normalize();
+            var axes = stick.normalized * Mathf.InverseLerp(.21f, 1, stick.magnitude);
+            return heading * axes.y + Vector3.Cross(Vector3.up, heading) * axes.x;
         }
     }
 }

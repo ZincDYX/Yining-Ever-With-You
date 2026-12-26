@@ -98,6 +98,7 @@ namespace Yining
             var rig = player.GetComponentInParent<YiningPlayer>();
             if (rig && Room.enabled && GameObject.Find("Room/Bedroom"))
             {
+                if (!rig.TryGetComponent<WHPlayerTravel>(out _)) rig.gameObject.AddComponent<WHPlayerTravel>();
                 if (!rig.TryGetComponent(out whItems))
                     whItems = rig.gameObject.AddComponent<WHRoomInteraction>();
             }
@@ -424,8 +425,12 @@ namespace Yining
         WHRoomInteraction whItems;
         string whTurnId;
         internal bool LocalRoomTurn => whLocalTurn;
+        internal YiningCharacterController Character => character;
         internal bool HandlingItem => whItems && whItems.ControlsBody;
         internal bool HoldingProp => whItems && whItems.Holding;
+        internal bool PlayerCarrying => whItems && whItems.Owner == WHRoomInteraction.Holder.Player;
+        internal bool IsCarried(Collider hit) => whItems && whItems.IsCarried(hit);
+        internal bool TravelLocked => whItems && whItems.TravelLocked;
 
         async Task<string> BedroomAction(WHRoomInteraction items, string target, CancellationToken token)
         {
@@ -448,7 +453,6 @@ namespace Yining
                 }
                 finally { if (Room && Room.Opening && !Room.Seated) Room.CancelSeat(); }
             }
-            if (target == "sit" && items.Holding) return "hands_full";
             if (target == "sit" && Room.Seated && !Room.Following) return "seated";
 
             // RoomCompanion advances its blend in Update, which is suspended in Acting.

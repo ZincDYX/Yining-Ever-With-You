@@ -24,9 +24,10 @@ F2 開啟記憶面板，可查來源、時間和狀態，更正偏好或刪除�
 
 | 操作 | 鍵盤與滑鼠 | PCVR 接口 |
 |---|---|---|
-| 移動與視角 | WASD、按住右鍵拖曳、Home 回到桌前 | 頭部追蹤、左搖桿水平分段旋轉 30° |
-| 指向 | 左鍵點物體。F6 切換 XR 模擬後可用空白鍵選準星物體 | 右手扳機，UI 按鈕優先 |
-| 語音 | 按住 V 再放開，或點「說話」再點「結束」 | 右手握把按下與放開 |
+| 移動與視角 | WASD、按住右鍵拖曳、Home 回到桌前 | 左搖桿依頭向在水平面移動，按下就近坐下或起身，右搖桿左右撥動各轉 30° |
+| 指向 | 注視約 2.4 秒，或左鍵點選。F6 切換 XR 模擬後可用空白鍵選準星物體 | 右手扳機，UI 按鈕優先 |
+| 拿取及交接 | 點書或飲料拿起。走近點以寧遞出，點別處放回 | 右手指向按 A 拿起或接過，以左扳機遞出。A 放回，B 復位，Y 邀以寧走動 |
+| 語音 | F4 切換麥克風。按住 V 再放開，或點「說話」再點「結束」 | 右手握把按下與放開 |
 | 確認與重試 | 檢閱轉錄，修改後仍標示語音來源，或按重試 | 右手射線選「送出」「重試」 |
 | 打斷、退出 | 「打斷」或忙碌時 Esc，空閒時 Esc 開啟選單 | 左手主鍵開啟選單 |
 | 調試 | Editor 與 Development Build 可使用 F3 開啟或隱藏 | 正常體驗不顯示內部心理數值 |
@@ -56,7 +57,7 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 ## 導航和語音指向
 
 - `YiningNavigationController` 使用 AI Navigation 2.0.17。`Navigation` 載入已烘焙的 NavMesh，角色等到場景啟用後才在出生點綁定。選站位時會避開玩家到目標的視線，操作後轉身面向玩家。只在移動家具後重設禁行區並重新烘焙。為避免初始鏡頭與移動方向相反，水平轉向保留在 Player 根節點，相機只保存俯仰角。
-- `CaptureForTurn` 只對可見但未能直接觸及的目標評估路徑。有效的 `approach_<id>` 能力允許先移動。一般動作預算 5 秒，帶路徑的動作 18 秒。若玩家阻路、目標狀態改變或逾時則中止。`-XR -StickTravel` 啟用左搖桿移動，預設關閉。模擬模式可按 I、K。
+- `CaptureForTurn` 只對可見但未能直接觸及的目標評估路徑。有效的 `approach_<id>` 能力允許先移動。一般動作預算 5 秒，帶路徑的動作 18 秒。若玩家阻路、目標狀態改變或逾時則中止。`-XR` 預設啟用左搖桿移動，可用 `-XR -RoomScaleOnly` 關閉。模擬模式可按 I、J、K、L。
 - 開始錄音時只接收前 8 秒內的選擇。錄音期間可點選物品或按右手扳機換目標，長句不會讓選擇過期。握把與扳機同一幀按下時先開啟錄音，鬆開握把前接收最後一次點選。結束錄音後最多鎖定 30 秒。`SubmitReviewed` 比對畫面物品和當前快照。玩家確認後才更新指向時間。目標失效時提示只送文字，不會自動綁定下一個瞄準物。頭顯失去追蹤會暫停指向與移動，右手在握住時失去追蹤會取消該次錄音。
 
 ## 場景與互動
@@ -68,7 +69,7 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 - `YiningClient.cs` 是唯一的輪次協調器。`Submit` 在忙碌時回傳 false。協調器核對協議、turn、revision 及不重複的 action ID，再依序播放前句、執行、回報、播放後句。已發生的物理效果在打斷時仍回報原有 action ID。連線異常只對相同回執重試一次，不重新執行場景效果。應用程式若在回執確認前崩潰，尚無本地耐久化 outbox 保證補送。
 - `DemoWorld.cs` 在快照和執行期間比對位置、旋轉、可用性與燈狀態。物品被移動時舊 revision 失效。桌面動作驗證前方、1.4 公尺範圍和遮擋，等待 `IsLookingAt`，指向另需 `IsPointing`，連續穩定 0.48 秒才成功。燈須有可用 Light 且讀回狀態確實改變。燈是直接場景切換，未實作手指按壓與開關物理。失敗動作不發送成功觀察。`MockWorld` 永遠不會製造場景成功證據。
 - 共同參與的演示判據為實際執行成功，且結束時玩家相機在 4 公尺內可看見目標、連線沒有被其他碰撞體遮住。這是同屏可見代理，無法證明玩家確實看向該物體。整合場景時可改接明確確認操作、手柄交互或取得授權的其他證據。臥室場景另有本機互動指令，詳見「臥室互動」。
-- `YiningPlayer.cs` 以 [GetDeviceAtXRNode](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/xr/inputdevices/getdeviceatxrnode) 讀取左右手資料，與桌面共享 `DemoWorld.Pick`。`DialogueView.cs` 使用 UGUI 的普通面板與開發面板。`YiningIme.cs` 對接專案鎖定的 Input System 之 `onIMECompositionChange` 和 `SetIMECursorPosition`。真實 IME 候選字確認、黏貼和不同鍵盤配置需另外手測。
+- `YiningPlayer.cs` 以 [GetDeviceAtXRNode](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/xr/inputdevices/getdeviceatxrnode) 讀取左右手資料，與桌面共享 `DemoWorld.Pick`。`DialogueView.cs` 使用 UGUI 的普通面板與開發面板。`YiningIme.cs` 對接專案鎖定的 Input System 之 `onIMECompositionChange` 和 `SetIMECursorPosition`。Windows 的姓名與對話欄使用原生編輯控制項處理候選字和貼上，其他平台保留 Unity 輸入。不同鍵盤配置仍須實機確認。
 
 ## Windows 本機語音
 

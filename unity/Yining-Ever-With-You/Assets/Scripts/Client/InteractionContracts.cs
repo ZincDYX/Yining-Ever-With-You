@@ -96,7 +96,7 @@ namespace Yining
     [Serializable]
     public class DateView
     {
-        public bool live_arrival, window_arrival;
+        public bool live_arrival, window_arrival, cinematic;
         public int day, stories, revision;
         public float mood, trust, concern, linger, affinity;
         public string phase, line, ending, emotion, opening, edition, display_name, gender, address, address_style;

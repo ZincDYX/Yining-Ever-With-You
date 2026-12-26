@@ -86,13 +86,17 @@ namespace Yining
                 float arch = Mathf.Clamp01((t-.4f)/.2f);
                 float fold = Mathf.Sin(Mathf.PI*arch);
                 float drop = Mathf.Max(0,Mathf.Abs(t-.5f)-.1f)*2.5f;
-                float w = .224f+.014f*Mathf.Sin(u*14+t*3)+drop*.034f;
-                float a = Mathf.Sin(12*x+drop*3.2f)+.6f*Mathf.Cos(21*x-1.8f*drop);
-                float z = .252f-.062f*x*x+.077f*Mathf.Cos(arch*Mathf.PI)
-                          + .011f*a + (t>.5f ? -.095f : .037f)*drop;
-                float y = .914f+.066f*fold - drop*(t>.5f ? .366f : .542f)
-                          -.021f*x*x-.018f*x+.014f*a*drop;
-                return At(x*w-.026f,y,z);
+                float width = .214f + .009f*Mathf.Sin(u*14+t*3) + drop*.016f;
+                float side = x*width - .006f;
+                float curve = side/.246f;
+                float ripple = .005f*(Mathf.Sin(12*x+drop*3.2f)+.6f*Mathf.Cos(21*x-1.8f*drop));
+                // Share the exact backrest curve. Both faces clear the welt,
+                // and the front hem stops above the seat cushion (y=.508).
+                float z = .248f-.082f*curve*curve+.078f*Mathf.Cos(arch*Mathf.PI)
+                          + ripple + (t>.5f ? -.068f : .057f)*drop;
+                float y = .934f + .045f*fold - .023f*Mathf.Pow(curve,6)
+                          - drop*(t>.5f ? .359f : .493f) + ripple*drop;
+                return At(side,y,z);
             }
             Grid(48,40,Cloth,navy,Finish.Cloth);
             Grid(48,40,Cloth,cuff,Finish.Cloth,true);
@@ -102,9 +106,13 @@ namespace Yining
                 {
                     float a = 2*Mathf.PI*u;
                     float r = (.093f-.041f*t+.006f*Mathf.Sin(t*32+a*1.9f))*(1-.11f*Mathf.Cos(a*5));
-                    float x = s*(.191f+.059f*Mathf.Sin(t*3.3f)+.056f*t)-.025f;
-                    return At(x+r*Mathf.Cos(a),.909f-.622f*t+.009f*Mathf.Sin(3*a+t*3),
-                        .21f-.18f*t*t+.038f*Mathf.Sin(t*6)+.83f*r*Mathf.Sin(a));
+                    r *= Mathf.SmoothStep(.03f, 1, t/.075f);
+                    // Bend over the end of the chair before hanging down outside it.
+                    float shoulder = Mathf.SmoothStep(0, 1, Mathf.Clamp01(t/.18f));
+                    float x = s*Mathf.Lerp(.148f, .264f+r+.009f*Mathf.Sin(t*6), shoulder);
+                    float y = .963f-.043f*shoulder-.593f*Mathf.Max(0,t-.16f)/.84f;
+                    return At(x+r*Mathf.Cos(a),y+.008f*Mathf.Sin(3*a+t*3),
+                        .221f-.16f*t*t+.034f*Mathf.Sin(t*6)+.77f*r*Mathf.Sin(a));
                 }
                 Grid(24,28,(u,v)=>Sleeve(u,.915f*v),navy,Finish.Cloth);
                 Grid(24,4,(u,v)=>Sleeve(u,.915f+.085f*v),cuff,Finish.Cloth);
@@ -346,6 +354,10 @@ namespace Yining
                 Ellipsoid(At(.041f * s, .179f, .073f), new(.009f, .018f, .006f), StudyInk, Finish.Plain, default, 8);
                 Ellipsoid(At(.052f * s, .022f, .051f), new(.049f, .044f, .056f), StudyEnamel, Finish.Plain, default, 10);
             }
+            // The visible repair is also described in the room catalogue.
+            for (int i = 0; i < 2; i++)
+                Rod(At(-.083f, .228f + i*.012f, .023f-i*.005f),
+                    At(-.058f, .235f + i*.012f, .025f-i*.005f), .0027f, "FFCF4F", Finish.Cloth, 6);
             Ellipsoid(At(0, .159f, .076f), new(.013f, .008f, .007f), "DF9980", Finish.Plain, default, 8);
         }
 
