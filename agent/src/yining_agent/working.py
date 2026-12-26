@@ -98,13 +98,15 @@ class WorkingSet:
         entry = self.profiles.get(req.profile_id)
         if entry and entry[0] == key and monotonic() - entry[1] < 1800:
             return entry[2]
-        self.forget(req.profile_id)
+        # This session's rows and the database expiry marker have different
+        # lifetimes. Dropping both here invalidates every turn after an expiry.
+        self.profiles.pop(req.profile_id, None)
         return deque(maxlen=48)
 
     def add(self, req, plan, decision):
         with self.lock:
             if decision.replaces:
-                self.forget(req.profile_id)
+                self.profiles.pop(req.profile_id, None)
             text = req.input.text if req.input.source in ("text", "asr") else ""
             if semantic.PRIVATE.search(text) or semantic.INSTRUCTION.search(text):
                 return
@@ -146,9 +148,10 @@ class WorkingSet:
                         index_delivery(db, receipt, entry[0][2], row["player"])
                         if row["thought"] and row["thought"].progress == "pursue":
                             # Receipt outlives the bounded anti-repetition index.
-                            for item in MemoryStore._all(db, receipt.profile_id):
-                                if (item.turn_id == receipt.turn_id and item.session_id == receipt.session_id
-                                        and item.perspective and item.perspective.progress == "pursue"):
+                            records = MemoryStore.turn_records(db, receipt.profile_id, receipt.session_id,
+                                                               receipt.turn_id)
+                            for item in records:
+                                if item.perspective and item.perspective.progress == "pursue":
                                     heard = item.perspective.model_copy(update={"delivered": True})
                                     _write(db, item.model_copy(update={"perspective": heard}),
                                            "UPDATE", receipt.session_id, receipt.turn_id)
@@ -164,19 +167,25 @@ class WorkingSet:
                 self.expiry[req.profile_id] = expiry
                 if len(self.expiry) > 32:
                     self.expiry.popitem(last=False)
+            elif expiry:
+                self.expiry.move_to_end(req.profile_id)
             rows = list(self._entries(req))
             turns, highlights = [], []
             # Bound by characters (conservatively estimated at up to four bytes each).
             budget = 2700
+            in_recent = True
             for row in reversed(rows):
                 if not row["player"] and not row["said"]:
                     continue
                 item = dict(player=row["player"], yining=row["said"], cut=row["cut"])
                 size = len(row["player"]) + len(row["said"]) + 32
-                if len(turns) < 12 and size <= budget:
+                if in_recent and len(turns) < 12 and size <= budget:
                     turns.append(item)
                     budget -= size
-                elif len(highlights) < 6 and row["player"]:
+                    continue
+                # Older short turns must not jump forward over a longer turn.
+                in_recent = False
+                if len(highlights) < 6 and row["player"]:
                     # Extractive summary, not an assistant-generated assertion.
                     highlights.append(row["player"][:86])
             active = next((r["thought"] for r in reversed(rows) if r["thought"]), None)

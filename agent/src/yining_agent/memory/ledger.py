@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from .anchors import folded
-from .facts import identity, owner_key
+from .facts import identity, owner_candidates, owner_key
 from .models import Binding, MemoryRecord, POLICY
 from .statements import normalize
 from .store import _id, _write
@@ -24,6 +24,14 @@ def slot(record):
     return record.binding.slot if record.binding else record.key
 
 
+def timeline_key(record):
+    # Older saves assigned different random slots to a temporary value and
+    # its baseline. Use their exact typed coordinates without rewriting saves.
+    if record.kind == "note" and record.binding:
+        return record.binding.entity, folded(normalize(record.binding.attribute))
+    return slot(record)
+
+
 def apply(store, db, req, fact, consent):
     """A model can propose a link, never silently reassign an existing owner."""
     profile = req.profile_id
@@ -34,6 +42,8 @@ def apply(store, db, req, fact, consent):
     if not consent and not fact.category:
         return "CONSENT"
     rows = store.properties(db, profile)
+    if len(owner_candidates(rows, fact.subject)) > 1:
+        return "CLARIFY"
     known = [m for m in rows if m.binding and owner_key(m.binding.subject) == folded(subject)]
     entities = {m.binding.entity for m in known}
     if len(entities) > 1:
@@ -49,13 +59,18 @@ def apply(store, db, req, fact, consent):
         key = fact.category
         matches = [m for m in active if m.kind == "preference" and m.key == key]
     else:
-        matches = [m for m in active if m.binding and m.binding.entity == entity
-                   and folded(normalize(m.binding.attribute)) == folded(normalize(fact.attribute))]
+        coordinate = entity, folded(normalize(fact.attribute))
+        family = [m for m in rows if m.status == "active" and m.kind == "note"
+                  and m.binding and timeline_key(m) == coordinate]
+        matches = [m for m in family if bool(m.expires_at) == temporary]
         if prior and prior.binding and prior.binding.entity == entity and prior.kind == "note":
-            if matches and prior not in matches:
+            if family and prior not in matches:
                 return "CLARIFY"
             matches = [prior]
-        key = matches[0].key if matches else "field_" + _id()
+        # Temporary overrides and enduring values share a property, but each
+        # replaces only a version with the same lifetime.
+        siblings = matches or family
+        key = siblings[0].key if siblings else "field_" + _id()
     if fact.previous and (not prior or prior not in matches):
         return "CLARIFY"
     if len(matches) > 1:
@@ -99,7 +114,7 @@ def at(rows, period, day=0):
     groups = defaultdict(list)
     for row in rows:
         if row.status in ("active", "superseded") and row.kind in ("note", "preference"):
-            groups[slot(row)].append(row)
+            groups[timeline_key(row)].append(row)
     selected = set()
     for versions in groups.values():
         overrides = [m for m in versions if m.status == "active" and m.expires_at]

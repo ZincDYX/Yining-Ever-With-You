@@ -90,8 +90,9 @@ class MemoryStore(Database):
             return list(db.records(rows, MemoryRecord.model_validate_json))
         return [MemoryRecord.model_validate_json(row[0]) for row in rows]
 
-    def turn_records(self, db, profile, session, turn):
-        return self._select(db, profile, """session_id=? AND json_extract(payload,'$.turn_id')=?
+    @classmethod
+    def turn_records(cls, db, profile, session, turn):
+        return cls._select(db, profile, """session_id=? AND json_extract(payload,'$.turn_id')=?
                             AND json_extract(payload,'$.status') IN ('active','unconfirmed')""", (session, turn))
 
     def by_id(self, db, profile, keys):

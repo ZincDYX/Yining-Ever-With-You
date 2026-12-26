@@ -57,12 +57,14 @@ def goals(db, profile, rows, day):
             if old.execution:
                 complete = (m.session_id, m.turn_id, old.execution) in results
             else:
-                complete = all(s == "succeeded" for s in steps) if steps else p.delivered
+                # A successful incidental gesture is no proof the player heard
+                # a conversational goal. Keep legacy failed actions retryable.
+                complete = p.delivered and all(s == "succeeded" for s in steps)
             if complete:
                 del open_goals[old.source]
                 continue
             status = "interrupted"
-            if steps:
+            if steps and not all(s == "succeeded" for s in steps):
                 status = "pending" if any(s in ("accepted", "running") for s in steps) else "failed"
         open_goals[old.source] = Goal(old.source, old.text, p.opportunity or old.opportunity,
                                     max(p.date + 1, p.deadline), status, tries, old.execution)

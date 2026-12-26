@@ -26,14 +26,19 @@ def owner_key(text):
     return folded(identity(text))
 
 
-def unique_owner(rows, span):
-    """A shortened role can resolve only one owner, never an arbitrary nearest turn."""
+def owner_candidates(rows, span):
+    """Match a role or a name at a boundary, never part of another word."""
     short = owner_key(span)
     if len(short) < 2:
-        return None
+        return set()
     names = {owner_key(m.binding.subject) for m in rows
              if m.binding and m.status == "active"}
-    matches = {name for name in names if name.startswith(short) or name.endswith(short)}
+    return {name for name in names if name.startswith(short) or name.endswith(short)}
+
+
+def unique_owner(rows, span):
+    """A shortened role can resolve only one owner, never an arbitrary nearest turn."""
+    matches = owner_candidates(rows, span)
     return next(iter(matches)) if len(matches) == 1 else None
 
 

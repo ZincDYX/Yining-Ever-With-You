@@ -6,7 +6,7 @@ from math import log
 from .. import agenda, attribution
 from .anchors import folded
 from .facts import identity, owner_key, property_of
-from .ledger import at, slot
+from .ledger import at, timeline_key
 from .retrieval import _tokens
 from .statements import normalize
 
@@ -43,12 +43,20 @@ class Directory:
         return {h: r for h, r in self.handles.items() if r.id in allowed}
 
     def ambiguous(self, text, record):
-        """Require a distinguishing role as well as a shared short name."""
+        """A shared short name or a shared role alone cannot identify a person."""
         if not record.binding:
             return False
         name = owner_key(record.binding.subject)
         names = {owner_key(m.binding.subject) for m in self.rows if m.binding}
         query = folded(normalize(text))
+        if len(name) >= 2 and name[:2] in query:
+            same_role = {x for x in names if x.startswith(name[:2])}
+            if len(same_role) > 1:
+                # A longer role or a separately mentioned name can still
+                # distinguish one person from the others sharing this prefix.
+                spans = (part for n in range(2, len(name) + 1) for part in (name[:n], name[-n:]))
+                if not any(part in query and sum(part in x for x in same_role) == 1 for part in spans):
+                    return True
         peers = {x for x in names if len(x) >= 2 and x[-2:] == name[-2:]}
         if len(peers) < 2:
             return False
@@ -85,6 +93,29 @@ def diverse_chains(chains, limit=36):
     return selected[:limit]
 
 
+def property_window(ordered, facts, limit=36):
+    """Keep the relevant historical version and its reference points together."""
+    coordinates = {row.id: timeline_key(row) for row in facts}
+    indexed = {coordinates[row.id]: [] for row in ordered}
+    for row in facts:
+        indexed[coordinates[row.id]].append(row)
+    chains = list(indexed.values())
+    selected = diverse_chains(chains, limit)
+    if len(facts) <= limit:
+        return selected
+    # Reserve a bounded part of the window for direct hits, even if there
+    # are more distinct properties than handles. Preserve the other owners.
+    anchors = {}
+    for chain in chains[:3]:
+        enduring = [r for r in chain if not r.expires_at]
+        temporary = [r for r in chain if r.expires_at and r.status == "active"]
+        for row in temporary[:1] + enduring[:2] + enduring[-1:]:
+            anchors[row.id] = row
+    for row in ordered[:3] + selected:
+        anchors[row.id] = row
+    return list(anchors.values())[:limit]
+
+
 def directory(db, profile, rows, query, day, consent, now):
     visible = [m for m in rows if m.status in ("active", "superseded")
                and m.valid_from <= now and (not m.expires_at or m.expires_at > now)
@@ -96,11 +127,7 @@ def directory(db, profile, rows, query, day, consent, now):
     facts = [m for m in visible if m.kind in ("preference", "note")]
     # Expand complete version chains for the highest-scoring properties first.
     ordered = weighted(query, facts)
-    ranked = list(dict.fromkeys(slot(m) for m in ordered))
-    indexed = {s: [] for s in ranked}
-    for row in facts:
-        indexed[slot(row)].append(row)
-    chosen = diverse_chains([indexed[s] for s in ranked])
+    chosen = property_window(ordered, facts)
     objects = [m for m in visible if m.kind == "episode" and m.observation]
     first_shared = {m.key: m.id for m in objects
                     if {"player", "yining"} <= set(m.observation.participants)}
