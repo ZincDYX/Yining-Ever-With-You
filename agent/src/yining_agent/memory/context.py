@@ -119,6 +119,7 @@ def property_window(ordered, facts, limit=36):
 def directory(db, profile, rows, query, day, consent, now):
     visible = [m for m in rows if m.status in ("active", "superseded")
                and m.valid_from <= now and (not m.expires_at or m.expires_at > now)
+               and (not m.expires_at or m.status == "active")
                and (consent or m.kind != "note")]
     events = agenda.events(visible, consent)
     goals = agenda.goals(db, profile, visible, day) if consent else {}
@@ -128,6 +129,10 @@ def directory(db, profile, rows, query, day, consent, now):
     # Expand complete version chains for the highest-scoring properties first.
     ordered = weighted(query, facts)
     chosen = property_window(ordered, facts)
+    # The reader, actor and reviewers see exactly the time windows the
+    # ledger will accept, including an override shadowing a usual value.
+    windows = {period: {m.id for m in at(facts, period)}
+               for period in ("current", "usual", "first", "former")}
     objects = [m for m in visible if m.kind == "episode" and m.observation]
     first_shared = {m.key: m.id for m in objects
                     if {"player", "yining"} <= set(m.observation.participants)}
@@ -185,6 +190,7 @@ def directory(db, profile, rows, query, day, consent, now):
         claim = property_of(row)
         if claim:
             subject = claim["subject"]
+            data["valid_for"] = [period for period, ids in windows.items() if row.id in ids]
             data.update(claim, owner="玩家本人" if identity(subject) == "我" else identity(subject))
         else:
             data["source"] = attribution.described(row)

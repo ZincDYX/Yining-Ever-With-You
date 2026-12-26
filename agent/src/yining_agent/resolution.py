@@ -7,6 +7,31 @@ from .memory.facts import owner_key
 from .memory.ledger import slot
 
 
+def present_exchange(read, review, line, decision, permission):
+    """Do not turn a disclosure or a request for her opinion into a memory test."""
+    if (not line or not review or read.action != "recommend" or review.request != "none"
+            or review.grounded != "present" or review.answers or review.execution
+            or line.refs or read.select or read.event != "none" or decision.action):
+        return False
+    disclosure = read.who == "self" and decision.accepted and permission != "choose"
+    return permission == "character" or bool(disclosure)
+
+
+def requires_receipt(req, read, review, line, decision):
+    """An explicit, independent command may act silently and speak only after a receipt."""
+    action = decision.action
+    if (not action or not line or not review or req.input.source not in ("text", "asr")
+            or read.who not in ("self", "question") or read.recall or read.event != "none"
+            or read.facts or read.select or line.refs or line.task or decision.links
+            or review.answers or review.request != "none" or review.roles != "aligned"
+            or review.speech not in ("ok", "premature") or review.grounded != "present"):
+        return False
+    from .semantic import direct_request
+    expected = "toggle" if read.action in ("lamp_on", "lamp_off") else read.action
+    return (read.target == action.target_id and expected == action.type
+            and direct_request(req.input.text))
+
+
 def reconcile_period(book, read, review, line):
     """Only widen to a comparison when all selections independently name the same chain."""
     if (not review or not line or not read.recall or read.period != "current"
@@ -74,12 +99,20 @@ class EvidenceScope:
         # Never broaden a failed identity match into a different person's facts.
         if self.clarify:
             return {}
-        keys = self.required or set(selected)
+        # A partial intersection only proves the common subset. The
+        # question may cover additional people or attributes.
+        keys = set(selected) | self.required
         return {k: v for k, v in self.allowed.items() if not keys or k in keys}
 
 
 def align_action(req, read, review, decision, chosen, trace):
     """Only a unique, currently available, cited prop can drive a memory-based gesture."""
+    if (trace.get("preference_request") in ("decline", "character")
+            and any(row.entry.category == "preference" for row in chosen)
+            and (not decision.action or decision.action.type in ("point_at", "look_at"))):
+        decision.action = None
+        trace["action_check"] = "not_requested"
+        return
     if decision.action and decision.action.type != "point_at":
         return
     if decision.action and not chosen:

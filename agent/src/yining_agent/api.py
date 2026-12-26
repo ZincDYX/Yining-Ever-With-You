@@ -262,7 +262,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
 
     @app.get("/v1/capabilities")
     def capabilities():
-        return dict(actions=ACTIONS.allowed, speech="client", protocol_version="1.0")
+        return dict(actions=ACTIONS.allowed, speech="client", protocol_version="1.0",
+                    sensed_turn_budget_seconds=core.dialogue.sensed_budget())
 
     @app.post("/v1/sessions")
     def session(body: Session):

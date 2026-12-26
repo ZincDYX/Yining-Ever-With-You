@@ -34,10 +34,11 @@ def test_honest_uncertainty_never_authorizes_a_recommendation():
         assert not frames[-1]["actions"] and frames[-1]["speech_before"] == words
 
 @pytest.mark.parametrize("intent,quote,immediate,points", [
-    ("choose", "幫我挑一杯", True, True),
-    ("recall", "幫我挑一杯", True, False),
+    ("choose", "請按我的喜好幫我挑一杯。", True, True),
+    ("choose", "幫我挑一杯", True, False),
+    ("recall", "請按我的喜好幫我挑一杯。", True, False),
     ("choose", "給我一份", True, False),
-    ("choose", "幫我挑一杯", False, False),
+    ("choose", "請按我的喜好幫我挑一杯。", False, False),
 ])
 def test_split_vote_needs_an_independent_request(intent, quote, immediate, points):
     with app() as (client, model):

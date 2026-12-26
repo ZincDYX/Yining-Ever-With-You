@@ -1,4 +1,5 @@
 """Preserve the speaker on each channel without changing anyone's quotation."""
+from .contracts import CATALOG
 from .memory.ledger import identity
 
 
@@ -19,7 +20,13 @@ def views(evidence):
         if "subject" in item:
             if "value" in item and "action" not in item:
                 item["basis"] = "自述屬性，只證明值，不證明展示、目擊或交付"
+                if "valid_for" in item:
+                    item["時效"] = ("臨時選擇" if item.get("temporary") else
+                                        "長期有效" if "usual" in item["valid_for"] else "以前的版本")
             item["subject"] = owner_name(item["subject"])
+        if item.get("action") and item.get("target") in CATALOG:
+            item["observed_target"] = CATALOG[item["target"]].name
+            item["basis"] = "場景成功回執，只有 shared 為真才是共同經歷"
         if "event" in item:
             item["actor"] = "玩家"
             item["玩家原話"] = item.pop("source", "")
@@ -33,6 +40,8 @@ def dialogue(turns):
         for speaker, key in (("玩家", "player"), ("以寧", "yining")):
             if t.get(key):
                 result.append([speaker, t[key]])
+        if t.get("outcomes"):
+            result.append(["場景回執", t["outcomes"]])
     return result
 
 
@@ -40,6 +49,31 @@ def contact(scene):
     """An immediate transfer or a witnessed look at an observation-only detail."""
     return bool(scene.get("handoff") or scene.get("source") in ("point", "gaze") and any(
         o["id"] == scene.get("pointing") and o.get("background") for o in scene.get("objects", ())))
+
+
+def focus_recall(correction, required):
+    """Keep the evidence window and immediate pronoun context, not distracting props.
+
+    The actor cannot see invented examples, speculative goals or room details
+    when repairing a supported answer. The reviewer still judges the quote.
+    """
+    selected = correction["evidence"]
+    correction.update(continuity={}, earlier=[], delivery=[], avoid_phrasing=[])
+    if required and all(selected.get(h, {}).get("action") and selected[h].get("shared") for h in required):
+        correction.update(evidence={k: row for k, row in selected.items() if k in required},
+                          scene=dict(source=correction["scene"]["source"], senses={}, objects=[]),
+                          revision="按共同操作的真實回執，使用 observed_target 回答物件名，引用該回執。只說確認的事，不補充故事或聲稱重新執行。")
+    elif required and all(selected.get(h, {}).get("value") for h in required):
+        # Both analyses independently chose these typed values. Bind exactly
+        # that subset; do not allow the actor to switch owner or period.
+        correction["evidence"] = {k: row for k, row in selected.items() if k in required}
+        correction["objective"] = dict(period=correction["objective"]["period"],
+                                       chosen=sorted(required))
+        correction["scene"] = dict(source=correction["scene"]["source"], senses={}, objects=[])
+        correction["revision"] = (
+            "只回答問題中所問的屬性。每個人在一句短口語中說清楚對應的 value，保留原值，"
+            "只引用 chosen。由遊戲另行處理動作，不說自己指了、看到、拿過或正在操作，"
+            "只在問題涉及時間或版本時標明對應時段，不補地點或額外情節。無從判斷才澄清，不猜測。")
 
 
 def limit_recall(correction):
@@ -98,6 +132,7 @@ def input_review(packet, candidate):
     return dict(player=packet["player"], source=packet["source"], senses=packet["senses"],
                 pointing=packet["pointing"], objects=packet["objects"],
                 evidence=views(packet["evidence"]), state=packet["state"],
+                prior_outcomes=[r for turn in packet.get("recent", ()) for r in turn.get("outcomes", ())],
                 opportunities=packet["continuity"]["opportunities"],
                 candidate=candidate)
 

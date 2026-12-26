@@ -250,6 +250,20 @@ class Dialogue:
             raise ValueError("review_" + result.verdict)
         return proposal, decision, candidates
 
+    def uses_episodes(self):
+        return (getattr(self.core.provider, "episodes", False)
+                and self.core.mode in ("FullSystem", "NoMemory"))
+
+    def sensed_budget(self):
+        from . import episode_flow
+        from .contracts import RULES
+
+        if not getattr(self.core.provider, "semantic", False):
+            return RULES.provider_timeout_seconds
+        if self.uses_episodes():
+            return episode_flow.turn_budget(self.core.provider)
+        return self.core.provider.budget
+
     async def turn(self, req):
         core = self.core
         key = req.profile_id, req.turn_id
@@ -262,13 +276,12 @@ class Dialogue:
         label = core.provider.name
         from . import episode_flow
         confirmed = episode_flow.Confirmed()
-        use_episodes = (getattr(core.provider, "episodes", False) and req.world.senses is not None
-                        and core.mode in ("FullSystem", "NoMemory"))
+        use_episodes = self.uses_episodes() and req.world.senses is not None
         task = asyncio.create_task(episode_flow.run(self, req, trace, confirmed) if use_episodes
                                    else self.draft(req, trace))
         core.pending[key] = task
         try:
-            budget = episode_flow.turn_budget(core.provider) if use_episodes else core.provider.budget
+            budget = self.sensed_budget() if use_episodes else core.provider.budget
             proposal, decision, candidates = await asyncio.wait_for(task, budget)
         except asyncio.CancelledError:
             core.cancel(req.profile_id, req.session_id, req.turn_id)
@@ -285,7 +298,7 @@ class Dialogue:
             check_pending(db, req)
             before = (core.psy.updater.initial(core.store.now()) if core.mode == "NoMemory"
                       else core.psy.state(db, req.profile_id))
-            if trace.get("isolated") or (trace["error"] and not confirmed.decision):
+            if trace.get("isolated") or trace.get("response_only") or (trace["error"] and not confirmed.decision):
                 op, state, expression = "NO_OP", before, core.psy.express(before)
             else:
                 dependencies = confirmed.evidence or candidates
@@ -309,10 +322,15 @@ class Dialogue:
                 # A rejected performance still commits independently verified input.
                 self.working.forget(req.profile_id)
             plan = present(req, proposal, expression, label)
+            if trace.get("confirmed_input") and trace.get("phase") == "input_only":
+                plan.confirmed_input = True
+                # Keep only the confirmed player's side in this session. A
+                # rejected draft must never reappear as heard dialogue.
+                self.working.add(req, plan.model_copy(update={"speech_before": ""}), decision)
             if not trace["error"] and decision.embodied and not trace.get("isolated"):
                 plan.movement = trace.get("movement", "stay")
                 plan.initiative = trace.get("presented", "speak")
-                if trace.get("presented") in ("wait", "watch"):
+                if trace.get("receipt_only") or trace.get("presented") in ("wait", "watch"):
                     plan.speech_before = ""
                 if trace.get("look"):
                     plan.gaze.kind, plan.gaze.target_id = "object", trace["look"]
@@ -328,7 +346,7 @@ class Dialogue:
             if (not trace["error"] and not decision.embodied and req.input.source in ("text", "asr")
                     and decision.reason not in ("review_declined", "unreliable_input")):
                 self.remember(req, plan, decision)
-        if core.preview and not trace["error"]:
+        if core.preview and not trace["error"] and not trace.get("receipt_only"):
             from .live import prefix
             opening = prefix(plan.speech_before) if use_episodes and not plan.actions else plan.speech_before
             core.preview.commit(decision.preview, plan.model_copy(update={"speech_before": opening}))

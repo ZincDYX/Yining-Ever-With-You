@@ -150,7 +150,13 @@ class ChatProvider:
         self.loopback = urlsplit(self.url).hostname in ("localhost", "127.0.0.1", "::1")
         if self.loopback:
             self.budget = 135
-        self.limit_field = "max_tokens" if legacy_limit else "max_completion_tokens"
+        # Direct DeepSeek defaults to reasoning. These short, independently
+        # validated JSON tasks have a small generation budget for public text.
+        # Other compatible gateways may not understand the thinking parameter.
+        direct = output == "live" and urlsplit(self.url).hostname == "api.deepseek.com"
+        if direct and not effort:
+            self.effort = "disabled"
+        self.limit_field = "max_tokens" if legacy_limit or direct else "max_completion_tokens"
         self.name = "chat:" + model
         self._pool = None
 
@@ -231,15 +237,7 @@ class ChatProvider:
             response.raise_for_status()
             if len(response.content) > 512_000:
                 raise ValueError("oversized_response")
-            choice = response.json()["choices"][0]
-            message = choice["message"]
-            if not isinstance(message, dict):
-                raise ValueError("invalid_content")
-            if message.get("refusal") or choice.get("finish_reason") not in (None, "stop"):
-                raise ValueError("incomplete_response")
-            content = message["content"]
-            if not isinstance(content, str):
-                raise ValueError("invalid_content")
+            content = completion_content(response.json())
             if self.output == "text":
                 content = re.sub(r"\A```(?:json)?\s*(.*?)\s*```\Z", r"\1", content.strip(), flags=re.S)
             return content
@@ -381,7 +379,44 @@ def configured_provider():
                         effort=os.getenv("YINING_EFFORT", ""))
 
 
+class GenerationLimit(ValueError):
+    """The service exhausted its token allowance, not a negative review."""
+
+    def __init__(self):
+        super().__init__("incomplete_response")
+
+
+def completion_content(data):
+    choices = data.get("choices") if isinstance(data, dict) and "error" not in data else None
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise ValueError("invalid_content")
+    choice = choices[0]
+    message = choice.get("message")
+    if not isinstance(message, dict) or choice.get("index", 0) != 0:
+        raise ValueError("invalid_content")
+    if message.get("refusal") or message.get("tool_calls"):
+        raise ValueError("incomplete_response")
+    if choice.get("finish_reason") == "length":
+        raise GenerationLimit()
+    if choice.get("finish_reason") not in (None, "stop"):
+        raise ValueError("incomplete_response")
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("invalid_content")
+    return content
+
+
 async def streamed_text(response):
+    # A compatible server can return one complete JSON response even when
+    # streaming was requested. Do not turn this into an empty SSE stream.
+    if response.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json":
+        buf = bytearray()
+        async for part in response.aiter_bytes():
+            if len(buf) + len(part) > 512_000:
+                raise ValueError("oversized_response")
+            buf.extend(part)
+        yield completion_content(json.loads(buf))
+        return
     size = 0
     async for line in response.aiter_lines():
         size += len(line) + 1
@@ -403,8 +438,10 @@ async def streamed_text(response):
         choice = choices[0]
         delta, end = choice.get("delta"), choice.get("finish_reason")
         if (not isinstance(delta, dict) or delta.get("refusal") or delta.get("tool_calls")
-                or choice.get("index", 0) != 0 or end not in (None, "stop")):
+                or choice.get("index", 0) != 0 or end not in (None, "stop", "length")):
             raise ValueError("incomplete_response")
+        if end == "length":
+            raise GenerationLimit()
         text = delta.get("content")
         if text is not None and not isinstance(text, str):
             raise ValueError("invalid_content")

@@ -326,4 +326,6 @@ class Coordinator:
             if terminal and (late or r.status != "succeeded" or step["step"] == len(plan.actions) - 1):
                 status = "closed" if late or r.status != "succeeded" else "done"
                 db.execute("UPDATE turns SET status=? WHERE profile=? AND turn=?", (status, *key))
-            return receipt
+        if terminal and not late and self.mode != "NoMemory":
+            self.dialogue.working.observe_result(r, action)
+        return receipt

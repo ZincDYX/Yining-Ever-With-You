@@ -165,6 +165,11 @@ def scene(req, records, now):
         # Only the first authored line describes the prop from Yining's side.
         # The other fields include a repeat, a player quote and a false distractor.
         for obj in objects:
+            # The model describes the desired state, Unity accepts a toggle.
+            # Advertise the one currently executable direction in the same
+            # scene view used by both the reader and its independent judge.
+            if obj["id"] == "lamp_01" and "toggle" in obj["actions"]:
+                obj["power_intent"] = "lamp_off" if obj["active"] else "lamp_on"
             story = settings.objects.get(obj["id"])
             if story:
                 obj["canon"] = story[0]

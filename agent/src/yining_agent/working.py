@@ -121,6 +121,21 @@ class WorkingSet:
             if len(self.profiles) > 32:
                 self.profiles.popitem(last=False)
 
+    def observe_result(self, receipt, action):
+        """Keep terminal scene results separate from what either person said."""
+        with self.lock:
+            entry = self.profiles.get(receipt.profile_id)
+            if not entry or entry[0][0] != receipt.session_id:
+                return
+            for row in reversed(entry[2]):
+                if row["id"] == receipt.turn_id:
+                    outcome = dict(action=action.type, target=action.target_id, status=receipt.status)
+                    if receipt.status == "succeeded":
+                        outcome["shared"] = any({"player", "yining"} <= set(event.participants)
+                                                for event in receipt.observed_events)
+                    row.setdefault("outcomes", []).append(outcome)
+                    return
+
     def extend(self, req, tail):
         """A late extension cannot follow a cut, profile reset or newer turn."""
         with self.lock:
@@ -175,10 +190,13 @@ class WorkingSet:
             budget = 2700
             in_recent = True
             for row in reversed(rows):
-                if not row["player"] and not row["said"]:
+                if not row["player"] and not row["said"] and not row.get("outcomes"):
                     continue
                 item = dict(player=row["player"], yining=row["said"], cut=row["cut"])
                 size = len(row["player"]) + len(row["said"]) + 32
+                if row.get("outcomes"):
+                    item["outcomes"] = list(row["outcomes"])
+                    size += len(json.dumps(item["outcomes"]))
                 if in_recent and len(turns) < 12 and size <= budget:
                     turns.append(item)
                     budget -= size

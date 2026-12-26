@@ -28,8 +28,12 @@ class ReviewStream:
         return self
 
     async def __aexit__(self, *exc):
+        await self.discard_partial()
+
+    async def discard_partial(self):
         if self.task is not None:
             await finish(self.task)
+            self.task = self.early = None
 
     def _offer(self, text):
         # A trailing field may be incomplete. Only parse a closed prefix of

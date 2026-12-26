@@ -236,6 +236,7 @@ class TurnPlan(Data):
     turn_id: Id
     plan_id: Id
     provider: str
+    confirmed_input: bool = False
     world_revision: int
     expression: Expression
     gesture: Literal["none", "nod", "wave", "headtilt", "talk"]

@@ -15,7 +15,7 @@ from .contracts import CATALOG, Proposal, TurnRequest
 from .dialogue import check_pending, elapsed
 from .memory.context import Directory, directory
 from .planning import validate
-from .providers import ChatProvider, layers
+from .providers import ChatProvider, GenerationLimit, layers
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
 
@@ -79,7 +79,7 @@ def snapshot(dialogue, req, trace):
     return book, packet, previous, avoid, now
 
 
-async def request(model, instruction, packet, limit, review=None):
+async def request(model, instruction, packet, limit, review=None, *, reading_trace=None):
     job = live.payload(model, instruction, packet, limit)
     job["response_format"] = {"type": "json_object"}
 
@@ -88,13 +88,35 @@ async def request(model, instruction, packet, limit, review=None):
             return await review.consume(model.events(job))
         return await model._complete(job)
 
-    # A stalled connection used to consume the entire turn. Only retry a
-    # broken connection, never a rejected claim or partially delivered turn.
-    timeout = min(10., model.budget)
-    try:
-        return await asyncio.wait_for(invoke(), timeout)
-    except (BrokenPipeError, ConnectionResetError, httpx.ConnectError):
-        return await asyncio.wait_for(invoke(), timeout)
+    budget = min(10., model.budget)
+
+    async def bounded():
+        try:
+            if reading_trace is not None:
+                # A stalled interpretation must not consume the complete
+                # request deadline. Cancel that generation before a fresh
+                # attempt. The outer timeout still covers both attempts.
+                return await asyncio.wait_for(invoke(), budget * .55)
+            return await invoke()
+        except (asyncio.TimeoutError, httpx.TimeoutException):
+            if reading_trace is None:
+                raise
+            reading_trace["interpretation_timeout_retry"] = True
+        except GenerationLimit:
+            # Never concatenate truncated fragments. Retry only the affected
+            # model task, with a fresh completion and the same deadline.
+            job[model.limit_field] = min(2048, max(512, 2 * limit))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (502, 503, 504):
+                raise
+            await asyncio.sleep(.15)
+        except (BrokenPipeError, ConnectionResetError, httpx.NetworkError, httpx.RemoteProtocolError):
+            pass
+        if isinstance(review, ReviewStream):
+            await review.discard_partial()
+        return await invoke()
+
+    return await asyncio.wait_for(bounded(), budget)
 
 
 RECOVERY_ERRORS = (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError)
@@ -107,7 +129,7 @@ async def read_input(model, packet, trace, review):
         for attempt in range(2):
             field = "structure"
             try:
-                raw = await request(model, system, packet, 900, review)
+                raw = await request(model, system, packet, 900, review, reading_trace=trace if not attempt else None)
                 return episodes.decode(raw, trace)
             except ValidationError as exc:
                 loc = exc.errors(include_input=False, include_context=False, include_url=False)[0]["loc"]
@@ -291,7 +313,7 @@ async def audit(judge, message, view, schema, trace, timer):
     finally:
         trace[timer] = trace.get(timer, 0) + elapsed(started)
         trace["verify_ms"] = sum(trace.get(key, 0) for key in (
-            "input_review_ms", "speech_review_ms", "relation_review_ms", "stance_review_ms", "intent_review_ms", "feeling_review_ms"))
+            "input_review_ms", "speech_review_ms", "relation_review_ms", "stance_review_ms", "intent_review_ms", "feeling_review_ms", "present_review_ms"))
 
 
 def input_check(judge, packet, trace, overlap=None):
@@ -310,8 +332,14 @@ async def reviewed_line(core, judge, base, trace, reading, previous=None, overla
     observer = overlap.observe_voice if overlap else None
     async with ReviewStream(perspective.SPEECH_FIELDS, check, observe=observer) as review:
         line = await perform(core.provider, base, trace, review)
-        read = await asyncio.shield(reading)
-        ticket = ready_for_voice(core, line, read, overlap.ticket if overlap else previous)
+        # The actor and its critic do not depend on the analyst. A bad
+        # observation must never imply that an otherwise valid line is safe,
+        # but need not destroy the independently completed performance.
+        ticket = None
+        if core.preview and reading.done() and not reading.cancelled() and reading.exception() is None:
+            ticket = ready_for_voice(core, line, reading.result(), overlap.ticket if overlap else previous)
+        elif overlap:
+            ticket = overlap.ticket
         return line, await review.resolve(line), ticket
 
 
@@ -321,16 +349,26 @@ def retain(confirmed, book, decision):
 
 
 async def reconcile(judge, reader, read, verdict, trace):
-    if adjudication.disputed(read, verdict, reader["player"]):
+    text = reader["player"]
+    extra = adjudication.needs_event_review(read, verdict, text)
+    corroborated = False
+    if extra or adjudication.disputed(read, verdict, text):
         pending = {k: v for k, v in reader["evidence"].items() if v.get("status") in ("open", "unresolved")}
         view = dict(player=reader["player"], pending=pending)
         try:
-            other = await audit(judge, adjudication.RELATION, view, adjudication.Observation,
+            instruction = adjudication.RELATION
+            if extra:
+                instruction += "\n只在整句明確無歧義時確認。quote 必須逐字複製完整 player，包含所有限定和標點。"
+            other = await audit(judge, instruction, view, adjudication.Observation,
                                 trace, "relation_review_ms")
-            read, verdict = adjudication.consensus(read, verdict, other, reader["player"])
+            corroborated = (extra and other.confirms(read, text) and other.quote == text
+                            and verdict.parent == read.link == other.parent)
+            read, verdict = adjudication.consensus(read, verdict, other, text)
+            if extra:
+                trace["event_corroborated"] = corroborated
         except (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError):
             trace["relation_inconclusive"] = True
-    return read, verdict
+    return read, verdict, corroborated
 
 
 @dataclass(frozen=True)
@@ -343,15 +381,21 @@ class InputLane:
     notes: bool
     now: datetime
 
-    def authorize(self, read, verdict, trace):
-        return episodes.authorize(self.req, read, verdict, self.book, trace, self.notes, self.now)
+    def authorize(self, read, verdict, trace, *, corroborated=False):
+        return episodes.authorize(self.req, read, verdict, self.book, trace, self.notes, self.now,
+                                  event_corroborated=corroborated)
 
     async def understand(self, read, review, trace, confirmed, deadline):
         verdict = await review.resolve(read)
-        read, verdict = await reconcile(self.judge, self.reader, read, verdict, trace)
+        read, verdict, corroborated = await reconcile(self.judge, self.reader, read, verdict, trace)
+        trace["event_confidence"] = read.confidence
+        if (verdict.preference_request in ("decline", "character") and
+                (read.action == "recommend" or read.recall and read.action in ("look_at", "point_at"))):
+            verdict = verdict.model_copy(update={"action": False})
         trace["requested_action"] = read.action
         trace["action_authorized"] = verdict.action
-        decision = self.authorize(read, verdict, trace)
+        trace["preference_request"] = verdict.preference_request
+        decision = self.authorize(read, verdict, trace, corroborated=corroborated)
         retain(confirmed, self.book, decision)
         gaps = ("unbound", "ambiguous", "unconfirmed")
         incomplete = (verdict.has_omission(self.reader["player"]) or trace.get("invalid_claims")
@@ -400,12 +444,28 @@ class InputLane:
 async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
     """Resolve a split vote with the original request, never the proposed speech."""
     text = req.input.text
-    if (read.action != "none" or decision.action or decision.reason or read.target
+    # The examiner can reject a concrete prop proposal while explicitly
+    # approving a different, unbound selection request. Never reverse a
+    # rejected recommendation, or let the actor grant permission.
+    permission = trace.get("preference_request", "unknown")
+    omitted = read.action == "none" and not read.target and permission not in ("decline", "character")
+    unbound = (read.action in ("look_at", "point_at") and not trace["action_authorized"]
+               and permission == "choose")
+    split = (read.action == "recommend" and decision.reason == "recommend"
+             and permission == "choose" and review.request == "none")
+    # A short literal answer may be classified as present despite agreement
+    # on the record. speech_issue has already checked its exact value.
+    supported = (review.grounded == "memory" or
+                 review.grounded == "present" and read.recall and bool(read.select)
+                 and set(review.answers) == set(read.select))
+    requested = review.request == "recommend" or permission == "choose"
+    if (not (omitted or unbound or split) or decision.action or decision.reason and not split
             or req.input.source not in ("text", "asr") or read.who not in ("self", "question")
-            or read.confidence < .85 or review.request != "recommend" or review.grounded != "memory"
+            or read.confidence < .85 or not requested or not supported
             or len(chosen) != 1 or chosen[0].entry.category != "preference"
             or read.period not in ("current", "usual") or not semantic.direct_request(text)
-            or not recall.unique_point(req, chosen)):
+            or not (point := recall.unique_point(req, chosen))
+            or read.target and read.target != point.target_id):
         return read
     if "gesture_confirmed" not in trace:
         try:
@@ -416,12 +476,13 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
         except RECOVERY_ERRORS:
             trace["gesture_confirmed"] = False
     if trace["gesture_confirmed"]:
-        decision.reason = "recommend"
+        decision.action = point
+        decision.reason = "confirmed_choice"
         return read.model_copy(update={"action": "recommend"})
     return read
 
 
-async def current_feeling(model, judge, packet, line, eligible, trace):
+async def reviewed_event(model, judge, packet, line, eligible, trace):
     pending = {k: v for k, v in eligible.items() if v.get("event") and v.get("status") == "unresolved"}
     if not pending:
         return None
@@ -437,6 +498,15 @@ async def current_feeling(model, judge, packet, line, eligible, trace):
                 or norm(draft.speech) == norm(packet["player"])):
             return None
         line = line.model_copy(update=dict(speech=draft.speech, refs=[draft.event_ref], gesture="none"))
+        if draft.kind == "reported_event":
+            # An event label cannot substitute for the player's own testimony.
+            if not pending[draft.event_ref].get("source"):
+                return None
+            check = await asyncio.wait_for(audit(
+                judge, adjudication.REPORT_REVIEW, dict(view, speech=line.speech), adjudication.ReportReview,
+                trace, "feeling_review_ms"), timeout=3.)
+            trace["report_verified"] = check.confirms(line, pending)
+            return line.model_copy(update=dict(movement="stay", gaze="player")) if trace["report_verified"] else None
         vote = await asyncio.wait_for(audit(
             judge, adjudication.FEELING_REVIEW, dict(view, speech=line.speech), adjudication.FeelingReview,
             trace, "feeling_review_ms"), timeout=3.)
@@ -461,6 +531,25 @@ async def check_abstention(judge, text, line, eligible, trace):
     result = await audit(judge, adjudication.ABSTENTION, view, adjudication.Uncertainty,
                          trace, "stance_review_ms")
     return result.matches(line)
+
+
+async def present_only(voice, judge, packet, previous, trace):
+    """Degrade to a read-only social response when analysis is unavailable."""
+    try:
+        line, verdict, _ = await asyncio.wait_for(voice, 3.)
+        if not adjudication.present_candidate(line, verdict, packet["player"], previous):
+            return None
+        check = await asyncio.wait_for(audit(
+            judge, adjudication.PRESENT_ONLY, dict(player=packet["player"], speech=line.speech),
+            adjudication.PresentOnly, trace, "present_review_ms"), 3.)
+    except RECOVERY_ERRORS:
+        return None
+    if not check.permits(line.speech):
+        return None
+    display = line.model_copy(update=dict(movement="stay", gesture="none", gaze="player"))
+    trace.update(response_only=True, phase="response_only", presented="speak")
+    decision = semantic.Decision(embodied=True, reason="response_only", direction=acting.direct(display, None))
+    return Proposal(speech_before=display.speech, actions=[], memory_refs=[]), decision, []
 
 
 async def private_response(model, judge, trace):
@@ -527,11 +616,27 @@ async def run(dialogue, req, trace, confirmed):
                 trace["policy"] = "initiative"
             voice = asyncio.create_task(reviewed_line(core, judge, base, trace, reading, overlap=overlap))
             lane = InputLane(model, judge, reader, book, req, packet["notes"], now)
-            read, decision = await lane.understand(
-                await reading, review, trace, confirmed, started + turn_budget(model))
+            try:
+                read, decision = await lane.understand(
+                    await reading, review, trace, confirmed, started + turn_budget(model))
+            except RECOVERY_ERRORS as exc:
+                if req.input.source not in ("text", "asr") or confirmed.decision is not None:
+                    raise
+                # No speculative speech, no guessed actions, no record of an
+                # event. Only a strictly reviewed here-and-now utterance can pass.
+                if str(exc) not in ("invalid_reading", "invalid_judgment") and not isinstance(
+                        exc, (httpx.TransportError, asyncio.TimeoutError)):
+                    raise
+                result = await present_only(voice, judge, packet, previous, trace)
+                if result is None:
+                    raise
+                return result
             try:
                 line, verdict, ticket = await asyncio.wait_for(voice, timeout=min(12., model.budget * .35))
-            except (ValueError, TypeError, OSError, httpx.HTTPError, asyncio.TimeoutError):
+            except RECOVERY_ERRORS + (TypeError,) as exc:
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
+                    raise
+                trace["delivery_fault"] = type(exc).__name__
                 line = verdict = ticket = None
         finally:
             await finish(reading, *([voice] if voice else []))
@@ -545,6 +650,9 @@ async def run(dialogue, req, trace, confirmed):
             trace["review_request"] = verdict.request
         # Choosing an item on personal history needs the same evidence as a
         # recall question, even when the actor treats it as a present request.
+        if resolution.present_exchange(read, verdict, line, decision, trace["preference_request"]):
+            decision.action, decision.reason = None, "present_exchange"
+            read = read.model_copy(update={"action": "none", "recall": False})
         authorized_choice = read.action == "recommend" and trace["action_authorized"]
         if not read.recall and (authorized_choice or (verdict and verdict.request == "recommend")):
             read = read.model_copy(update={"recall": True})
@@ -565,12 +673,12 @@ async def run(dialogue, req, trace, confirmed):
                 issue = "" if clear else "unsupported"
         # Only after ordinary repair fails. A new line has no permission
         # to change evidence, execute actions, or reuse discarded audio.
-        if (attempt and issue == "unsupported" and line and verdict and not ambient
+        if (attempt and issue in ("unsupported", "missing") and line and verdict and not ambient
                 and not scope.clarify and not scope.blocked.intersection(line.refs)
                 and read.action == "none" and not decision.action and not line.task and line.move == "speak"
                 and verdict.roles == "aligned" and not verdict.execution and verdict.request == "none"
-                and verdict.speech in ("ok", "unsupported")):
-            revised = await current_feeling(model, judge, packet, line, scope.allowed, trace)
+                and verdict.speech in ("ok", "unsupported", "missing")):
+            revised = await reviewed_event(model, judge, packet, line, scope.allowed, trace)
             if (revised and not checked_references(revised, read, book, packet, scope)
                     and scope.required.issubset(revised.refs) and not working.repeated(revised.speech, previous)):
                 line, ticket, issue = revised, None, ""
@@ -590,8 +698,19 @@ async def run(dialogue, req, trace, confirmed):
             execution = f"{action.type}@{action.target_id}" if action else ""
             if not verdict.execution or verdict.execution == execution:
                 return commit_performance(req, packet, book, decision, line, ticket, trace)
+            trace["execution_check"] = "conflict" if action else "no_action"
             issue = "premature"
         trace["speech_issue"] = issue
+        if (issue == "premature" and trace["action_authorized"]
+                and resolution.requires_receipt(req, read, verdict, line, decision)):
+            # Ignore the whole performance, including its voice preview and
+            # gestures. Only the independently authorized scene request survives.
+            action = decision.action
+            safe = input_only(decision)
+            safe.action = action
+            trace.update(receipt_only=True, presented="speak", movement="stay")
+            plan = Proposal(speech_before="…", actions=[action], memory_refs=[])
+            return validate(req, plan, []), safe, []
         if attempt:
             raise ValueError("review_" + issue)
         trace["repairs"] = 1
@@ -623,6 +742,9 @@ async def run(dialogue, req, trace, confirmed):
                                            "不要新增情節、地點、日期或推測玩家。若只是閒聊就順著聊當下的想法。refs=[]。")
         if handoff:
             correction.update(revision="以寧是接收者。只回應玩家剛剛遞給你的物件，說一句感謝或此刻的感受，不推測動機、溫度、喜好，move=speak。")
+        if read.recall and not ambient and not scope.clarify and correction["evidence"]:
+            agreed = verdict and set(read.select) == set(verdict.answers) == scope.required
+            perspective.focus_recall(correction, scope.required if agreed else ())
         if read.recall and not correction["evidence"] and not ambient:
             perspective.limit_recall(correction)
             trace["evidence_free_repair"] = True
