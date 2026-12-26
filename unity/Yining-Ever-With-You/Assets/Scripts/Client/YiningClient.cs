@@ -47,6 +47,7 @@ namespace Yining
         public string LastTargetId { get; private set; } = "";
         public string LastTurnId { get; private set; } = "";
         public string Provider { get; private set; } = "";
+        internal string[] LastMemoryRefs { get; private set; } = Array.Empty<string>();
         public string SpeechLabel => ReferenceEquals(asr, speech) ? speech.Label :
             asr.Label + " / " + (subtitles ? "僅字幕" : speech.Label);
         public bool LampOn => world.LampOn;
@@ -71,10 +72,11 @@ namespace Yining
             bool windows = Array.IndexOf(args, "--local-voice") >= 0;
             subtitles = Array.IndexOf(args, "--subtitles") >= 0;
             bool azure = Array.IndexOf(args, "--azure-voice") >= 0;
-            bool mic = !probe && Array.IndexOf(args, "--no-mic") < 0 &&
+            bool noMic = Array.IndexOf(args, "--no-mic") >= 0;
+            bool mic = !probe && !noMic &&
                 (useLocalRecognition || Array.IndexOf(args, "--whisper") >= 0);
             IRecognitionProvider recognizer = mic ? new LocalRecognition() :
-                probe ? mock : new DisabledRecognition();
+                probe && !noMic ? mock : new DisabledRecognition();
             string url = azure ? "http://127.0.0.1:8767/synthesize-stream" : ttsEndpoint;
             ISpeechPlaybackProvider playback = probe && !windows ? mock :
                 windows || string.IsNullOrWhiteSpace(url) ? new LocalSpeech() :
@@ -110,6 +112,7 @@ namespace Yining
             if (Room) Room.ResetVisit();
             profile = profileId;
             Date = null;
+            LastMemoryRefs = Array.Empty<string>();
             ClearView();
         }
 
@@ -307,6 +310,7 @@ namespace Yining
             Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = "";
             SubtitleOnly = false;
             LastInitiative = "";
+            LastMemoryRefs = Array.Empty<string>();
             Ambient = source == "ambient";
             Interrupted = false;
             State = DialogueState.Thinking;
@@ -360,6 +364,7 @@ namespace Yining
                 if (action == null || string.IsNullOrWhiteSpace(action.action_id) || !ids.Add(action.action_id))
                     throw new AgentException("無效的動作編號");
 
+            LastMemoryRefs = plan.memory_refs ?? Array.Empty<string>();
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
                 throw new AgentException(plan.speech_before + " (" + Provider.Substring(9) + ")");

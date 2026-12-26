@@ -46,7 +46,9 @@ namespace Yining
         {
             if (!anticipating) coldStart = Time.unscaledTime;
             anticipating = false;
-            Delivery = tone is "fond" or "clinging" or "still" or "relieved" ? tone : null;
+            Delivery = tone is "fond" or "clinging" or "still" or "relieved" or
+                "gentle" or "bright" or "curious" or "questioning" or "reserved" or "soft" or "serious"
+                ? tone : null;
             speech = source;
             deliveryLength = Mathf.Clamp(letters * .158f, 1.15f, 4.2f);
             deliveryStart = Time.unscaledTime;
@@ -103,13 +105,35 @@ namespace Yining
                     "clinging" => new Vector2(3 * settle, 10 - 3 * settle),
                     "fond" => new Vector2(-1, -5),
                     "relieved" => new Vector2(3 * (1 - settle), 2),
+                    "soft" => new Vector2(1.2f + 2 * settle, -1),
+                    "bright" => new Vector2(-2 * (1 - settle), 2),
+                    "curious" => new Vector2(-1, 4 * settle),
+                    "questioning" => new Vector2(1, -3 * settle),
+                    "reserved" => new Vector2(2 * settle, 0),
+                    "serious" => new Vector2(1 - settle, 0),
+                    "gentle" => new Vector2(0, -1.5f * settle),
                     _ => Vector2.zero
                 });
             }
         }
 
-        float Accent(ExpressionPreset key, float turn)
+        float Accent(ExpressionPreset key, float turn, float baseline)
         {
+            // Everyday delivery shades the current emotional preset. A quiet
+            // response must not replace a distressed expression with a smile.
+            if (Delivery == "soft")
+                return key == ExpressionPreset.sad ? Mathf.Lerp(baseline, .34f, turn * .55f) : baseline;
+            if (Delivery is "gentle" or "bright" or "curious" or "questioning" or "reserved" or "serious")
+            {
+                if (key != ExpressionPreset.happy) return baseline;
+                return Delivery switch
+                {
+                    "bright" => Mathf.Lerp(baseline, .76f, .54f * (1 - turn)),
+                    "curious" => Mathf.Lerp(baseline, .26f, .25f * turn),
+                    "gentle" => Mathf.Lerp(baseline, .22f, .3f * turn),
+                    _ => baseline * (1 - .75f * turn)
+                };
+            }
             if (key == ExpressionPreset.happy)
                 return Delivery switch
                 {
@@ -200,7 +224,7 @@ namespace Yining
                 {
                     channel.Value = Mathf.Lerp(channel.Start, channel.Goal, t);
                     if (strength > 0)
-                        channel.Value = Mathf.Lerp(channel.Value, Accent(key.Preset, turn), strength);
+                        channel.Value = Mathf.Lerp(channel.Value, Accent(key.Preset, turn, channel.Value), strength);
                 }
                 mixer.SetWeight(key, channel.Value);
             }

@@ -263,6 +263,24 @@ namespace Yining
             float smile = 0;
             bool settled = false;
             bool beforeVoice = false;
+            double lastAudio = -1;
+            bool held = false;
+
+            void CheckAfterBeat()
+            {
+                if (!face || !actor || tone != "still" || !playing) return;
+                if (actor.Voice.isPlaying)
+                {
+                    held = false;
+                    lastAudio = Time.realtimeSinceStartupAsDouble;
+                    return;
+                }
+                if (held || lastAudio < 0 || Time.realtimeSinceStartupAsDouble - lastAudio < .18) return;
+                Require(face.Delivery == "still" && face.GetWeight("happy") < .06f, "hold eye contact");
+                held = true;
+                Capture("portrait-still-after");
+            }
+
             double until = Time.realtimeSinceStartupAsDouble + limit;
             bool captured = false;
             while (client.Busy && Time.realtimeSinceStartupAsDouble < until)
@@ -297,6 +315,8 @@ namespace Yining
                         Require(face.GetWeight("angry") > .1f, "missing tension");
                     }
                 }
+                // Audio can end well before the presentation receipt or date refresh returns.
+                CheckAfterBeat();
                 if (!captured && client.State == DialogueState.Acting)
                 {
                     yield return new WaitForSeconds(.34f);
@@ -317,9 +337,12 @@ namespace Yining
                 Require(settled && tone != null, "expressive delivery");
                 if (tone == "still" && FullVoice)
                 {
-                    yield return new WaitForSecondsRealtime(.18f);
-                    Require(face.Delivery == "still" && face.GetWeight("happy") < .06f, "hold eye contact");
-                    Capture("portrait-still-after");
+                    while (!held && Time.realtimeSinceStartupAsDouble < until)
+                    {
+                        CheckAfterBeat();
+                        yield return null;
+                    }
+                    Require(held, "missing post-playback observation");
                     yield return new WaitForSecondsRealtime(.74f);
                 }
                 else yield return new WaitForSecondsRealtime(.42f);
@@ -521,7 +544,21 @@ namespace Yining
                 var again = ui.Advance();
                 while (!again.IsCompleted || client.Busy) yield return null;
                 Require(client.Date.day == 2 && client.Date.stories == 1, "date continuity");
-                yield return Turn("第一本書是誰送的？", "", "我說過一次");
+                yield return Turn("第一本書是誰送的？");
+                if (client.Provider.StartsWith("chat:", StringComparison.Ordinal))
+                {
+                    // Live replies vary. Require the giver AND an actual reference
+                    // to yesterday's observed action, not a memorized catchphrase.
+                    var memory = client.Memories();
+                    while (!memory.IsCompleted) yield return null;
+                    Require(memory.IsCompletedSuccessfully && memory.Result != null, "read evidence");
+                    Require(Array.Exists(memory.Result, m => m.kind == "episode" && m.key == "inspect" &&
+                        m.value == item.Id && m.source_kind == "unity" && m.status == "active" &&
+                        Array.IndexOf(client.LastMemoryRefs, m.id) >= 0), "missing shared book evidence");
+                    Require(client.Subtitle.Contains("姊") || client.Subtitle.Contains("姐"), "book giver");
+                    Capture("date-recall");
+                }
+                else Require(client.Subtitle.Contains("我說過一次"), "repeat reminder");
                 Require(client.Attend("lamp_01", true), "point");
                 while (client.Busy) yield return null;
                 Require(client.Date.stories == 2, "lamp story");

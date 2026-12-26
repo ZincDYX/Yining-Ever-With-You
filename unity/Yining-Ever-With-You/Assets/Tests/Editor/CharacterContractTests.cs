@@ -11,6 +11,30 @@ namespace Yining.Tests
 {
     public sealed class CharacterContractTests
     {
+        [Test]
+        public void FaceAcceptsTheSpokenTonesAndClearsUnknownDelivery()
+        {
+            var host = new GameObject("Delivery contract");
+            host.SetActive(false);
+            try
+            {
+                var type = Type.GetType("Yining.YiningExpressionController, Assembly-CSharp", true);
+                var face = host.AddComponent(type);
+                var begin = type.GetMethod("BeginDelivery");
+                var current = type.GetProperty("Delivery");
+                foreach (var tone in new[] { "fond", "clinging", "still", "relieved", "gentle",
+                             "bright", "curious", "questioning", "reserved", "soft", "serious", "unknown" })
+                {
+                    begin.Invoke(face, new object[] { tone, null, 8 });
+                    Assert.AreEqual(tone == "unknown" ? null : tone, current.GetValue(face), tone);
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(host);
+            }
+        }
+
         [TestCase("你好。", "a", 1, true)]
         [TestCase("你好。過來坐。", "a", 1, true)]
         [TestCase("別過來。", "a", 1, false)]
