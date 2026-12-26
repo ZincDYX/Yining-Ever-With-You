@@ -135,14 +135,39 @@ def fingerprint(target):
     return "prop_" + hashlib.sha256(payload.encode()).hexdigest()[:16]
 
 
+AddressStyle = Literal["name", "repeat"]
+Gender = Literal["", "female", "male", "nonbinary", "private"]
+DisplayName = Annotated[StrictStr, StringConstraints(strip_whitespace=True, max_length=16,
+                                                   pattern=r"^[\p{L}\p{M}\p{N}·・' -]*$")]
+
+
 class DateCommand(Session):
     # Three independent dwell receipts. Turning directly to page 3 yields only bit 2.
     read_pages: StrictInt = Field(default=0, ge=0, le=7)
     day: StrictInt = Field(ge=0)
-    command: Literal["start", "end", "next"]
+    command: Literal["start", "end", "next", "identify"]
+    display_name: DisplayName = ""
+    gender: Gender = ""
+    address_style: AddressStyle = "name"
+
+    @model_validator(mode="after")
+    def valid_identity(self):
+        if self.display_name and (not self.gender or not any(c.isalnum() for c in self.display_name)):
+            raise ValueError("invalid_display_name")
+        if self.address_style == "repeat" and (not self.display_name or not self.display_name[-1].isalpha()):
+            raise ValueError("invalid_repeated_name")
+        if self.command == "identify" and not self.gender:
+            raise ValueError("missing_gender")
+        if self.gender and self.command not in ("start", "identify"):
+            raise ValueError("unexpected_identity")
+        return self
 
 
 class DateView(Data):
+    address: DisplayName = ""
+    address_style: AddressStyle = "name"
+    display_name: DisplayName = ""
+    gender: Gender = ""
     window_arrival: bool = False
     live_arrival: bool = False
     affinity: float = .5

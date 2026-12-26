@@ -43,6 +43,7 @@ def snapshot(dialogue, req, trace):
         current = [m for m in rows if m.status in ("active", "unconfirmed")]
         state = core.psy.updater.initial(now) if blind else core.psy.state(db, req.profile_id)
         scene = semantic.scene(req, current, now)
+        profile = dates.identity(db, req.profile_id)
         query = text + " " + scene.get("pointing", "") if scene.get("pointing") else text
         book = directory(db, req.profile_id, rows, query, req.date_number, consent, now)
         expiry = None if blind else core.store.last_expiry(db, req.profile_id)
@@ -58,7 +59,7 @@ def snapshot(dialogue, req, trace):
                       opportunities=agenda.project(book.goals, req.date_number, scene["objects"]),
                       affinity=round(state.affinity, 3), persistence=round(state.persistence, 3),
                       recent_changes=[dict(day=p.date, feeling=p.feeling.model_dump()) for p in impressions[:3]])
-    packet = dict(scene=scene, state=layers(state), continuity=continuity, evidence=book.evidence,
+    packet = dict(scene=scene, player_profile=profile, state=layers(state), continuity=continuity, evidence=book.evidence,
                   recent=history["recent"], earlier=history["earlier"], player=text, notes=consent,
                   delivery=history.get("delivery", []))
     trace.update(window=len(history["recent"]), pool_size=len(book.handles), embodied=True,
@@ -374,7 +375,7 @@ async def run(dialogue, req, trace, confirmed):
     base = dict(packet, character=card, avoid_phrasing=avoid)
     # Exclude authored examples and dialogue filler from the input analyst.
     # The actor still receives the full bounded conversation and character.
-    reader = dict(evidence=book.evidence,
+    reader = dict(evidence=book.evidence, player_profile=packet["player_profile"],
                   day=book.day, source=packet["scene"]["source"],
                   recent=packet["recent"][-2:], state=packet["state"],
                   continuity=packet["continuity"], senses=packet["scene"]["senses"],
@@ -445,7 +446,12 @@ async def run(dialogue, req, trace, confirmed):
                           revision="只用真實證據，沒依據就坦白不確定。不要照抄。換自然口氣接話。")
         if issue == "premature":
             correction.update(revision="動作尚未確認。只表達此刻意願，不要描述或宣稱任何操作。")
-        if issue in ("time", "owner", "unsupported", "missing"):
+        if issue == "unsupported" and not read.recall and not read.select and not (verdict and verdict.answers):
+            # A failed inference in casual talk does not turn the exchange into a recall test.
+            correction.update(evidence={}, earlier=[], continuity={}, recent=[],
+                              revision="只回應對方這一句。說此刻的感受，或順著對方的話自然地問一個短問題。"
+                                       "不猜對方的經歷、喜好、動機或眼前動作，不添加過去的事，refs=[]。")
+        elif issue in ("time", "owner", "unsupported", "missing"):
             selected = read.select + (verdict.answers if verdict else [])
             requested = scope.repair(selected)
             correction.update(recent=[], earlier=[], evidence=requested,

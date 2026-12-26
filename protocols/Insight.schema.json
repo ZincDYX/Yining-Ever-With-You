@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Insight",
+  "$defs": {
+    "Gauge": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "title": "Key",
+          "type": "string"
+        },
+        "label": {
+          "title": "Label",
+          "type": "string"
+        },
+        "value": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Value",
+          "type": "number"
+        },
+        "delta": {
+          "maximum": 1,
+          "minimum": -1,
+          "title": "Delta",
+          "type": "number"
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "value",
+        "delta"
+      ],
+      "title": "Gauge",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "attitude": {
+      "title": "Attitude",
+      "type": "string"
+    },
+    "events": {
+      "title": "Events",
+      "type": "integer"
+    },
+    "gauges": {
+      "items": {
+        "$ref": "#/$defs/Gauge"
+      },
+      "title": "Gauges",
+      "type": "array"
+    }
+  },
+  "required": [
+    "attitude",
+    "events",
+    "gauges"
+  ],
+  "title": "Insight",
+  "type": "object"
+}

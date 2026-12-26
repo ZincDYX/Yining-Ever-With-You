@@ -3,6 +3,41 @@
   "$id": "urn:yining:1.0:DateView",
   "additionalProperties": false,
   "properties": {
+    "address": {
+      "default": "",
+      "maxLength": 16,
+      "pattern": "^[\\p{L}\\p{M}\\p{N}·・' -]*$",
+      "title": "Address",
+      "type": "string"
+    },
+    "address_style": {
+      "default": "name",
+      "enum": [
+        "name",
+        "repeat"
+      ],
+      "title": "Address Style",
+      "type": "string"
+    },
+    "display_name": {
+      "default": "",
+      "maxLength": 16,
+      "pattern": "^[\\p{L}\\p{M}\\p{N}·・' -]*$",
+      "title": "Display Name",
+      "type": "string"
+    },
+    "gender": {
+      "default": "",
+      "enum": [
+        "",
+        "female",
+        "male",
+        "nonbinary",
+        "private"
+      ],
+      "title": "Gender",
+      "type": "string"
+    },
     "window_arrival": {
       "default": false,
       "title": "Window Arrival",

@@ -41,6 +41,10 @@ def migrate(store):
         db.execute("""CREATE TABLE IF NOT EXISTS delivered (
             profile TEXT, turn TEXT, revision INTEGER, cue TEXT, PRIMARY KEY(profile,turn),
             FOREIGN KEY(profile,turn) REFERENCES turns(profile,turn) ON DELETE CASCADE)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS player_identity (
+            profile TEXT PRIMARY KEY, display_name TEXT NOT NULL, gender TEXT NOT NULL)""")
+        if "address_style" not in {r[1] for r in db.execute("PRAGMA table_info(player_identity)")}:
+            db.execute("ALTER TABLE player_identity ADD COLUMN address_style TEXT NOT NULL DEFAULT 'name'")
         db.execute("""CREATE TABLE IF NOT EXISTS dates (
             profile TEXT PRIMARY KEY, day INTEGER, phase TEXT, ending TEXT)""")
         if "date_number" not in {r[1] for r in db.execute("PRAGMA table_info(turns)")}:

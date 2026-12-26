@@ -276,7 +276,7 @@ class Dialogue:
                 httpx.HTTPError, OSError, asyncio.TimeoutError) as exc:
             trace["error"] = error_code(exc)
             label = "fallback:" + trace["error"]
-            proposal = say("模型未通過檢查，請重試。")
+            proposal = say("這次沒能確認回答的內容，請再試一次。")
             decision, candidates = confirmed.decision or semantic.Decision(), []
         finally:
             core.pending.pop(key, None)

@@ -47,6 +47,8 @@ def actor(packet):
                   scene=room, state=packet["state"], continuity=packet["continuity"],
                   evidence=views(packet["evidence"]), avoid_phrasing=packet["avoid_phrasing"],
                   earlier_player_quotes=packet["earlier"], dialogue=dialogue(packet["recent"]))
+    if packet.get("player_profile"):
+        result["player_profile"] = packet["player_profile"]
     if packet.get("delivery"):
         result["recent_delivery"] = packet["delivery"]
     if "objective" in packet:
@@ -77,7 +79,7 @@ def speech_review(base, line):
     card = base["character"]
     scene = base["scene"]
     fields = ("day", "source", "senses", "pointing", "objects", "told", "comic")
-    return dict(character={k: card[k] for k in ("identity", "voice", "limits", "bio", "interests")},
+    return dict(player_profile=base.get("player_profile", {}), character={k: card[k] for k in ("identity", "voice", "limits", "bio", "interests")},
                 scene={k: scene[k] for k in fields if k in scene},
                 dialogue=dialogue(base["recent"][-2:]), evidence=views(base["evidence"]),
                 玩家原話=base["player"], 以寧草稿=line)

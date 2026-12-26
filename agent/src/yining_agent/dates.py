@@ -12,6 +12,27 @@ from .planning import CLARIFY, MISSING, allowed, reference, say
 from .story import ACTIVE, DATES, DateView, fingerprint, norm
 
 
+def identity(db, profile):
+    row = db.execute("SELECT display_name,gender,address_style FROM player_identity WHERE profile=?",
+                     (profile,)).fetchone()
+    if not row:
+        return {}
+    name, gender, style = row
+    return dict(display_name=name, gender=gender, address_style=style,
+                address=name[-1:] * 2 if style == "repeat" else name)
+
+
+def set_identity(db, cmd):
+    """Set once per save, in the same transaction as the date transition."""
+    current = identity(db, cmd.profile_id)
+    if current:
+        if any(getattr(cmd, key) != current[key] for key in ("gender", "display_name", "address_style")):
+            raise HTTPException(409, "identity_locked")
+        return
+    db.execute("INSERT INTO player_identity(profile,display_name,gender,address_style) VALUES(?,?,?,?)",
+               (cmd.profile_id, cmd.display_name, cmd.gender, cmd.address_style))
+
+
 def position(db, profile):
     row = db.execute("SELECT day,phase,ending FROM dates WHERE profile=?", (profile,)).fetchone()
     return tuple(row) if row else (0, "new", "")
@@ -100,7 +121,10 @@ def snapshot(core, db, profile):
                 line = sendoff
     live = (day > 1 and phase == "playing" and state.model_affect
             and core.mode == "FullSystem" and getattr(core.provider, "semantic", False))
-    return DateView(window_arrival=BOOK.staging.window_arrival and day == 1,
+    player = identity(db, profile)
+    if phase == "playing" and day == 1 and player.get("address") and line:
+        line = player["address"] + "，" + line
+    return DateView(**player, window_arrival=BOOK.staging.window_arrival and day == 1,
                     affinity=round(state.affinity, 4), live_arrival=live,
                     edition=edition(records, day), day=day, phase=phase, opening=DATES.opening,
                     line="" if live else line, ending=title,
@@ -134,7 +158,12 @@ def transition(core, db, cmd):
                   AND started<?""", (p, core.store.now().timestamp() - RULES.turn_timeout_seconds))
     if db.execute("SELECT 1 FROM turns WHERE profile=? AND status IN ('pending','acting')", (p,)).fetchone():
         raise HTTPException(409, "turn_in_progress")
+    if cmd.command == "identify" and day > 0:
+        set_identity(db, cmd)
+        return snapshot(core, db, p)
     if cmd.command == "start" and phase == "new":
+        if cmd.gender:
+            set_identity(db, cmd)
         day, phase = 1, "playing"
     elif cmd.command == "next" and phase == "ended":
         day, phase, code = day + 1, "playing", ""

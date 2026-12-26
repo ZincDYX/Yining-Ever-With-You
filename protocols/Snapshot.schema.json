@@ -96,6 +96,13 @@
     "state": {
       "$ref": "#/$defs/PsychologicalState"
     },
+    "changes": {
+      "additionalProperties": {
+        "type": "number"
+      },
+      "title": "Changes",
+      "type": "object"
+    },
     "day": {
       "title": "Day",
       "type": "integer"
@@ -118,6 +125,7 @@
   },
   "required": [
     "state",
+    "changes",
     "day",
     "pending",
     "session",

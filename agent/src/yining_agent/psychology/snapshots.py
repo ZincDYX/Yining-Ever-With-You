@@ -7,11 +7,13 @@ from pydantic import ValidationError
 from ..memory.models import MemoryRecord, StrictModel
 from ..story import DATES
 from .models import PsychologicalState
+from .insight import levels
 
 
 class Snapshot(StrictModel):
     version: Literal[1] = 1
     state: PsychologicalState
+    changes: dict[str, float]
     day: int
     pending: dict[str, int]
     session: str
@@ -19,7 +21,7 @@ class Snapshot(StrictModel):
 
 
 def fingerprint(config):
-    reducer = f"v3|{DATES.recovery}|{DATES.edge}|{config.model_dump_json()}"
+    reducer = f"v4|{DATES.recovery}|{DATES.edge}|{config.model_dump_json()}"
     return sha256(reducer.encode()).hexdigest()
 
 
@@ -70,12 +72,21 @@ def materialize(db, profile, store, updater, timeline):
     state = prior.state if prior else updater.initial(events[0].timestamp)
     seen = dict.fromkeys(state.source_event_ids)
     state = state.model_copy(update={"source_event_ids": []})
+    changes = prior.changes if prior else {}
+    group = baseline = None
     for event in events:
         if event.event_id not in seen:
+            # Capture only the final turn. Exclude elapsed time before the turn
+            # and combine its relationship event and appraisal into one delta.
+            if group != (event.session_id, event.turn_id):
+                group = (event.session_id, event.turn_id)
+                baseline = levels(updater.decay(state, event.timestamp))
             seen[event.event_id] = None
             state = updater.apply(state, event).model_copy(update={"source_event_ids": []})
     state = state.model_copy(update={"source_event_ids": list(seen)})
-    snapshot = Snapshot(state=state, day=cursor["day"], pending={k: day for k, (_, day) in pending.items()},
+    if baseline is not None:
+        changes = {key: value - baseline[key] for key, value in levels(state).items()}
+    snapshot = Snapshot(state=state, changes=changes, day=cursor["day"], pending={k: day for k, (_, day) in pending.items()},
                         session=records[0].session_id, turn=records[0].turn_id)
     db.execute("""INSERT INTO mem_snapshots(profile_id, cutoff, config, payload) VALUES (?,?,?,?)
         ON CONFLICT(profile_id) DO UPDATE SET cutoff=excluded.cutoff, config=excluded.config,

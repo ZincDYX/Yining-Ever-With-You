@@ -21,7 +21,8 @@ if (root / "agent/src/yining_agent/memory/__init__.py").exists():
     schemas.extend([MemoryPolicy, MemoryRecord, Snapshot])
 if (root / "agent/src/yining_agent/psychology/__init__.py").exists():
     from yining_agent.psychology import PsychologyConfig
-    schemas.append(PsychologyConfig)
+    from yining_agent.psychology.insight import Insight
+    schemas.extend([PsychologyConfig, Insight])
 
 for schema in schemas:
     target = root / "protocols" / (schema.__name__ + ".schema.json")

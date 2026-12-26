@@ -23,6 +23,7 @@ from .memory import MemoryStore
 from .psychology.service import verified_records
 from .providers import configured_provider
 from . import dates, speech
+from .psychology import snapshots, insight
 from .contracts import Presentation
 from .story import ACTIVE, DateCommand, DateView, Heard, parse_content
 
@@ -270,6 +271,15 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         with store.transaction() as db:
             return core.psy.state(db, profile_id)
 
+    @app.get("/v1/state/insight", response_model=insight.Insight)
+    def state_insight(profile_id: Id):
+        with store.transaction() as db:
+            if core.mode == "NoMemory":
+                return insight.describe(core.psy.updater.initial(store.now()), {})
+            current = core.psy.state(db, profile_id)
+            _, saved = snapshots.load(db, profile_id, snapshots.fingerprint(core.psy.updater.config))
+            return insight.describe(current, saved.changes if saved else {})
+
     @app.get("/v1/memories")
     def memories(profile_id: Id, history: bool = False, choices: bool = False):
         with store.transaction() as db:
@@ -318,6 +328,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         with store.transaction() as db:
             store.reset(db, body.profile_id)
             core.dialogue.forget(body.profile_id)
+            db.execute("DELETE FROM player_identity WHERE profile=?", (body.profile_id,))
             db.execute("DELETE FROM dates WHERE profile=?", (body.profile_id,))
             db.execute("DELETE FROM turns WHERE profile=?", (body.profile_id,))
             return {"reset": True}
