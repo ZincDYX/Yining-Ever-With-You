@@ -97,3 +97,71 @@ def test_denied_recommendation_does_not_turn_a_statement_into_a_recall_question(
                                spoken="那下回一起泡吧。", facts=[("我", "飲品", "紅茶", "add", "")])
         assert not trace["error"] and not trace["repairs"] and trace["fact_results"] == ["ADD"]
         assert not frames[-1]["actions"]
+
+
+@pytest.mark.parametrize("override,ok", [
+    ({}, True),
+    ({"purpose": "fact"}, False),
+    ({"stance": "claim"}, False),
+    ({"event_ref": "e999"}, False),
+    ({"quote": "漏掉了一句话"}, False),
+    ({"consistent": False}, False),
+])
+def test_present_affect_review_is_narrow_and_independent(override, ok):
+    with app() as (client, model):
+        ask(client, model, "我故意失約了。", event="breach", spoken="我還在等呢。")
+        send = model._complete
+        answer = "我現在心裡還是有點悶。"
+        model.stance = dict(stance="other", answerable=False, quote=answer)
+        seen = []
+
+        async def adjudicate(job):
+            system, packet = [m["content"] for m in job["messages"]]
+            if system.startswith(episodes.BOUNDARY + adjudication.FEELING_REVIEW):
+                payload = json.loads(packet)
+                seen.append(payload)
+                ref, = payload["pending"]
+                assert payload["pending"][ref]["event"] == "breach"
+                vote = dict(purpose="feeling_now", stance="feeling_only",
+                            event_ref=ref, quote=answer, consistent=True)
+                return json.dumps({**vote, **override})
+            return await send(job)
+
+        model._complete = adjudicate
+        trace, frames, _ = ask(client, model, "之前失約那件事，你現在怎麼想？",
+                               who="question", recall=True, spoken=answer, grounded="present")
+        assert len(seen) == 1 and trace["feeling_verified"] is ok
+        assert (frames[-1]["speech_before"] == answer) is ok
+        assert not frames[-1]["actions"] and not frames[-1]["memory_refs"]
+        assert not trace["error"] if ok else trace["error"] == "review_unsupported"
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_unknown_draft_is_replaced_only_by_verified_present_speech(accept):
+    with app() as (client, model):
+        ask(client, model, "我故意失約了。", event="breach", spoken="我還在等呢。")
+        send = model._complete
+        original = "我不太知道。"
+        model.stance = dict(stance="other", answerable=False, quote=original)
+        fresh = "我現在有點失落。"
+
+        async def adjudicate(job):
+            system, packet = [m["content"] for m in job["messages"]]
+            if system.startswith(episodes.BOUNDARY + adjudication.FEELING_DRAFT):
+                data = json.loads(packet)
+                assert original not in packet and set(data) == {"pending", "state", "player"}
+                return json.dumps(dict(event_ref=next(iter(data["pending"])), speech=fresh))
+            if system.startswith(episodes.BOUNDARY + adjudication.FEELING_REVIEW):
+                data = json.loads(packet)
+                assert data["speech"] == fresh
+                return json.dumps(dict(purpose="feeling_now", stance="feeling_only" if accept else "claim",
+                                       quote=fresh, event_ref=next(iter(data["pending"])), consistent=True))
+            return await send(job)
+
+        model._complete = adjudicate
+        trace, frames, _ = ask(client, model, "你現在還難過嗎？", recall=True, grounded="unknown",
+                               spoken=original, verdict="unsupported")
+        assert trace["feeling_route"] == "redraft" and trace["feeling_verified"] is accept
+        assert (frames[-1]["speech_before"] == fresh) is accept
+        assert bool(frames[-1]["memory_refs"]) is accept
+        assert not frames[-1]["actions"]

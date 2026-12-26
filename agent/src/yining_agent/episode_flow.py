@@ -291,7 +291,7 @@ async def audit(judge, message, view, schema, trace, timer):
     finally:
         trace[timer] = trace.get(timer, 0) + elapsed(started)
         trace["verify_ms"] = sum(trace.get(key, 0) for key in (
-            "input_review_ms", "speech_review_ms", "relation_review_ms", "stance_review_ms", "intent_review_ms"))
+            "input_review_ms", "speech_review_ms", "relation_review_ms", "stance_review_ms", "intent_review_ms", "feeling_review_ms"))
 
 
 def input_check(judge, packet, trace, overlap=None):
@@ -421,6 +421,34 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
     return read
 
 
+async def current_feeling(model, judge, packet, line, eligible, review, trace):
+    pending = {k: v for k, v in eligible.items() if v.get("event") and v.get("status") == "unresolved"}
+    if not pending:
+        return None
+    view = dict(player=packet["player"], state=packet["state"], pending=perspective.views(pending))
+    direct = review.grounded == "present" and review.speech == "ok" and set(line.refs) <= pending.keys()
+    trace["feeling_route"] = "review" if direct else "redraft"
+    try:
+        if not direct:
+            # Never approve a disputed utterance by relaxing its original
+            # verdict. Discard it and expose only confirmed emotional context.
+            response = await asyncio.wait_for(request(
+                model, episodes.BOUNDARY + adjudication.FEELING_DRAFT, view, 145), timeout=3.)
+            draft = adjudication.FeelingDraft.model_validate_json(response)
+            if (draft.event_ref not in pending or not draft.speech.strip() or not acting.safe_text(draft.speech)
+                    or norm(draft.speech) == norm(packet["player"])):
+                return None
+            line = line.model_copy(update=dict(speech=draft.speech, refs=[draft.event_ref], gesture="none"))
+        vote = await asyncio.wait_for(audit(
+            judge, adjudication.FEELING_REVIEW, dict(view, speech=line.speech), adjudication.FeelingReview,
+            trace, "feeling_review_ms"), timeout=3.)
+        valid = vote.confirms(line, pending)
+    except RECOVERY_ERRORS:
+        valid = False
+    trace["feeling_verified"] = valid
+    return line.model_copy(update=dict(movement="stay", gaze="player")) if valid else None
+
+
 async def check_abstention(judge, text, line, eligible, trace):
     # Visible props are candidates, never proof of a past interaction. Even
     # a hedged answer may introduce one without a supporting reference.
@@ -533,6 +561,17 @@ async def run(dialogue, req, trace, confirmed):
                 clear = await check_abstention(judge, packet["player"], line, eligible, trace)
                 trace["abstention_verified"] = clear
                 issue = "" if clear else "unsupported"
+        # Only after ordinary repair fails. A new line has no permission
+        # to change evidence, execute actions, or reuse discarded audio.
+        if (attempt and issue == "unsupported" and line and verdict and not ambient
+                and not scope.clarify and not scope.blocked.intersection(line.refs)
+                and read.action == "none" and not decision.action and not line.task and line.move == "speak"
+                and verdict.roles == "aligned" and not verdict.execution and verdict.request == "none"
+                and verdict.speech in ("ok", "unsupported")):
+            revised = await current_feeling(model, judge, packet, line, scope.allowed, verdict, trace)
+            if (revised and not checked_references(revised, read, book, packet, scope)
+                    and scope.required.issubset(revised.refs) and not working.repeated(revised.speech, previous)):
+                line, ticket, issue = revised, None, ""
         if not issue and (ambient or not read.recall) and line.speech and (
                 norm(line.speech) == norm(packet["player"]) or working.repeated(line.speech, previous)):
             issue = "echo"

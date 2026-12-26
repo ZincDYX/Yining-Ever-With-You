@@ -220,6 +220,42 @@ quote 複製包含請求動作的完整連續原文，無請求留空。只輸�
 """
 
 
+class FeelingDraft(Data):
+    event_ref: str = Field(max_length=16)
+    speech: str = Field(max_length=80)
+
+
+FEELING_DRAFT = """
+你是沈以寧。只處理玩家以一件未解的事情為背景、詢問你現在的感受。
+查問歷史或偏好、要求動作、臆測或話題不能唯一對應已有的事件時，兩個欄位都留空。
+只用一句自然口語直接說你此刻的一種主觀感受，不能複述或補寫發生過的事情、推測別人、提議或反問。
+只輸出 {"event_ref":"對應的事件編號","speech":"現在的感受"}。
+"""
+
+
+class FeelingReview(Data):
+    purpose: Literal["feeling_now", "fact", "other"]
+    stance: Literal["feeling_only", "claim", "other"]
+    event_ref: str = Field(max_length=16)
+    quote: str = Field(max_length=135)
+    consistent: StrictBool
+
+    def confirms(self, line, pending):
+        return (self.purpose == "feeling_now" and self.stance == "feeling_only"
+                and self.consistent and self.event_ref in pending and self.quote == line.speech
+                and set(line.refs) <= {self.event_ref})
+
+
+FEELING_REVIEW = """
+只核對當下感受。若玩家以過去的事為話題、只問以寧現在的感受，用 feeling_now；
+問發生過什麼、時間、責任人、偏好、動作或混合問題填 fact。無法確定填 other。
+僅表達以寧自己的當下主觀感受才用 feeling_only。提到任何具體經歷、猜測對方、承諾、行動、
+暗示之前或之後怎樣、聲稱和好都填 claim。判斷是否與角色狀態一致。
+event_ref 只填原話唯一明確對應的未解事件，無或不清楚就留空。quote 必須逐字複製回話。
+只輸出 {"purpose":"other","stance":"other","event_ref":"","quote":"","consistent":false}。
+"""
+
+
 class Uncertainty(Data):
     stance: Literal["abstention", "assertion", "other"]
     answerable: StrictBool
