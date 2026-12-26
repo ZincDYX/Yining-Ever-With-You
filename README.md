@@ -33,6 +33,8 @@ On a new save, choose a gender or **不透露** and optionally enter a nickname.
 
 Press **T** to type, including Chinese IME input. Local Whisper can preview an unfinished recording while you hold **V**. Release to run the final pass, edit the result and confirm it. The partial text stays on the computer. The optional **手記 → 心情** page shows live values and changes from the latest recorded psychological event. Select **釘在角落** to see a compact view while talking, then **取消釘選** on that page to hide it.
 
+For the optional companion, start a game first. In a second PowerShell window at the repository root, run `.\.venv\Scripts\python.exe scripts\monitor.py` and open [the local dashboard](http://127.0.0.1:8787). Add `--legacy` if you selected the older desktop save in the launcher. The dashboard shows personal memory entries, so keep it outside the recording area unless using a demo save. It listens only on this computer. Press Ctrl+C to stop it.
+
 ## Anniversary visits
 
 Choose **開始約會** to start your first home visit on your first anniversary. Aim at a prop for 2.4 seconds or point to it directly. Camera direction approximates attention. End the day with **結束今天** and choose **下一次約會** to advance. Relaunching resumes the current visit. Five daily outcomes allow another visit. The farewell ending requires a confirmed profile reset to start over.

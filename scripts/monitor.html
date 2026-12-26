@@ -1,0 +1,69 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>以宁 · 此刻</title><style>
+*{box-sizing:border-box}body{margin:auto;background:#12181e;color:#f8edda;max-width:1260px;padding:4vw;font:16px/1.5 'Microsoft YaHei UI',sans-serif}
+header,article,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid #536260;padding-bottom:20px}h1{font:500 36px SimSun,serif;margin:0}b{color:#f8bf9e}
+small,footer{color:#a9b9be}h2{font:normal 22px SimSun,serif;margin:0 0 20px}section{background:#1d272e;border-radius:18px;padding:24px}
+main{display:grid;grid-template-columns:1fr 1.25fr;gap:16px;margin:22px 0}
+aside{display:flex;flex-direction:column;gap:16px}.row{margin-top:11px}meter{width:36%;margin-left:auto;height:12px}
+meter::-webkit-meter-bar{background:#10191f;border:none}meter::-webkit-meter-optimum-value{background:#8ad2c4}i{color:#9ed8c3;font:14px monospace;min-width:48px;text-align:right}
+article{border-top:1px solid #38454a;padding:13px 0}article div{flex:1;overflow-wrap:anywhere}
+article strong{display:block;font-size:19px}article.used{padding-left:10px;border-left:3px solid #94d9bd;background:#243935}
+.old{opacity:.63}.old strong{text-decoration:line-through}#status{color:#90d5bc}
+#receipts{line-height:2}footer{margin-top:20px;font-size:14px}@media(max-width:780px){main{grid-template-columns:1fr}header{flex-wrap:wrap}h1{font-size:29px}}
+body{padding:2.2vh 3vw}h1{font-size:30px}header{padding-bottom:12px}main{margin:14px 0;gap:14px}
+section{padding:17px 21px}aside{gap:12px}h2{margin-bottom:9px}.row{margin-top:4px}
+article{padding:8px 0}article strong{font-size:18px}#notes{overflow:auto;max-height:58vh}
+#receipts{line-height:1.45}footer{margin-top:12px}
+@media(min-width:780px) and (max-height:800px){body{font-size:14px}section{padding:12px 19px}.row{margin-top:1px}h2{font-size:18px}}
+@media(max-width:500px){body{margin:0}.row{font-size:14px;gap:5px}.row meter{width:26%}section{padding:12px}}
+</style><header><h1>以宁　<span style="color:#a6cfc5">此刻</span></h1><b id="attitude"></b><b id="day">等待见面</b><span id="status">连接演示存档中</span></header>
+<main><aside><section id="traits"></section><section id="relation"></section><section id="affect"></section></aside>
+<section><h2>记忆手记　<small id="sum"></small></h2><div id="notes"></div></section></main>
+<section><h2>这一轮　<small id="turn"></small></h2><div id="receipts"></div></section>
+<footer>仅限本机存档　·　绿色表示本轮引用，划线是已替代的旧版本。数字为模型与程序的状态量，非临床评估。增减量取自最近一次心理事件所在的回合，当前值会随时间恢复。动作以场景回执为准。</footer>
+<script>
+const el=id=>document.getElementById(id), put=(id,v)=>el(id).textContent=v
+const node=(parent,tag,text,cls='')=>{const child=document.createElement(tag);child.textContent=text;child.className=cls;parent.append(child);return child}
+
+function group(id,title,fields){
+ const block=el(id);block.replaceChildren();node(block,'h2',title)
+ for(const [caption,a,b] of fields){
+  if(!Number.isFinite(a))continue
+  const row=node(block,'div',caption,'row'),bar=node(row,'meter','')
+  bar.max=1;bar.value=a;node(row,'span',a.toFixed(3))
+  const d=b;node(row,'i',!Number.isFinite(d)||Math.abs(d)<.0005?'':(d>0?'+':'')+d.toFixed(3))
+ }
+}
+function show(s){
+ if(!s.traits)throw Error()
+ const {attitude,gauges,events:count}=s.insight
+ put('attitude',attitude);put('status','●  实时同步 · '+count+' 件心理事件')
+ put('day','第 '+s.day+' 次约会')
+ group('traits','01　稳定性格',[['依恋焦虑',s.traits.attachment_anxiety],['依恋回避',s.traits.attachment_avoidance]])
+ const values=gauges.map(v=>[v.label,v.value,v.delta])
+ group('relation','02　关系积累 · 最近变化',values.slice(0,4))
+ group('affect','03　此刻情绪 · 最近变化',values.slice(4))
+ const log=el('notes'),scroll=log.scrollTop;log.replaceChildren()
+ put('sum',s.total+' 条 · '+s.memory.filter(x=>x.used).length+' 条引用')
+ if(!s.memory.length)node(log,'small','还没有可展示的偏好、生活属性或场景经历。')
+ for(const m of s.memory){
+  const a=node(log,'article','',(m.used?'used ':'')+(!m.active?'old':''))
+  node(a,'b',m.kind)
+  const d=node(a,'div','');node(d,'small',m.title);node(d,'strong',m.value)
+  node(a,'small',(m.day?'第 '+m.day+' 次':'来源未标日期')+(m.used?' · 引用':''))
+ }
+ log.scrollTop=scroll;put('turn',s.key&&Number.isFinite(s.elapsed_ms)?'服务端决策 '+(s.elapsed_ms/1000).toFixed(2)+' 秒，不含音频和动作':'等待输入')
+ const results={succeeded:'完成',failed:'失败',cancelled:'取消',accepted:'收到',pending:'等待',running:'执行中'}
+ const events={breach:'失约',apology:'道歉',promise:'约定',fulfillment:'履约',care:'关心',betrayal:'背叛'}
+ put('receipts',s.key?['关系事件　'+(events[s.story_event]||s.story_event||'无')+(s.linked_event?' · 已关联前因':''),
+ '记忆变更　'+(s.fact_results?.join(' / ')||'无'),'场景回执　'+(s.results?.map(x=>results[x]||x).join(' / ')||'无'),
+ s.error?'未交付　'+s.error:'核验改写　'+(s.repairs||0)+' 次'].join('　　 '):'尚无已完成轮次')
+}
+async function tick(){
+ try{show(await (await fetch('/state',{cache:'no-store'})).json())}
+ catch{put('status','○  同步暂停 · 保留上次画面')}
+ setTimeout(tick,950)
+}
+tick()
+</script></html>
