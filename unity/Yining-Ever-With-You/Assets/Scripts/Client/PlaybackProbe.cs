@@ -40,7 +40,7 @@ namespace Yining
 
         void Update()
         {
-            if (!done && Time.realtimeSinceStartup - started > (FullVoice && (phase is "dates" or "slots" or "finale") ? 155 : 110)) Finish(3, "watchdog");
+            if (!done && Time.realtimeSinceStartup - started > (phase == "course" ? 400 : FullVoice && (phase is "dates" or "slots" or "finale") ? 155 : 110)) Finish(3, "watchdog");
         }
 
         void Finish(int code, string result)
@@ -723,6 +723,108 @@ namespace Yining
             Debug.Log("YINING_SLOTS native Unicode, new, live reply, cancel, switch and resume passed");
         }
 
+        // Explicit local probe only. The ordinary client still owns validation,
+        // motion, journal edits, persistence and the receipt for every real turn.
+        IEnumerator CourseVisit()
+        {
+            var spec = Path.Combine(Application.dataPath, "..", "Evidence", "visit.txt");
+            var lines = File.ReadAllLines(spec, System.Text.Encoding.UTF8);
+            Require(lines.Length is > 0 and <= 20, "visit size");
+            var date = client.Calendar();
+            while (!date.IsCompleted) yield return null;
+            Require(date.Result && client.Date != null, "read date");
+            var phaseBefore = client.Date.phase;
+            var enter = client.Calendar(phaseBefore == "new" ? "start" : phaseBefore == "ended" ? "next" : "");
+            while (!enter.IsCompleted || client.Busy) yield return null;
+            Require(enter.Result && client.Date.phase == "playing", "enter date");
+            yield return new WaitForSecondsRealtime(4);
+            while (client.Busy) yield return null;
+            int index = 0;
+            foreach (var raw in lines)
+            {
+                string text = raw.Trim();
+                if (text.Length == 0) continue;
+                Require(!client.Busy, "overlap");
+                if (text == "!correct")
+                {
+                    var list = client.Memories();
+                    while (!list.IsCompleted) yield return null;
+                    var old = Array.Find(list.Result, r => r.kind == "preference" &&
+                        r.key == "drink" && r.status == "active");
+                    if (old == null) Debug.Log("COURSE_EDIT missing");
+                    else
+                    {
+                        var task = client.Memories(old.id, "紅茶");
+                        while (!task.IsCompleted) yield return null;
+                        bool changed = task.Result != null && Array.Exists(task.Result,
+                            r => r.key == "drink" && r.value == "紅茶" && r.status == "active");
+                        Debug.Log($"COURSE_EDIT changed={changed}");
+                    }
+                    continue;
+                }
+                if (text == "!clear")
+                {
+                    var task = client.Memories(confirm: true, clearAll: true);
+                    while (!task.IsCompleted) yield return null;
+                    Require(task.Result != null, "clear failed");
+                    Debug.Log($"COURSE_CLEAR remaining={task.Result.Length}");
+                    continue;
+                }
+                if (text == "!absent")
+                {
+                    var missing = client.World.ExecuteAsync(new PlannedAction {
+                        action_id="missing", target_id="absent", type="inspect", timeout_seconds=1
+                    }, client.WorldRevision, default);
+                    while (!missing.IsCompleted) yield return null;
+                    Debug.Log($"COURSE_ABSENT reason={missing.Result.reason_code}");
+                    Require(missing.Result.reason_code == "unknown_target", "missing item");
+                    continue;
+                }
+                bool revoke = text.StartsWith("!hide ");
+                if (revoke) text = text.Substring(6);
+                bool lamp = client.LampOn;
+                double start = Time.realtimeSinceStartupAsDouble;
+                Require(client.Submit(text), "submit");
+                bool blocked = !client.Submit(text);
+                GameObject removed = null;
+                while (client.Busy)
+                {
+                    if (revoke && !removed && client.State == DialogueState.Acting &&
+                        client.LastTargetId == "lamp_01")
+                    {
+                        removed = client.World.Find("lamp_01").gameObject;
+                        removed.SetActive(false);
+                    }
+                    yield return null;
+                }
+                if (removed) removed.SetActive(true);
+                double seconds = Time.realtimeSinceStartupAsDouble - start;
+                var info = new CourseTurn {
+                    index = ++index, turn = client.LastTurnId, seconds = (float)seconds,
+                    state = client.State.ToString(), blocked = blocked, removed = removed != null,
+                    lampBefore = lamp, lampAfter = client.LampOn, text = client.Subtitle,
+                    error = client.Error, target = client.LastTargetId, status = client.LastActionStatus
+                };
+                Debug.Log("COURSE_TURN " + JsonUtility.ToJson(info));
+                if (index == 1 || info.status != "" || info.error != "")
+                    Capture("step-" + index);
+                yield return new WaitForSecondsRealtime(.4f);
+            }
+            var end = client.Calendar("end");
+            while (!end.IsCompleted) yield return null;
+            Require(end.Result, "end date");
+            Debug.Log($"COURSE_END day={client.Date.day} count={index}");
+        }
+
+        [Serializable]
+        sealed class CourseTurn
+        {
+            public int index;
+            public float seconds;
+            public bool blocked, removed, lampBefore, lampAfter;
+            public string turn, state, text, error, target, status;
+        }
+
         IEnumerator Exercise()
         {
             yield return new WaitForSecondsRealtime(1);
@@ -732,6 +834,11 @@ namespace Yining
             Debug.Log("YINING_MODE " + FindAnyObjectByType<YiningPlayer>().Mode);
             Capture("room-" + phase);
             yield return null;
+            if (phase == "course")
+            {
+                yield return CourseVisit();
+                yield break;
+            }
             if (phase == "slots")
             {
                 DontDestroyOnLoad(gameObject);
