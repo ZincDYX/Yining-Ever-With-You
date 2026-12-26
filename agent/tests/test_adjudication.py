@@ -233,5 +233,43 @@ def test_repair_after_an_assumed_premise_drops_unrelated_evidence():
         trace, frames, _ = ask(client, model, "我們去聽演唱會坐在哪？", who="question",
                                recall=True, spoken=speech, grounded="unknown")
         assert trace["unsupported_premise"] and trace["evidence_free_repair"]
+        assert model.actor_input["玩家詢問一段無法確認的經歷"]
+        assert "玩家剛說" not in model.actor_input
+        assert model.review_input["player"] == "我們去聽演唱會坐在哪？"
         assert not model.actor_input["evidence"]
         assert frames[-1]["speech_before"] != speech
+
+
+@pytest.mark.parametrize("fragment,recognized", [
+    ("這個我不清楚", True), ("這個我不清楚。", True), ("我不清楚", False),
+    ("你沒說過", False), ("這個我不清楚，你以前沒告訴我", False),
+])
+def test_uncertain_admission_preserves_entire_clause(fragment, recognized):
+    line = "這個我不清楚，你以前沒告訴我。"
+    result = adjudication.Uncertainty(stance="abstention", quote=line,
+                                      answerable=False, admission=fragment)
+    assert bool(result.independent_clause(line)) == recognized
+    assert not result.independent_clause(line + "啊")
+    assert not result.model_copy(update={"answerable": True}).independent_clause(line)
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_clipped_admission_requires_independent_review_and_cannot_act(accepted):
+    with app() as (client, model):
+        line = "我想不起來，你之前應該沒提過。"
+        model.stance = dict(stance="assertion", quote=line, answerable=False,
+                            admission="我想不起來", assumed_context="你之前應該沒提過")
+        original = model._complete
+
+        async def judge(job):
+            if job["messages"][0]["content"].startswith(episodes.BOUNDARY + adjudication.ADMISSION):
+                assert json.loads(job["messages"][-1]["content"]) == {"speech": "我想不起來。"}
+                return json.dumps(dict(quote="我想不起來。", uncertainty_only=True, fact_free=accepted))
+            return await original(job)
+
+        model._complete = judge
+        trace, frames, _ = ask(client, model, "我朋友當時帶來什麼？", who="question",
+                               recall=True, grounded="unknown", spoken=line)
+        assert bool(trace["error"]) != accepted
+        assert not frames[-1]["actions"] and not frames[-1]["memory_refs"]
+        assert (frames[-1]["speech_before"] == "我想不起來。") == accepted

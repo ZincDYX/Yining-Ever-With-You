@@ -94,7 +94,7 @@ def focus_disclosure(correction, recent):
                  "不說動作，不作承諾，不用反問句。口語短句，refs=[]。")
 
 
-def limit_recall(correction):
+def limit_recall(correction, *, hide_premise=False):
     """A room full of candidates is not evidence of the player's past."""
     correction.update(
         scene={"source": correction["scene"]["source"], "senses": {}, "objects": []},
@@ -103,6 +103,10 @@ def limit_recall(correction):
         revision="目前無法確認問題的前提或答案。只用一句戀人之間自然的短句說自己沒把握。"
                  "別重述問題，別補充情節、答案、候選、否認或理由，別反問。refs=[]，只說話。"
     )
+    if hide_premise:
+        # Keep the original utterance for the critic. A rejected background
+        # detail must not seed its own reconstruction by the actor.
+        correction["objective"]["hide_premise"] = True
 
 
 def actor(packet):
@@ -134,7 +138,9 @@ def actor(packet):
     if "objective" in packet:
         result["revision"] = packet["revision"]
         result["objective"] = packet["objective"]
-    if current:
+    if current and packet.get("objective", {}).get("hide_premise"):
+        result["玩家詢問一段無法確認的經歷"] = True
+    elif current:
         result["玩家剛說"] = current
     else:
         result["玩家未說話"] = True

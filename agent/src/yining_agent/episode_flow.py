@@ -584,13 +584,27 @@ async def check_abstention(judge, text, line, eligible, trace):
     # a hedged answer may introduce one without a supporting reference.
     if any(norm(o.name) in norm(line.speech) and norm(o.name) not in norm(text)
            for o in CATALOG.values() if len(o.name) > 1):
-        return False
+        return ""
     view = dict(玩家原話=text, 回話=line.speech, evidence=perspective.views(eligible))
     result = await audit(judge, adjudication.ABSTENTION, view, adjudication.Uncertainty,
                          trace, "stance_review_ms")
     if result.assumed_context.strip() and not result.answerable:
         trace["unsupported_premise"] = True
-    return result.matches(line)
+    clause = result.independent_clause(line.speech)
+    if clause and acting.safe_text(clause):
+        # The critic sees no player history, premise or rejected suffix. A
+        # standalone admission cannot authorize a plan, fact or scene action.
+        try:
+            vote = await asyncio.wait_for(audit(
+                judge, adjudication.ADMISSION, dict(speech=clause), adjudication.Admission,
+                trace, "stance_review_ms"), timeout=3.)
+        except RECOVERY_ERRORS:
+            return ""
+        if vote.accepts(clause):
+            trace["admission_verified"] = True
+            return clause
+        return ""
+    return line.speech if result.matches(line) else ""
 
 
 async def present_only(voice, judge, packet, previous, trace):
@@ -736,9 +750,17 @@ async def run(dialogue, req, trace, confirmed):
             eligible = {} if scope.clarify else scope.allowed
             issue = adjudication.speech_issue(verdict, line, read, eligible)
             if adjudication.needs_stance_check(issue, verdict, line, read, eligible):
-                clear = await check_abstention(judge, packet["player"], line, eligible, trace)
-                trace["abstention_verified"] = clear
-                issue = "" if clear else "unsupported"
+                checked = await check_abstention(judge, packet["player"], line, eligible, trace)
+                if checked and checked != line.speech:
+                    if (read.select or verdict.answers or verdict.execution or decision.action
+                            or line.task or decision.links or scope.required or scope.clarify):
+                        checked = ""
+                    else:
+                        line = line.model_copy(update=dict(speech=checked, movement="stay",
+                                                           gesture="none", gaze="player"))
+                        ticket = None
+                trace["abstention_verified"] = bool(checked)
+                issue = "" if checked else "unsupported"
         # Only after ordinary repair fails. A new line has no permission
         # to change evidence, execute actions, or reuse discarded audio.
         if (attempt and issue in ("unsupported", "missing") and line and verdict and not ambient
@@ -815,7 +837,7 @@ async def run(dialogue, req, trace, confirmed):
             agreed = verdict and set(read.select) == set(verdict.answers) == scope.required
             perspective.focus_recall(correction, scope.required if agreed else ())
         if read.recall and not correction["evidence"] and not ambient:
-            perspective.limit_recall(correction)
+            perspective.limit_recall(correction, hide_premise=trace.get("unsupported_premise", False))
             trace["evidence_free_repair"] = True
         if scope.clarify:
             correction.update(continuity={}, recent=[], earlier=[], evidence={}, avoid_phrasing=[],

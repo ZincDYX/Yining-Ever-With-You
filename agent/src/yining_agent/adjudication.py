@@ -1,4 +1,5 @@
 """Independent input and utterance reviews. Neither can override the other's verdict."""
+import re
 from typing import Literal
 
 from pydantic import Field, StrictBool, StrictInt
@@ -365,6 +366,18 @@ class Uncertainty(Data):
 
     candidate: str = Field(default="", max_length=135)
     assumed_context: str = Field(default="", max_length=135)
+    admission: str = Field(default="", max_length=135)
+
+    def independent_clause(self, speech):
+        """A suggestion must be a complete original clause, never a new assertion."""
+        if self.answerable or self.quote != speech or self.candidate.strip():
+            return ""
+        segment = self.admission.strip().strip("。！？!?，,；;")
+        clauses = re.split(r"[。！？!?，,；;]", speech)
+        if (len(segment) < 3 or len(segment) > 36 or segment == speech.strip("。！？!?")
+                or segment not in [s.strip() for s in clauses]):
+            return ""
+        return segment + "。"
 
     def matches(self, line):
         return (not self.answerable and not self.candidate.strip() and not self.assumed_context.strip()
@@ -376,7 +389,23 @@ ABSTENTION = """
 一句中有任何正面或負面事實主張、暗示答案、半猜半疑，都用 assertion。其他用 other。
 evidence 必須直接支持問題所問的人、屬性和時間才算 answerable=true。僅有相關詞彙不足以回答。
 把問題的前提和問題的答案分開核對。玩家問句裡提到的事件並非發生過的證明。若回話沿用未證實的經歷、時間、關係或猜測以前說過什麼，將暗示這個前提成立的原文逐字填入 assumed_context，包含當成時間背景、欲言又止和附帶反問。只有完全沒有這些暗示，或明確質疑整個前提，才留空。只否認某一個細節不等於否認整個前提。
-candidate 抄出回話給出的任何可能答案，包括反問、否定或猶豫中的具體候選，若完全沒有才留空。quote 須逐字複製完整回話。只輸出 {"assumed_context":"","candidate":"","answerable":false,"stance":"other","quote":""}。"""
+admission 不同於 quote。只從回話中逐字摘出一句能獨立成立、純粹表示自己當下沒把握的完整分句，起訖均須在句首尾或標點處。不可保留原因、事情、對方有沒有說過的評斷。沒有就留空。
+candidate 抄出回話給出的任何可能答案，包括反問、否定或猶豫中的具體候選，若完全沒有才留空。quote 須逐字複製完整回話。只輸出 {"admission":"","assumed_context":"","candidate":"","answerable":false,"stance":"other","quote":""}。"""
+
+
+class Admission(Data):
+    quote: str = Field(max_length=135)
+    uncertainty_only: StrictBool
+    fact_free: StrictBool
+
+    def accepts(self, speech):
+        return self.uncertainty_only and self.fact_free and self.quote == speech
+
+
+ADMISSION = """
+獨立審查這一句是否只說話者自己現在不確定，且語句完整。不能判斷對方說沒說過，不能有任何人、物、時間、地點或事件的具體斷言、預設或猜測。不可含反問、指令或行動。
+逐字抄寫整句，無法肯定填 false。只輸出 {"quote":"","uncertainty_only":false,"fact_free":false}。
+"""
 
 
 def states_values(line, eligible):
