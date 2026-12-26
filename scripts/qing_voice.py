@@ -5,6 +5,7 @@ import os
 import queue
 import subprocess
 import threading
+from contextlib import suppress
 from types import SimpleNamespace
 
 from opencc import OpenCC
@@ -101,6 +102,9 @@ class LineError(RuntimeError):
 class QingVoice:
     def __init__(self):
         self._lock = threading.Lock()
+        # stop() must be able to interrupt a read while a stream holds _lock.
+        self._lifecycle = threading.Lock()
+        self._restart_allowed = False
         self._proc = None
         self.device = ""
         self._diction = {False: OpenCC("s2tw"), True: OpenCC("t2s")}
@@ -122,19 +126,35 @@ class QingVoice:
 
     def start(self):
         with self._lock:
+            self._ensure_worker(automatic=False)
+
+    def _ensure_worker(self, *, automatic):
+        with self._lifecycle:
             if self._proc and self._proc.poll() is None:
-                return
-            self._proc = spawn()
+                return self._proc
+            if automatic and not self._restart_allowed:
+                raise RuntimeError("voice stopped")
+            # Only one cold restart between completed lines. A broken install
+            # must not keep reloading the weights on every request.
+            self._restart_allowed = False
+            self._discard_worker()
+            proc = self._proc = spawn()
             self._frames = queue.Queue()
             self._pending = False
-            threading.Thread(target=_receive, args=(self._proc.stdout, self._frames), daemon=True).start()
-            try:
-                self.device = self._read(180).get("ready")
-                if self.device not in ("cuda", "cpu"):
-                    raise RuntimeError("voice not ready")
-            except RuntimeError:
-                self.stop()
-                raise ServiceError("「晴」加载失败。请检查可用内存，重跑 setup-qing.ps1，未切换音色。") from None
+            threading.Thread(target=_receive, args=(proc.stdout, self._frames), daemon=True).start()
+        try:
+            device = self._read(180).get("ready")
+            if device not in ("cuda", "cpu"):
+                raise RuntimeError("voice not ready")
+        except RuntimeError:
+            self.stop()
+            raise ServiceError("「晴」加载失败。请检查可用内存，重跑 setup-qing.ps1，未切换音色。") from None
+        with self._lifecycle:
+            if self._proc is not proc:
+                raise RuntimeError("voice stopped")
+            self.device = device
+            self._restart_allowed = not automatic
+        return proc
 
     def attach(self, provider):
         if os.getenv("YINING_VOICE_ENGINE") == "windows":
@@ -143,35 +163,54 @@ class QingVoice:
         provider.speech_streamer = self.stream
         provider.require_directed_voice = True
 
+    def _finish_line(self, proc):
+        self._pending = False
+        with self._lifecycle:
+            self._restart_allowed = self._proc is proc
+
+    def _ready_for_line(self):
+        proc = self._ensure_worker(automatic=True)
+        # Drain a cancelled reply before sending the new line. If the old
+        # worker died, it is still safe to restart: nothing new was sent.
+        if self._pending:
+            try:
+                while not self._read(self._frame_timeout).get("done"):
+                    pass
+                self._finish_line(proc)
+            except LineError:
+                self._pending = False
+            except RuntimeError:
+                with self._lifecycle:
+                    self._discard_worker()
+                proc = self._ensure_worker(automatic=True)
+        return proc
+
+    @property
+    def _frame_timeout(self):
+        return 165 if self.device == "cpu" else 30
+
     def stream(self, text, instruction, *, tone="gentle"):
         cold = tone == "still"
         payload = dict(text=self._diction[cold].convert(text), tone=tone, instruction=instruction)
         with self._lock:
-            proc = self._proc
-            if not proc or proc.poll() is not None:
-                raise RuntimeError("voice stopped")
+            proc = self._ready_for_line()
             try:
-                # If Unity interrupted the last stream, discard its tail before
-                # accepting another line. Keep the warmed model resident.
-                while self._pending:
-                    try:
-                        self._pending = not self._read(30).get("done")
-                    except LineError:
-                        self._pending = False
                 proc.stdin.write((json.dumps(payload) + "\n").encode("ascii"))
                 proc.stdin.flush()
                 self._pending = True
                 while True:
-                    frame = self._read(165 if self.device == "cpu" else 30)
+                    frame = self._read(self._frame_timeout)
                     if frame.get("done"):
-                        self._pending = False
+                        self._finish_line(proc)
                         return
                     yield base64.b64decode(frame.get("audio", ""), validate=True)
             except LineError:
                 self._pending = False
                 raise
             except (OSError, ValueError, RuntimeError):
-                self.stop()
+                # Never replay a partial line. The next request owns recovery.
+                with self._lifecycle:
+                    self._discard_worker()
                 raise RuntimeError("voice unavailable") from None
 
     def audition(self):
@@ -183,6 +222,11 @@ class QingVoice:
             winsound.PlaySound(speech.wav(pcm), winsound.SND_MEMORY)
 
     def stop(self):
+        with self._lifecycle:
+            self._restart_allowed = False
+            self._discard_worker()
+
+    def _discard_worker(self):
         proc, self._proc = self._proc, None
         self.device = ""
         if not proc:
@@ -194,5 +238,6 @@ class QingVoice:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-        proc.stdin.close()
-        proc.stdout.close()
+        for pipe in (proc.stdin, proc.stdout):
+            with suppress(OSError):
+                pipe.close()

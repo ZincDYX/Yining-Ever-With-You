@@ -35,7 +35,6 @@ namespace Yining
         int lastPage, readPages;
         float pageSeconds;
         public Transform Manuscript;
-        bool resumeMic;
 
         public DialogueState State { get; private set; }
         public bool Busy => inFlight || editing || State == DialogueState.Listening;
@@ -122,11 +121,11 @@ namespace Yining
 
         void ClearView()
         {
-            Interrupted = resumeMic = false;
+            Interrupted = false;
             world?.ClearVoiceContext();
             sessionId = Guid.NewGuid().ToString("N");
             if (LastTurnId != "" || State == DialogueState.Review) Subtitle = "";
-            LastTurnId = LastActionStatus = LastTargetId = DebugInfo = Transcript = Error = "";
+            LastTurnId = LastActionStatus = LastTargetId = DebugInfo = Transcript = Error = Provider = "";
             SubtitleOnly = false;
             State = DialogueState.Idle;
             Cleared?.Invoke();
@@ -149,14 +148,14 @@ namespace Yining
 
         public bool BeginListening()
         {
-            if (Busy && (Ambient || State == DialogueState.Speaking))
-            {
-                StopTurn(true);
-                return true;
-            }
-            if (Busy) return false;
+            // Start capturing on the key-down frame. A cancelled line may
+            // still be waiting for its playback receipt when V is released.
+            if (Busy && (Ambient || State == DialogueState.Speaking)) CancelTurn();
+            else if (Busy) return false;
+            Ambient = false;
             world.ClearVoiceContext();
-            Error = Transcript = "";
+            Error = Transcript = Subtitle = "";
+            SubtitleOnly = false;
             try
             {
                 asr.Listen();
@@ -191,7 +190,6 @@ namespace Yining
 
         public void EndListening()
         {
-            resumeMic = false;
             if (State != DialogueState.Listening) return;
             // Freeze the selection at the end of recording. Looking away during
             // recognition must not bind a different prop to the user's words.
@@ -206,18 +204,19 @@ namespace Yining
                 {
                     result = await asr.RecognizeAsync(timeout.Token);
                     timeout.Token.ThrowIfCancellationRequested();
+                    if (string.IsNullOrWhiteSpace(result?.Text)) throw new AgentException("辨識失敗，請重試");
                 }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested && asr is IRecognitionPreview preview &&
+                catch (Exception error) when (!token.IsCancellationRequested &&
+                    (error is OperationCanceledException or HttpRequestException or AgentException) &&
+                    asr is IRecognitionPreview preview &&
                     !string.IsNullOrWhiteSpace(preview.Interim))
                 {
-                    Transcript = preview.Interim;
+                    Transcript = preview.Interim.Trim();
                     State = DialogueState.Review;
-                    Error = "辨識較慢 · 請核對暫存文字";
+                    Error = "僅保留即時辨識文字 · 請核對後再送出";
                     return;
                 }
-                if (string.IsNullOrWhiteSpace(result?.Text)) throw new AgentException("辨識失敗，請重試");
-                Transcript = result.Text?.Trim() ?? "";
-                if (Transcript.Length == 0) throw new AgentException("沒有聽清楚，請再試一次。");
+                Transcript = result.Text.Trim();
                 State = DialogueState.Review;
             });
         }
@@ -348,11 +347,12 @@ namespace Yining
             };
             world.ClearVoiceContext();
             LastTurnId = request.turn_id;
-            Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = "";
+            Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = Provider = "";
             SubtitleOnly = false;
             LastInitiative = "";
             LastMemoryRefs = Array.Empty<string>();
             Ambient = source == "ambient";
+            if (!Ambient) Subtitle = "";
             Interrupted = false;
             State = DialogueState.Thinking;
             _ = Run(token => Converse(request, token));
@@ -370,9 +370,10 @@ namespace Yining
                 source.Token.ThrowIfCancellationRequested();
                 if (State != DialogueState.Review) State = DialogueState.Idle;
             }
-            catch (OperationCanceledException) when (source.IsCancellationRequested)
+            catch (Exception) when (source.IsCancellationRequested)
             {
-                State = DialogueState.Idle;
+                // A disposed HTTP stream can throw IOException on cancellation.
+                if (turn == source && State != DialogueState.Listening) State = DialogueState.Idle;
             }
             catch (Exception ex)
             {
@@ -381,19 +382,19 @@ namespace Yining
             }
             finally
             {
-                turn = null;
-                inFlight = false;
-                Ambient = false;
-                if (character) character.LookAtPlayer();
-                if (resumeMic && this && isActiveAndEnabled && !lifetime.IsCancellationRequested)
+                // Barge-in can have started recognition while the previous
+                // operation was unwinding. Only the owner can release its lock.
+                if (turn == source)
                 {
-                    resumeMic = false;
-                    BeginListening();
+                    turn = null;
+                    inFlight = false;
+                    Ambient = false;
+                    if (character) character.LookAtPlayer();
                 }
             }
         }
 
-        void ValidateReply(TurnRequest request, TurnPlan plan, CancellationToken token)
+        bool ValidateReply(TurnRequest request, TurnPlan plan, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             if (plan.protocol_version != "1.0" || plan.turn_id != request.turn_id ||
@@ -408,7 +409,23 @@ namespace Yining
             LastMemoryRefs = plan.memory_refs ?? Array.Empty<string>();
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
-                throw new AgentException("未收到完整回覆 · 可重新送出");
+            {
+                // The service committed verified input but rejected its own
+                // performance. Do not speak the draft or repeat the write.
+                if (plan.confirmed_input)
+                {
+                    Error = "聽到了，回覆沒接上 · 可以繼續聊";
+                    return false;
+                }
+                throw new AgentException(Provider switch
+                {
+                    "fallback:timeout" => "回應逾時 · 已保留輸入",
+                    "fallback:http_429" => "對話服務忙碌 · 請稍後再試",
+                    "fallback:http_401" or "fallback:http_403" => "對話服務未授權 · 請檢查啟動器設定",
+                    _ => "未收到完整回覆 · 已保留輸入"
+                });
+            }
+            return true;
         }
 
         void DirectReply(TurnPlan plan)
@@ -563,6 +580,24 @@ namespace Yining
 
         async Task Converse(TurnRequest request, CancellationToken token)
         {
+            try
+            {
+                await PlayTurn(request, token);
+            }
+            catch (Exception error) when (!token.IsCancellationRequested && !Ambient &&
+                (State == DialogueState.Speaking || State == DialogueState.Acting))
+            {
+                // A lost suffix, action receipt or calendar refresh must not
+                // restore the original command and invite a second execution.
+                Error = LastActionStatus != "" ? "動作結果未能同步 · 請勿重送" :
+                    State == DialogueState.Acting ? "動作已中止 · 請先確認物品狀態" :
+                    "回覆未能完整同步 · 請勿重送";
+                Debug.LogWarning($"YINING_DELIVERY interrupted={error.GetType().Name} phase={State}");
+            }
+        }
+
+        async Task PlayTurn(TurnRequest request, CancellationToken token)
+        {
             // Only explicit player commands in a live bedroom visit. Keep the Agent's
             // action contract, streaming dialogue and acknowledgment pipeline intact.
             if (whItems && Date?.phase == "playing" &&
@@ -579,7 +614,7 @@ namespace Yining
 
             async Task PresentOpening(TurnPlan first)
             {
-                ValidateReply(request, first, token);
+                if (!ValidateReply(request, first, token)) return;
                 plan = first;
                 acknowledge = true;
                 opening = first.speech_before;
@@ -595,7 +630,7 @@ namespace Yining
                 plan = request.world.senses != null && !Ambient && !subtitles
                     ? await bridge.SpokenTurn(request, PresentOpening, token)
                     : await bridge.Turn(request, token);
-                ValidateReply(request, plan, token);
+                if (!ValidateReply(request, plan, token)) return;
                 if (opening.Length == 0)
                 {
                     if (plan.actions.Length > 0 && Room) await Room.PrepareAction(token);
@@ -788,14 +823,9 @@ namespace Yining
 
         public void CancelTurn()
         {
-            StopTurn(false);
-        }
-
-        void StopTurn(bool reopenMic)
-        {
-            resumeMic = reopenMic;
             world?.ClearVoiceContext();
-            bool cancelAgent = inFlight && !whLocalTurn && LastTurnId != whTurnId && !awaitingResult && State != DialogueState.Recognizing && LastTurnId != "";
+            bool cancelAgent = inFlight && !whLocalTurn && LastTurnId != whTurnId && !awaitingResult &&
+                turn?.IsCancellationRequested == false && State != DialogueState.Recognizing && LastTurnId != "";
             if (State == DialogueState.Speaking) Interrupted = true;
             turn?.Cancel();
             speech?.Stop();
@@ -820,7 +850,7 @@ namespace Yining
             try { await bridge.Cancel(id, profile, sessionId, lifetime.Token); }
             catch (Exception ex)
             {
-                if (this && !lifetime.IsCancellationRequested && LastTurnId == id)
+                if (this && !lifetime.IsCancellationRequested && LastTurnId == id && State == DialogueState.Idle)
                     Error = "取消回報失敗 · " + ex.GetType().Name;
             }
         }

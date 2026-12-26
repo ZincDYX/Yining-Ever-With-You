@@ -1,6 +1,7 @@
 """Local Mandarin recognition for cumulative push-to-talk WAV requests."""
 from pathlib import Path
 import time
+from typing import NamedTuple
 import wave
 
 
@@ -23,18 +24,43 @@ def load():
         decoding_method="modified_beam_search", max_active_paths=6))
 
 
+class _Preview(NamedTuple):
+    utterance: str
+    rate: int
+    frames: int
+    stream: object
+    envelope: object
+    expires: float
+
+
+def _envelope(pcm, rate):
+    # Unity normalizes each prefix separately. Track 10 ms peaks, not samples,
+    # so a gain change does not force us to decode the entire phrase again.
+    import numpy as np
+    return np.maximum.reduceat(np.abs(pcm.astype(np.float32)), np.arange(0, pcm.size, rate // 100))
+
+
+def _same_prefix(previous, current):
+    # PCM16 rounding can change the peaks by one unit after gain adjustment.
+    # Compare on the quieter scale to avoid amplifying that error.
+    high, low = (previous, current) if previous.max() >= current.max() else (current, previous)
+    if low.max() == 0:
+        return high.max() == 0
+    return abs(high * (low.max() / high.max()) - low).max() <= 2
+
+
 class MandarinStream:
     """One active utterance, serialized by the HTTP handler's decoder lock.
 
-    Keep only the decoder state and frame offset. The full cumulative prefix
-    lets us recover from a dropped request, a restart or a legacy player.
+    The full cumulative prefix lets us recover from a dropped request,
+    a changed recording, a restart or a legacy player.
     """
     def __init__(self, recognizer):
         self.recognizer = recognizer
         self._active = None
 
     def expire(self):
-        if self._active and self._active[-1] < time.monotonic():
+        if self._active and self._active.expires < time.monotonic():
             self._active = None
 
     def transcribe(self, audio, utterance, partial):
@@ -45,18 +71,19 @@ class MandarinStream:
             if (wav.getsampwidth() != 2 or wav.getnchannels() != 1 or
                     not 8000 <= rate <= 48000 or not 0 < frames <= 25 * rate):
                 raise ValueError("Expected mono PCM16 up to 25 seconds")
+            pcm = np.frombuffer(wav.readframes(frames), dtype="<i2")
+            if pcm.size != frames:
+                raise ValueError("Truncated recording")
             self.expire()
             active, self._active = self._active, None
-            if active and active[0] == utterance and active[1] == rate and active[2] <= frames:
-                offset, stream = active[2], active[3]
+            if (active and active.utterance == utterance and active.rate == rate and active.frames <= frames
+                    and _same_prefix(active.envelope, _envelope(pcm[:active.frames], rate))):
+                offset, stream = active.frames, active.stream
             else:
                 offset, stream = 0, self.recognizer.create_stream()
                 # Provide left context when speech starts right at button-down.
                 stream.accept_waveform(rate, np.zeros(rate // 5, dtype=np.float32))
-            wav.setpos(offset)
-            new = np.frombuffer(wav.readframes(frames - offset), dtype="<i2")
-            if new.size != frames - offset:
-                raise ValueError("Truncated recording")
+            new = pcm[offset:]
             if new.size:
                 stream.accept_waveform(rate, new.astype(np.float32) / 32768)
         if not partial:
@@ -67,5 +94,5 @@ class MandarinStream:
             self.recognizer.decode_stream(stream)
         result = self.recognizer.get_result(stream).strip()
         if partial and utterance:
-            self._active = (utterance, rate, frames, stream, time.monotonic() + 25)
+            self._active = _Preview(utterance, rate, frames, stream, _envelope(pcm, rate), time.monotonic() + 25)
         return result

@@ -40,7 +40,7 @@ namespace Yining
 
         void Update()
         {
-            if (!done && Time.realtimeSinceStartup - started > (phase == "course" ? 400 : FullVoice && (phase is "dates" or "slots" or "finale") ? 155 : 110)) Finish(3, "watchdog");
+            if (!done && Time.realtimeSinceStartup - started > (phase == "course" ? 400 : FullVoice && (phase is "dates" or "slots" or "finale" or "desktop") ? 155 : 110)) Finish(3, "watchdog");
         }
 
         void Finish(int code, string result)
@@ -451,7 +451,13 @@ namespace Yining
             Require(client.State == DialogueState.Review && client.Transcript.Length > 3, "ASR " + client.Error);
             Require(interim.Length > 0 && client.Transcript != interim, "missing incremental speech");
             Debug.Log($"YINING_ASR_PROBE prefix={interim} final={client.Transcript}");
-            client.CancelTurn();
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "--probe-submit-asr") >= 0)
+            {
+                yield return Turn(client.Transcript);
+                Require(client.Provider.StartsWith("chat:") && !client.SubtitleOnly, "voice round trip");
+                Debug.Log("YINING_ASR_REPLY verified");
+            }
+            else client.CancelTurn();
             yield return null;
             var ui = FindAnyObjectByType<DialogueView>();
             ui.ToggleMemory();

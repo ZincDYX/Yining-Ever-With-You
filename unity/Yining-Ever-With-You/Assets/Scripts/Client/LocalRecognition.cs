@@ -170,7 +170,6 @@ namespace Yining
             {
                 throw new AgentException("無法連接本機語音辨識，請稍後重試。");
             }
-            if (text.Length == 0) text = Interim; // Review only. Never submit a partial automatically.
             if (text.Length == 0)
                 throw new AgentException("沒聽清楚 · 按 F4 切換麥克風");
             return new ASRResult

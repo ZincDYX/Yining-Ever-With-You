@@ -93,6 +93,9 @@ namespace Yining
                     message.Headers.Add("X-Yining-Frames", "1");
                 using var response = await http.SendAsync(
                     message, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                // A stalled frame or WAV body is outside HttpClient's headers
+                // timeout. Close the stream even on Mono reads that ignore cancellation.
+                using var abort = cts.Token.Register(response.Dispose);
                 response.EnsureSuccessStatusCode();
 
                 if (localeOverride != null)

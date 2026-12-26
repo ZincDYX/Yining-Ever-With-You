@@ -667,6 +667,7 @@ namespace Yining
             if (!Modal && client.SubmitReviewed(submitted, displayedTarget))
             {
                 lastSent = submitted;
+                seen = "";
                 input.text = "";
                 input.DeactivateInputField();
                 EventSystem.current?.SetSelectedGameObject(null);
@@ -863,7 +864,7 @@ namespace Yining
             stop.gameObject.SetActive(client.Busy || review);
             stopText.text = review ? "取消" : "打斷";
             message.anchoredPosition = new Vector2(stop.gameObject.activeSelf ? 35 : 94, 0);
-            speechBox.gameObject.SetActive(client.Error == "" && (client.Subtitle != "" || client.Busy || review));
+            speechBox.gameObject.SetActive(review || client.Busy || (!failed && client.Subtitle != ""));
             if (hardware && Modal != latched) SetPanelPose();
             reticle.enabled = cursor.enabled;
             reticle.Paint(Motif.Aim, Paper, hardware ? (hovered ? 1 : 0) : controls.Attention);

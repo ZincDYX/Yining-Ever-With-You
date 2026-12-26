@@ -1,6 +1,9 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.Animations;
@@ -11,6 +14,123 @@ namespace Yining.Tests
 {
     public sealed class CharacterContractTests
     {
+        const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        static Type RuntimeType(string name) => Type.GetType("Yining." + name + ", Assembly-CSharp", true);
+
+        [Test]
+        public void LiveTurnAndReceiptsHaveShorterBudgetsThanClassicInference()
+        {
+            var budget = RuntimeType("AgentBridge").GetMethod("RequestBudgetSeconds",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            int Seconds(object body, float seconds = 0) => (int)budget.Invoke(null, new object[] { body, seconds });
+            var request = Activator.CreateInstance(RuntimeType("TurnRequest"));
+            Assert.AreEqual(150, Seconds(request));
+            Assert.AreEqual(24, Seconds(request, 18));
+            Assert.AreEqual(48, Seconds(request, 42));
+            Assert.AreEqual(141, Seconds(request, 135));
+            foreach (string name in new[] { "ActionResult", "Heard", "Presentation" })
+                Assert.That(Seconds(Activator.CreateInstance(RuntimeType(name))), Is.InRange(1, 5));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void RejectedSpeechDoesNotInviteReplayingCommittedInput(bool committed)
+        {
+            var host = new GameObject("Rejected dialogue test");
+            host.SetActive(false);
+            try
+            {
+                var type = RuntimeType("YiningClient");
+                var client = host.AddComponent(type);
+                var request = JsonUtility.FromJson("{\"turn_id\":\"t\",\"world\":{\"revision\":1}}",
+                    RuntimeType("TurnRequest"));
+                var plan = JsonUtility.FromJson("{\"protocol_version\":\"1.0\",\"turn_id\":\"t\",\"world_revision\":1," +
+                    "\"plan_id\":\"p\",\"provider\":\"fallback:review_unsupported\",\"actions\":[]}", RuntimeType("TurnPlan"));
+                plan.GetType().GetField("confirmed_input").SetValue(plan, committed);
+                var validate = type.GetMethod("ValidateReply", Hidden);
+                var args = new object[] { request, plan, CancellationToken.None };
+                if (committed)
+                {
+                    Assert.AreEqual(false, validate.Invoke(client, args));
+                    StringAssert.Contains("繼續聊", (string)type.GetProperty("Error").GetValue(client));
+                }
+                else
+                {
+                    var error = Assert.Throws<TargetInvocationException>(() => validate.Invoke(client, args));
+                    Assert.AreEqual("AgentException", error.InnerException.GetType().Name);
+                }
+            }
+            finally { UnityEngine.Object.DestroyImmediate(host); }
+        }
+
+        [Test]
+        public void FailedFinalRecognitionPreservesPreviewForReviewOnly()
+        {
+            var host = new GameObject("Preview recovery test");
+            host.SetActive(false);
+            using var lifetime = new CancellationTokenSource();
+            try
+            {
+                var type = RuntimeType("YiningClient");
+                var client = host.AddComponent(type);
+                type.GetField("lifetime", Hidden).SetValue(client, lifetime);
+                type.GetField("world", Hidden).SetValue(client, host.AddComponent(RuntimeType("DemoWorld")));
+                var mic = Activator.CreateInstance(RuntimeType("LocalRecognition"));
+                // Simulate a lost final recording after a partial result. No hardware or server access.
+                mic.GetType().GetProperty("Interim").SetValue(mic, "  半句話  ");
+                type.GetField("asr", Hidden).SetValue(client, mic);
+                var state = type.GetProperty("State");
+                state.SetValue(client, Enum.Parse(state.PropertyType, "Listening"));
+                type.GetMethod("EndListening").Invoke(client, null);
+                Assert.AreEqual("Review", state.GetValue(client).ToString());
+                Assert.AreEqual("半句話", type.GetProperty("Transcript").GetValue(client));
+                Assert.AreEqual("", type.GetProperty("LastTurnId").GetValue(client));
+                Assert.AreEqual(false, type.GetProperty("Busy").GetValue(client));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(host); }
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator InterruptStartsCaptureBeforePriorReceiptAndKeepsReview()
+        {
+            var host = new GameObject("Interrupt test");
+            host.SetActive(false);
+            using var lifetime = new CancellationTokenSource();
+            var release = new TaskCompletionSource<bool>();
+            try
+            {
+                var type = RuntimeType("YiningClient");
+                var client = host.AddComponent(type);
+                type.GetField("lifetime", Hidden).SetValue(client, lifetime);
+                type.GetField("world", Hidden).SetValue(client, host.AddComponent(RuntimeType("DemoWorld")));
+                var mic = Activator.CreateInstance(RuntimeType("MockSpeech"));
+                type.GetMethod("BindSpeech").Invoke(client, new[] { mic, mic });
+                var state = type.GetProperty("State");
+                state.SetValue(client, Enum.Parse(state.PropertyType, "Speaking"));
+                Func<CancellationToken, Task> pending = _ => release.Task;
+                var previous = (Task)type.GetMethod("Run", Hidden).Invoke(client, new object[] { pending });
+                Assert.AreEqual(true, type.GetMethod("BeginListening").Invoke(client, null));
+                Assert.AreEqual("Listening", state.GetValue(client).ToString());
+                Assert.AreEqual("", type.GetProperty("Subtitle").GetValue(client));
+                type.GetMethod("EndListening").Invoke(client, null);
+                release.SetResult(true);
+                double deadline = EditorApplication.timeSinceStartup + 3;
+                while ((!previous.IsCompleted || (bool)type.GetProperty("Busy").GetValue(client)) &&
+                       EditorApplication.timeSinceStartup < deadline) yield return null;
+                Assert.IsTrue(previous.IsCompleted);
+                Assert.AreEqual("Review", state.GetValue(client).ToString());
+                Assert.AreEqual(mic.GetType().GetProperty("Fixture").GetValue(mic),
+                    type.GetProperty("Transcript").GetValue(client));
+                Assert.AreEqual("", type.GetProperty("LastTurnId").GetValue(client));
+            }
+            finally
+            {
+                lifetime.Cancel();
+                release.TrySetResult(true);
+                UnityEngine.Object.DestroyImmediate(host);
+            }
+        }
+
         [Test]
         public void FaceAcceptsTheSpokenTonesAndClearsUnknownDelivery()
         {

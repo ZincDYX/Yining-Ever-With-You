@@ -12,6 +12,8 @@ namespace Yining
     public sealed class AgentBridge : IDisposable
     {
         readonly HttpClient http;
+        Task<float> sensedBudget;
+        [Serializable] sealed class Capabilities { public float sensed_turn_budget_seconds = 0; }
 
         public AgentBridge(string address, int timeoutSeconds = 150, string slot = null)
         {
@@ -58,6 +60,41 @@ namespace Yining
         public Task<TurnPlan> Turn(TurnRequest request, CancellationToken token) =>
             Send<TurnPlan>("POST", "/v1/turns", request, token);
 
+        // An older service or classic flow may need a slow local model even
+        // when the room has senses. Query once per bridge, before the first turn.
+        async Task<float> ReadSensedBudget()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try
+            {
+                using var response = await http.GetAsync("/v1/capabilities", deadline.Token);
+                if (!response.IsSuccessStatusCode) return 0;
+                string json = await response.Content.ReadAsStringAsync();
+                return JsonUtility.FromJson<Capabilities>(json)?.sensed_turn_budget_seconds ?? 0;
+            }
+            catch (Exception error) when (error is HttpRequestException or OperationCanceledException or ArgumentException)
+            {
+                // Failed discovery is not evidence of a slow classic service.
+                return 18;
+            }
+        }
+
+        async Task<int> RequestBudget(object body)
+        {
+            float seconds = body is TurnRequest request && request.world?.senses != null
+                ? await (sensedBudget ??= ReadSensedBudget()) : 0;
+            return RequestBudgetSeconds(body, seconds);
+        }
+
+        // The live service finishes the plan before sending HTTP headers. Add
+        // six seconds for local queueing, persistence and response transfer.
+        static int RequestBudgetSeconds(object body, float seconds) => body switch
+        {
+            TurnRequest => seconds > 0 && seconds < 144 ? (int)Math.Ceiling(seconds) + 6 : 150,
+            Presentation or Yining.Heard or CancelRequest or ActionResult or null => 5,
+            _ => 15
+        };
+
         // A plain JSON reply remains a single plan. A streamed reply carries
         // one approved opening, then the same plan with an optional suffix.
         public async Task<TurnPlan> SpokenTurn(TurnRequest body, Func<TurnPlan, Task> opening,
@@ -66,12 +103,29 @@ namespace Yining
             using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/turns");
             request.Headers.Accept.ParseAdd("application/x-ndjson");
             request.Content = new StringContent(JsonUtility.ToJson(body), Encoding.UTF8, "application/json");
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(await RequestBudget(body)));
+            timeout.Token.ThrowIfCancellationRequested();
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
             if (!response.IsSuccessStatusCode)
                 throw new AgentException("Agent HTTP " + (int)response.StatusCode);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(50));
             using var abort = timeout.Token.Register(response.Dispose);
+            try
+            {
+                return await ReadSpokenReply(response, opening, timeout);
+            }
+            catch (Exception) when (timeout.IsCancellationRequested)
+            {
+                // Mono may surface a disposed socket as IOException during a cancelled read.
+                throw new OperationCanceledException(timeout.Token);
+            }
+        }
+
+        static async Task<TurnPlan> ReadSpokenReply(HttpResponseMessage response, Func<TurnPlan, Task> opening,
+                                                    CancellationTokenSource timeout)
+        {
+            var token = timeout.Token;
             if (response.Content.Headers.ContentType?.MediaType != "application/x-ndjson")
             {
                 await response.Content.LoadIntoBufferAsync(2 * 1024 * 1024);
@@ -85,7 +139,12 @@ namespace Yining
             if (first.actions == null || first.actions.Length != 0 || first.initiative != "speak" ||
                 string.IsNullOrWhiteSpace(first.speech_before))
                 throw new AgentException("無效的首句");
+            // Voice playback has its own timeout. In particular a CPU voice can
+            // take longer than the network budget without invalidating a reply.
+            timeout.CancelAfter(Timeout.InfiniteTimeSpan);
             await opening(first);
+            token.ThrowIfCancellationRequested();
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
             var final = await ReadPlan(input, token);
             ValidateExtension(first, final);
             return final;
@@ -143,7 +202,11 @@ namespace Yining
             using var request = new HttpRequestMessage(new HttpMethod(method), path);
             if (body != null)
                 request.Content = new StringContent(JsonUtility.ToJson(body), Encoding.UTF8, "application/json");
-            using var response = await http.SendAsync(request, token);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(await RequestBudget(body)));
+            timeout.Token.ThrowIfCancellationRequested();
+            using var response = await http.SendAsync(request, timeout.Token);
+            timeout.Token.ThrowIfCancellationRequested();
             if (!response.IsSuccessStatusCode)
                 throw new AgentException("Agent HTTP " + (int)response.StatusCode);
             if (typeof(T) == typeof(object)) return null;

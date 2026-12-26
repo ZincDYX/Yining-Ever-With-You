@@ -154,6 +154,7 @@ namespace Yining
     public class TurnPlan
     {
         public string protocol_version, turn_id, plan_id, provider, speech_before, gesture, follow_up_policy, initiative, movement;
+        public bool confirmed_input;
         public int world_revision;
         public string[] memory_refs;
         public ExpressionPlan expression;

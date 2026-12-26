@@ -25,11 +25,22 @@ OUTPUT = {"流式对话 SSE": "live", "JSON 对象": "json_object", "严格 JSON
 
 def fact_status(trace):
     """Show categories only. Never echo text, provider messages or identifiers."""
-    if trace.get("flow") != "episodes" or trace.get("source") not in ("text", "asr"):
+    if trace.get("source") not in ("text", "asr"):
+        return ""
+    error = trace.get("error", "")
+    if error in {"timeout", "incomplete_response", "ConnectError", "http_400", "http_401",
+                 "http_403", "http_404", "http_422", "http_429"}:
+        saved = "已处理本轮输入，请勿重复提交。" if trace.get("confirmed_input") else ""
+        return saved + local.message(error)
+    if trace.get("flow") != "episodes":
         return ""
     parts = []
+    if trace.get("response_only"):
+        parts.append("仅确认了本次回应，未更新记忆或心理")
+    if trace.get("error") in {"invalid_reading", "invalid_judgment"}:
+        parts.append("模型结构异常，可检查流式对话与推理参数")
     if trace.get("error"):
-        parts.append("台词未通过，保留已确认输入" if trace.get("confirmed_input") else "本轮未通过，未写入")
+        parts.append("台词未通过，保留已确认输入，请勿重复提交" if trace.get("confirmed_input") else "本轮未通过，未写入")
     if trace.get("incomplete_input"):
         parts.append("解读可能不完整")
     if trace.get("invalid_claims"):
@@ -91,7 +102,7 @@ class Window:
         self.legacy = tk.BooleanVar()
         self.effort = tk.StringVar(value="")
         self.fields = []
-        self.status = tk.StringVar(value="尚未连接。测试使用虚构玩家与示例记忆，通常调用三次模型。")
+        self.status = tk.StringVar(value="尚未连接。测试使用虚构数据。流式模式通常调用四次模型，重试会额外计费。")
         self.label("EVER  WITH  YOU     /     沈以寧", 9, WINE, True)
         self.label("连接对话模型", 20, INK, True).pack_configure(pady=(3, 2))
         self.label("OpenAI 兼容接口   ·   Chat Completions", 10, MUTED)
@@ -113,7 +124,7 @@ class Window:
                               width=11, state="readonly", font=(FONT, 10))
         effort.pack(side="left")
         self.fields.append(effort)
-        self.label("空白沿用服务默认值。none 用于 reasoning_effort，disabled 用于 thinking.type。", 9, MUTED)
+        self.label("流式模式留空时，DeepSeek 官方接口自动关闭深度思考并用 max_tokens。其他服务沿用默认值。", 9, MUTED)
         self.checkbox(self.form, "用 Windows 当前账户加密保存连接资料（含密钥）", self.save).pack(anchor="w", pady=(7, 0))
         self.clear_btn = self.button(self.form, "清除本机连接资料", self.clear, quiet=True)
         self.clear_btn.pack(anchor="w", pady=(3, 0))
@@ -134,8 +145,8 @@ class Window:
         self.audition_btn = audition
         self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
-        self.checkbox(self.form, "允许跨约会保存生活原话摘录和角色对它的推测、打算", self.notes).pack(anchor="w")
-        self.label("不开摘录仍可保存标准偏好与关系事件，人物、物品和计划需授权。\n模型会收到输入、近期对话、相关记忆、角色和场景状态。核验与重试可能计费。", 9, MUTED).pack_configure(pady=(8, 10))
+        self.checkbox(self.form, "跨约会记住人物、物品和计划（允许保存原话摘录、推测和打算）", self.notes).pack(anchor="w")
+        self.label("未勾选时只保留标准偏好、关系事件和已确认的场景经历。\n模型会收到输入、近期对话、相关记忆、角色和场景状态。核验与重试可能计费。", 9, MUTED).pack_configure(pady=(8, 10))
         area = tk.Label(self.form, bg="#f1e8e5", fg=INK, textvariable=self.status,
                         anchor="w", justify="left", padx=13, pady=9, height=3, width=58,
                         wraplength=500, font=(FONT, 10))
@@ -161,7 +172,7 @@ class Window:
                 self.key.set(cfg["key"])
                 self.save.set(saved)
                 if self.model.get():
-                    self.status.set("已读取当前账户的连接资料。" if saved else "已加载本机配置。点击测试会使用虚构玩家，通常调用三次模型。")
+                    self.status.set("已读取当前账户的连接资料。" if saved else "已加载本机配置。测试使用虚构数据。流式模式通常调用四次模型。")
             except (OSError, KeyError, StopIteration, ValueError, TypeError):
                 self.status.set("无法读取旧连接资料，请重新输入。")
         self.lock(False)
@@ -348,7 +359,8 @@ class Window:
                 return None, "无法打开游戏。请检查 Windows 构建。"
             tip = "按住 V 说话，松开校对后发送，也可按 T 打字。" if mic else "按 T 打字。"
             voice_name = self.qing.label if selected == qing.QING else selected
-            return service, f"服务已启动 · {voice_name} · {path.name}\n请保留本窗口。{tip}"
+            memory = "生活摘录已开启" if provider.notes else "生活摘录未授权"
+            return service, f"服务已启动 · {voice_name} · {memory}\n请保留本窗口。{tip}"
 
         self.background(launch, "正在启动本机 Agent 和 Windows 游戏…")
 
