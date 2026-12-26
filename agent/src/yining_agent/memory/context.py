@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from math import log
 
 from .. import agenda, attribution
+from .anchors import folded
 from .ledger import at, identity, slot
 from .retrieval import _tokens
 from .statements import normalize
@@ -41,9 +42,9 @@ class Directory:
         """Require a distinguishing role as well as a shared short name."""
         if not record.binding:
             return False
-        name = identity(record.binding.subject)
-        names = {identity(m.binding.subject) for m in self.rows if m.binding}
-        query = normalize(text)
+        name = folded(identity(record.binding.subject))
+        names = {folded(identity(m.binding.subject)) for m in self.rows if m.binding}
+        query = folded(normalize(text))
         peers = {x for x in names if len(x) >= 2 and x[-2:] == name[-2:]}
         if len(peers) < 2:
             return False
@@ -105,5 +106,7 @@ def directory(db, profile, rows, query, day, consent, now):
                         attribute=b.attribute, value=b.literal, until=b.until)
         else:
             data["source"] = attribution.described(row)
+            if row.kind == "preference":
+                data.update(subject="我", owner="玩家本人", attribute=row.key, value=row.value)
         evidence[handle] = data
     return Directory(visible, events, handles, evidence, goals, day)

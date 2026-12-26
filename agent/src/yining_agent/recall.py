@@ -99,6 +99,14 @@ def options(req, candidates):
     return choices
 
 
+def unique_point(req, cited):
+    """Ground a recommendation only when its approved citations identify one prop."""
+    targets = {item["target"] for item in options(req, cited)}
+    if len(targets) == 1:
+        return Intent(type="point_at", target_id=targets.pop())
+    return None
+
+
 def bind(reaction, choices):
     if not reaction.choice:
         return None

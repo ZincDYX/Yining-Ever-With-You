@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import Field, StrictBool, StrictInt
 
 from .contracts import Data
+from .memory.anchors import folded, locate
 from .memory.models import POLICY
 from .story import norm
 
@@ -22,7 +23,7 @@ class Observation(Data):
     def confirms(self, read, text):
         return (read.who == "self" and self.agent == "player" and self.recipient == "yining"
                 and read.event == self.event != "none"
-                and bool(self.quote.strip()) and self.quote in text)
+                and bool(locate(self.quote, text)))
 
 
 class InputAudit(Observation):
@@ -35,7 +36,7 @@ class InputAudit(Observation):
     action: StrictBool
 
     def has_omission(self, text):
-        return not self.coverage and bool(self.omission.strip()) and self.omission in text
+        return not self.coverage and bool(locate(self.omission, text))
 
 
 class SpeechAudit(Data):
@@ -49,14 +50,14 @@ INPUT = """
 你只審玩家本輪輸入和可寫入的資訊。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
 {"event":"none","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"retractions":[],"coverage":true,"mind":true,"action":false}
 event 選 none/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
-只有玩家自己現在的承諾算 promise，承認失約用 breach，履行承諾用 fulfillment，為自己的傷害向以寧致歉用 apology（優先於重述傷害）。
+只有玩家自己現在的承諾算 promise，承認失約用 breach，履行承諾用 fulfillment，為有紀錄的傷害向以寧直接致歉用 apology。僅僅自責、承認問題或解釋責任不代表致歉。首次披露違約但沒有舊約定時仍記 breach，parent 留空。
 日常新資訊、詢問、重提、他人行為、假設、引語、同理或理解感受都不是承諾、違約或致歉。沒有新關係事件用 none。
 event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear，quote 填能證明該行為的連續原文。無事件留空。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
-approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。subjects 將字串索引映射到原文主體，物件取名要填物件。
+approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。subjects 將字串索引映射到原文主體，多人各自的物件資料應歸於原文中的具體擁有者或製作者，帶上身分和名字。主體和值簡繁相同視為相符。
 retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
 不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。
-mind 檢查情緒和計畫符合情境、猜測未當成事實。action 檢查場景和要求支持動作。"""
+mind 檢查情緒和計畫符合情境、猜測未當成事實。action 只判斷玩家請求和場景是否支持此動作。推薦由系統對照已核准的引用選物，不要求填 target。"""
 
 SPEECH = """
 只核對以寧的草稿。先從玩家的問題獨立找出能直接回答的證據，answers 只列所問人物、屬性、時間的必要 e 編號。不涉及查詢或沒有資料填 []。
@@ -64,8 +65,8 @@ SPEECH = """
 roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。
 grounded 分四種，先判斷有沒有事實主張。
 unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
-present 指只接本句、表達自己的心情或創意、談現在和未來、安靜或移動。表達喜好不用證明。
-memory 指所述過去或玩家資料有相應證據，核對每個人、時間、值和引用。資料無變更時仍可回憶 active。依引用回答問題一定標為 memory，不能填 present。
+present 指只接本句、表達自己的心情或創意、談現在和未來、安靜或移動。表達喜好不用證明。剛聽到的資訊不需要引用過去，不能把回應玩家本句誤判成記憶聲明。
+memory 指所述過去或玩家資料有相應證據，核對每個人、時間、值和引用。簡繁字視為相同。核對每個額外細節；即使答對核心值也不能另編背景。資料無變更時仍可回憶 active。依引用回答問題一定標為 memory，不能填 present。
 unsupported 只用於無根據地斷言或猜測玩家資料、經歷、動機。不能以沒有歷史資料為由拒絕沒有事實主張的回應。
 speech 為 ok，或以下單一錯誤代碼。主詞錯 owner，時間錯 time，編造 unsupported，脫離角色 ooc，只重複原話 echo，已知答案卻沒回答 missing，提前宣稱動作完成 premature。"""
 
@@ -92,14 +93,14 @@ def speech_issue(audit, line, read, eligible):
                             or selected and not selected.intersection(line.refs)
                             or not audit.answers):
             return "missing"
-        if read.recall and not states_values(line, eligible):
+        if (read.recall or getattr(read, "action", "") == "recommend") and not states_values(line, eligible):
             return "unsupported"
     elif read.recall or line.refs:
         # A present-tense paraphrase can answer a recall question. Require
         # three independent selections and each literal in the actual line.
         agreed = set(audit.answers) == set(line.refs) == set(read.select)
         if not agreed or not line.refs or not all(
-                eligible.get(h, {}).get("value") and eligible[h]["value"] in line.speech
+                eligible.get(h, {}).get("value") and folded(eligible[h]["value"]) in folded(line.speech)
                 for h in line.refs):
             return "unsupported"
     return ""
@@ -141,20 +142,23 @@ class Uncertainty(Data):
     answerable: StrictBool
     quote: str = Field(max_length=135)
 
+    candidate: str = Field(default="", max_length=135)
+
     def matches(self, line):
-        return not self.answerable and self.stance == "abstention" and self.quote == line.speech
+        return (not self.answerable and not self.candidate.strip()
+                and self.stance == "abstention" and self.quote == line.speech)
 
 
 ABSTENTION = """
 直接核查整句。若回話只表明自己不知道、記不清或請求澄清，沒有提供候選答案、猜測、描述已知過去或聲稱對方從未告知，stance=abstention。
 一句中有任何正面或負面事實主張、暗示答案、半猜半疑，都用 assertion。其他用 other。
 evidence 必須直接支持問題所問的人、屬性和時間才算 answerable=true。僅有相關詞彙不足以回答。
-quote 須逐字複製完整回話。只輸出 {"answerable":false,"stance":"other","quote":""}。"""
+candidate 先抄出回話給出的任何可能答案，包括反問、否定或猶豫中的具體候選，若完全沒有才留空。quote 須逐字複製完整回話。只輸出 {"candidate":"","answerable":false,"stance":"other","quote":""}。"""
 
 
 def states_values(line, eligible):
     """A reference to an entity does not prove a different property of it."""
-    text = norm(line.speech)
+    text = folded(norm(line.speech))
     for handle in line.refs:
         record = eligible.get(handle)
         if record is None:
@@ -162,8 +166,8 @@ def states_values(line, eligible):
         value = record.get("value")
         if not value:  # Event excerpts and scene observations are free text.
             continue
-        if norm(value) not in text and not any(
-                canonical == value and norm(alias) in text for alias, canonical in POLICY.aliases.items()):
+        if folded(norm(value)) not in text and not any(
+                canonical == value and folded(norm(alias)) in text for alias, canonical in POLICY.aliases.items()):
             return False
     return True
 

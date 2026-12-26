@@ -1,5 +1,5 @@
 """Overlap the first local CPU breath with review. No external synthesis or playback."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as PreviewTimeout
 from hashlib import sha256
 from threading import Lock
 from time import monotonic
@@ -37,7 +37,7 @@ class SpeechPreview:
             return _identity(body), self.last
 
     def commit(self, ticket, plan):
-        if not ticket or not plan.provider.startswith("chat:") or plan.actions:
+        if not ticket or not plan.provider.startswith("chat:"):
             return
         body = SimpleNamespace(text=plan.speech_before, **plan.speech_style.model_dump())
         if ticket[0] == _identity(body):
@@ -53,7 +53,11 @@ class SpeechPreview:
         if entry[2] < monotonic():
             return None
         try:
-            return entry[1].result(timeout=12)
+            return entry[1].result(timeout=4)
+        except PreviewTimeout:
+            # The CPU worker is still occupied. Let the endpoint select the
+            # independent fallback instead of starting a competing render.
+            raise ValueError("voice_preview_timeout") from None
         except speech.UNAVAILABLE:
             return None
 

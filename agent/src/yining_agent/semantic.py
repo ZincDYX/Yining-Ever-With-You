@@ -87,7 +87,8 @@ class Decision:
 
     @property
     def replaces(self):
-        return (self.statement.operation in ("UPDATE", "CORRECT") or self.event in ("denial", "clarification")
+        return ("CORRECT" in self.outcomes or self.statement.operation in ("UPDATE", "CORRECT")
+                or self.event in ("denial", "clarification")
                 or any(n.operation in ("UPDATE", "CORRECT") for n in self.notes + self.additional))
 
 

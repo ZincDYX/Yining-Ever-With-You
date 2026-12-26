@@ -9,7 +9,8 @@ from . import acting, agenda, semantic
 from .adjudication import Event
 from .contracts import Data
 from .memory.ledger import Assertion, identity
-from .memory.models import POLICY, Feeling, Perspective
+from .memory.anchors import folded, locate, preference
+from .memory.models import Feeling, Perspective
 from .memory.subjects import possessive
 from .story import norm
 
@@ -103,37 +104,46 @@ READ = BOUNDARY + """
 who 是 self/other/question/unclear/hypothetical/sensor。普通生活陳述、改名、提問都用 event=none。
 new_facts 只讀 player 這一句，提取本輪新增的具體愛好、人物、物件屬性、命名、狀態或變化。沒有就填 []。禁止把 evidence 或 recent 抄進 new_facts。每條是五格陣列
 [原文主體,穩定的屬性名稱,值的原文,操作,舊版本e編號或空字串]。
-玩家自身偏好用「我」，親友用包含身分和姓名的完整原文，物件以其名詞作主體。專名屬性固定為「名稱」。每項資訊只提一種表述，不拆成重複屬性。屬性與值分開，避免用值當屬性。
-屬性具體到領域，偏好的值只填實體，不要帶動詞。命名關係的主體是被命名的那件物品或作品，絕對不可填取名的人。名詞取最短且可識別的原文。主體優先填物件本身。只有主體和屬性都相同才沿用目前e編號。操作 add/update/temporary/correct，只有明說先前講錯才 correct。
+以資訊歸屬者為主體。談本人用「我」。他人用原文中能區分的完整稱呼（身分和名字），不能只用小名。
+多人各自擁有或製作的同類物品，以擁有者或製作者為主體，屬性寫物品種類加具體欄位。獨立命名的物件可用原文物件名詞為主體。新名字一律放值，不能當作自己的主體。
+主體和值逐字複製 player，保留簡繁體；持久飲品、音樂、閱讀喜好屬性固定為「飲品偏好」「音樂偏好」「閱讀偏好」，值只填最喜歡的實體。排行變化只存現居首位的偏好。短暫選擇不改偏好。
+操作 add/update/temporary/correct，明說先前講錯才 correct。更新沿用同一人同一屬性的 e 編號。不要存一次性閒聊動作或從舊證據重建事實。
 事實必須有原文，不從問題、劇情、假設或否定推論。關係事件本身不作 new_facts。問句不產生 new_facts。
 recall=true 表示要查玩家、親友或過去經歷，select 列出解答需要的 e 編號，未知留空。
 非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 現況、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。單純問以前提過的資訊不表示已換過版本，未改變仍選 current。
 event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/recall/forgot/mistake。
-當下為自身過錯向對方致歉優先 apology。履約或違約只連 open，致歉只連 unresolved。假設、同理、引述和重提往事不算新事件。最後三項只用於已介紹的房內物件。link 是針對的那件未完成約定或傷害之 e 編號，語意有歧義留空。
+承認造成傷害與表達歉意是兩個行為。只承認剛發生的失約用 breach，不論有無已記錄約定；單純自責不是 apology。為已知傷害直接致歉才用 apology。履約或違約只連 open，致歉只連 unresolved。假設、同理、引述和重提往事不算新事件。最後三項只用於已介紹的房內物件。link 是針對的那件未完成約定或傷害之 e 編號，語意有歧義留空。
 appraisal 八整數 0 到 9 為相關性、利弊（-9 至9）、確定度、責任程度（0 到 9，不可負數）、能否應對、強度、威脅、掩飾。
 feeling 八整數 -9 到9 是此刻喜悅、憤怒、悲傷、焦慮、平靜的變化，延續度（0到9）、靠近感、釋然。
 reliability 必須是單一整數，表示對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。考慮未解事件、先前的感受、意圖與關係。
 mind 是當下主觀猜測、意願、未解的問題，各一句極短的摘要。不要輸出推理過程。
 plan 是以寧自己的下一步 [none/propose/defer/drop/pursue,已有g編號,具體意圖,可行時機,最早約會日]。
 值得主動做才 propose，不要重複建立。pursue 表示本輪實際說出、問起或執行，若時機不對可 defer 或 drop。
-action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。只有明確要求才改電源。
+action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。根據記憶挑選物件一律用 recommend，勿預猜 target。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。
 page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
 無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都是有八個整數的陣列。"""
+
+PRIVACY = BOUNDARY + """
+玩家這句話涉及隱私，原文已隔離，沒有更多資訊。你是沈以寧，用自然口語輕聲表達自己不分享、也不收集私密資訊的界線。
+一句話即可，不推測種類、值或動機，不提具體資訊名稱或系統操作，不追問、不指責。
+只輸出 {"speech":"一句口語"}。"""
+
 
 SPEAK = BOUNDARY + """
 你是沈以寧，對面的人是玩家。玩家剛說的那句話屬於對方。以寧接話時用你稱呼對方，不能代替玩家說話。
 證詞和你的生活分開。玩家原話裡的我、我的，到了你嘴裡變成你、你的。玩家擁有的、取名的、做過的事或承認的錯，永遠是對方的。
 用台灣日常口語和眼前的戀人說話。根據你此刻的在意、之前還沒解決的事、打算和對方的語氣決定怎麼接。
-回答日常短句，總長通常 12 到 36 字。明確的問題先答，簡單回憶題答完就停，不要加故事、感慨或猜想。聽到新消息，對其中有趣的地方說出你自己的具體聯想或感受。
+用自然短句。開頭先用一個能獨立聽懂的短句回應，通常整句 8 至 24 字。不要為了切句填語氣詞。明確的問題先答，簡單回憶題答完就停，不要加故事、感慨或猜想。聽到新消息，對其中有趣的地方說出你自己的具體聯想或感受。
 避免只複誦名詞、總是反問、說已經記住、心理諮商腔、旁白或講解規則。親疏和遲疑用停頓、眼神與聲線表現。
 過往事實只引用所問的人、物和時段。refs 必須是字串陣列如 ["e1"]。既有事實未改變的留在 active，舊版是 superseded。
 不可用同名另一個人。無對應證據就坦白自己想不起來，refs=[]，不猜答案，不斷言對方從未提過。問題問已改變的以前狀況時只回答過去的值。
 即使話題與以前有關，若只談玩家現在的話或自己的感受，refs 必須為空。player 裡的我就是你眼前的對方；回答時一定轉成「你」。回憶不靠你親眼見過，對方以前告訴過你的資訊就足夠。
+回憶或推薦要說出所用的 value（可換簡繁），每個人和值一一對準，refs 只列實際用的資料。問題裡暗示的情節不能證明發生過。別補細節、理由或物品位置。
 有人物或物件事實就優先給準確、簡短的回應。不要每次都從語氣詞開始，不加無關的追問，不要提及未被問到的其他人。別宣稱動作已成功。想像、規劃和事實要分清，未完成的事不要自稱做過。
 環境輸入沒有玩家台詞。依時機自行決定等待、注視、移動、邀請或搭話。若選擇主動推進 g 計畫，在 task 填編號。
 新介紹的同名人物只要身分不同就視為不同的人，不能混用或自稱記錯。
-只接玩家剛說的當下話題。不要自動招待、重播開場、憑空補上誰取的名字或理由，不推測他人個性。只在相關時用房間資訊。文字對話 move=speak。ambient 時可 offer，感知時可 wait/watch 並留空 speech。
-{"speech":"完整口語","refs":[],"move":"speak","tone":"gentle","face":"neutral","gesture":"none","gaze":"player","movement":"stay","strength":0.55,"task":""}
+不要承諾已經保存資料、重述操作或提到介面。用眼前能看到的東西或自己的感受接話，只接玩家剛說的當下話題。不要自動招待、重播開場、憑空補上誰取的名字或理由，不推測他人個性。只在相關時用房間資訊。文字對話 move=speak。ambient 時可 offer，感知時可 wait/watch 並留空 speech。
+{"speech":"完整口語","refs":[],"move":"speak","tone":"gentle","strength":0.55,"face":"neutral","gesture":"none","gaze":"player","movement":"stay","task":""}
 tone gentle/fond/soft/bright/questioning/relieved/clinging/still/serious
 face neutral/happy/angry/sad/relaxed/surprised，gesture none/nod/head_tilt/look_away，gaze player/away 或可見物件 id，
 movement stay/follow/approach/bed。"""
@@ -157,12 +167,12 @@ def clean(value, limit=90):
 
 def same_subject(left, right):
     """Allow only grammatical determiners between a role and the same short name."""
-    a, b = identity(left), identity(right)
+    a, b = folded(identity(left)), folded(identity(right))
     if a == b:
         return True
     if min(len(a), len(b)) < 4 or a[-2:] != b[-2:]:
         return False
-    role_a, role_b = (re.sub(r"(?:的|[這那][位個名])+$", "", x[:-2].removeprefix("們")) for x in (a, b))
+    role_a, role_b = (re.sub(r"(?:的|[這这那][位個个名])+$", "", x[:-2].removeprefix("們").removeprefix("们")) for x in (a, b))
     return len(role_a) >= 2 and role_a == role_b
 
 
@@ -173,13 +183,15 @@ def assertion(item, text, book):
     if operation == "add":
         handle = ""
     prior = book.handles.get(handle)
+    value = locate(value, text)
+    subject = locate(subject, text) or subject
     if (not subject or not key or not value or len(subject) > 40 or len(key) > 40 or len(value) > 96
             or not acting.safe_text(key) or value not in text or value == subject
             or not identity(subject) or (handle and (not prior or prior.status != "active"))):
         return None
     if subject not in text:
         # A descriptive role prefix is not part of the quoted subject.
-        original = subject.removeprefix("玩家").removeprefix("的")
+        original = locate(subject.removeprefix("玩家").removeprefix("的"), text)
         if len(original) < 2 or original not in text:
             return None
         subject = original
@@ -189,17 +201,17 @@ def assertion(item, text, book):
         return None
     if subject != "我" and value in subject:
         return None
+    if prior and prior.kind == "preference" and subject != "我":
+        return None
     if prior and prior.binding:
         if not same_subject(subject, prior.binding.subject):
             return None
         subject, key = prior.binding.subject, prior.binding.attribute
-    category = next((k for k, vs in POLICY.values.items() if value in vs and subject == "我"
-                     and operation != "temporary" and key in {
-                         "drink": ("飲品", "飲料", "飲料偏好", "飲品偏好"),
-                         "music": ("音樂", "音樂偏好"), "book": ("讀物", "閱讀偏好", "書籍")
-                     }.get(k, ())), "")
-    if prior and prior.kind == "preference" and value in POLICY.values.get(prior.key, []):
-        category = prior.key
+    category = ""
+    if subject == "我" and operation != "temporary":
+        category, value = preference(key, value, prior)
+    if prior and prior.kind == "preference" and not category:
+        return None
     return Assertion(subject, key, value, operation, prior.id if prior else "", category)
 
 
@@ -256,7 +268,7 @@ def authorize(req, read, verdict, book, trace, consent, now):
             item = (*item[:3], "update", item[4])
         # A literal value may have been extracted with a vague grammatical
         # subject. Require a second span grounded in the same utterance.
-        subject = verdict.subjects.get(str(i), "")
+        subject = locate(verdict.subjects.get(str(i), ""), text)
         conflict = False
         if subject and subject in text and len(subject) <= 40 and item[2] not in subject:
             if item[0] == "我" and subject != "我":
@@ -264,7 +276,12 @@ def authorize(req, read, verdict, book, trace, consent, now):
             elif not same_subject(subject, item[0]):
                 conflict = True
         fact = None if conflict else assertion(item, text, book)
-        if not confident or semantic.AMBIGUOUS.search(text):
+        # Lower global confidence may reflect an unrelated clause. Only a new,
+        # independently attributed, literal fact can qualify on its own.
+        corroborated = (not sensor and read.confidence >= .8 and item[3] == "add"
+                        and subject and same_subject(subject, item[0])
+                        and i in verdict.approved and verdict.coverage)
+        if not (confident or corroborated) or semantic.AMBIGUOUS.search(text):
             statuses.append("confidence")
         elif read.who not in ("self", "other"):
             statuses.append("scope")
@@ -321,4 +338,6 @@ def authorize(req, read, verdict, book, trace, consent, now):
                                             action=read.action, target=read.target, historical=False, search="")
             resolved = semantic.decide(frame, req, book.rows, now, consent)
             decision.action, decision.detail = resolved.action, resolved.detail
+            if read.action == "recommend":
+                decision.reason = resolved.reason
     return decision

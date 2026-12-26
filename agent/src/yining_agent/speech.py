@@ -152,7 +152,8 @@ def phrases(text):
         if not any(ch.isalnum() for ch in part):
             continue
         words += part.strip()
-        if len(words) >= 6 and (words.endswith(tuple("。！？!?…；;")) or len(words) >= 15):
+        if len(words) >= 6 and (words.endswith(tuple("。！？!?…；;")) or
+                                words.endswith(("，", ",")) and len(words) >= 9 or len(words) >= 15):
             yield words
             words = ""
     if words:
@@ -207,7 +208,7 @@ def engine():
         model=str(MODEL / "model.onnx"), voices=str(MODEL / "voices.bin"),
         tokens=str(MODEL / "tokens.txt"),
         lexicon=f"{MODEL}/lexicon-us-en.txt,{MODEL}/lexicon-zh.txt")
-    model = so.OfflineTtsModelConfig(kokoro=kokoro, num_threads=4, provider="cpu")
+    model = so.OfflineTtsModelConfig(kokoro=kokoro, num_threads=2, provider="cpu")
     config = so.OfflineTtsConfig(model=model, rule_fsts=str(MODEL / "number-zh.fst"))
     if not config.validate():
         raise ValueError("voice_assets_invalid")

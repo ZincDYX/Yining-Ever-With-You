@@ -17,10 +17,11 @@ async def finish(*tasks):
 class ReviewStream:
     """An early verdict is reusable only for the exact final projection."""
 
-    def __init__(self, fields, check, *, aliases=None):
+    def __init__(self, fields, check, *, aliases=None, observe=None):
         self.fields = fields
         self.aliases = aliases or {}
         self.check = check
+        self.observe = observe
         self.early = self.task = None
 
     async def __aenter__(self):
@@ -42,7 +43,9 @@ class ReviewStream:
         for source, target in self.aliases.items():
             if source in data and target not in data:
                 data[target] = data[source]
-        if self.fields <= data.keys():
+        if self.observe and self.observe(data):
+            self.observe = None
+        if self.task is None and self.fields <= data.keys():
             self.early = projection(data, self.fields)
             self.task = asyncio.create_task(self.check(self.early))
 
@@ -51,7 +54,7 @@ class ReviewStream:
         async for part in pieces:
             start = len(raw)
             raw += part
-            if self.task is None and len(raw) <= 8192 and "," in part:
+            if (self.task is None or self.observe) and len(raw) <= 8192 and "," in part:
                 # At most one parse per chunk. Missing an opportunity costs
                 # latency only. The complete document is always parsed again.
                 self._offer(raw[:raw.rindex(",", start)])

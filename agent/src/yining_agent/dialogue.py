@@ -284,7 +284,7 @@ class Dialogue:
             check_pending(db, req)
             before = (core.psy.updater.initial(core.store.now()) if core.mode == "NoMemory"
                       else core.psy.state(db, req.profile_id))
-            if trace["error"] and not confirmed.decision:
+            if trace.get("isolated") or (trace["error"] and not confirmed.decision):
                 op, state, expression = "NO_OP", before, core.psy.express(before)
             else:
                 dependencies = confirmed.evidence or candidates
@@ -303,8 +303,11 @@ class Dialogue:
                                      confirmed_input=core.mode == "FullSystem" and bool(
                                          decision.event or decision.mind or decision.outcomes),
                                      linked_event=bool(decision.parent))
+            if trace["error"] and "CORRECT" in decision.outcomes:
+                # A rejected performance still commits independently verified input.
+                self.working.forget(req.profile_id)
             plan = present(req, proposal, expression, label)
-            if not trace["error"] and decision.embodied:
+            if not trace["error"] and decision.embodied and not trace.get("isolated"):
                 plan.movement = trace.get("movement", "stay")
                 plan.initiative = trace.get("presented", "speak")
                 if trace.get("presented") in ("wait", "watch"):
@@ -325,6 +328,6 @@ class Dialogue:
                 self.remember(req, plan, decision)
         if core.preview and not trace["error"]:
             from .live import prefix
-            opening = prefix(plan.speech_before) if use_episodes else plan.speech_before
+            opening = prefix(plan.speech_before) if use_episodes and not plan.actions else plan.speech_before
             core.preview.commit(decision.preview, plan.model_copy(update={"speech_before": opening}))
         return plan

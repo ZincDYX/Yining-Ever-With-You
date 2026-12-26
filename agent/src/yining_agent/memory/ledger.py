@@ -3,6 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 
+from .anchors import folded
 from .models import Binding, MemoryRecord, POLICY
 from .statements import normalize
 from .store import _id, _write
@@ -39,7 +40,7 @@ def apply(store, db, req, fact, consent):
     if not consent and not fact.category:
         return "CONSENT"
     rows = store.list(db, profile, history=True)
-    known = [m for m in rows if m.binding and identity(m.binding.subject) == subject]
+    known = [m for m in rows if m.binding and folded(identity(m.binding.subject)) == folded(subject)]
     entities = {m.binding.entity for m in known}
     if len(entities) > 1:
         return "CLARIFY"
@@ -54,7 +55,7 @@ def apply(store, db, req, fact, consent):
         matches = [m for m in active if m.kind == "preference" and m.key == key]
     else:
         matches = [m for m in active if m.binding and m.binding.entity == entity
-                   and normalize(m.binding.attribute) == normalize(fact.attribute)]
+                   and folded(normalize(m.binding.attribute)) == folded(normalize(fact.attribute))]
         if prior and prior.binding and prior.binding.entity == entity and prior.kind == "note":
             if matches and prior not in matches:
                 return "CLARIFY"

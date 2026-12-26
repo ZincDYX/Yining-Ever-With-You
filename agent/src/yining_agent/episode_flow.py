@@ -8,9 +8,9 @@ from time import perf_counter
 import httpx
 from pydantic import ValidationError
 
-from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, semantic, working
+from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, recall, semantic, working
 from .adjudication import InputAudit, SpeechAudit
-from .contracts import Proposal, TurnRequest
+from .contracts import CATALOG, Proposal, TurnRequest
 from .dialogue import check_pending, elapsed
 from .memory.context import Directory, directory
 from .planning import validate
@@ -144,9 +144,55 @@ def ready_for_voice(core, line, read, previous=None):
     return core.preview.start(live.prefix(line.speech), direction, reuse=previous)
 
 
+class VoiceOverlap:
+    """Speculate locally on closed fields. Preview.commit compares the final text and audio style."""
+    def __init__(self, core, trace):
+        self.core = core
+        self.trace = trace
+        self.started = perf_counter()
+        self.line = self.read = self.ticket = None
+
+    def observe_reading(self, data):
+        values = data.get("appraisal")
+        if not isinstance(values, list) or len(values) != 8 or type(values[-1]) is not int:
+            return False
+        from types import SimpleNamespace
+        self.read = SimpleNamespace(appraisal=values)
+        self._try_start()
+        return True
+
+    def observe_voice(self, data):
+        keys = ("speech", "tone", "strength", "move")
+        if not all(k in data for k in keys):
+            return False
+        try:
+            # Only speech, strength and tone affect local synthesis. No guessed
+            # metadata enters the validated performance or the persisted plan.
+            self.line = Delivery(**{k: data[k] for k in keys}, refs=[], gaze="player",
+                                 gesture="none", face="neutral")
+        except ValidationError:
+            return False
+        self._try_start()
+        return True
+
+    def _try_start(self):
+        if self.read and self.line and not self.ticket and len(self.line.speech) <= 135:
+            self.ticket = ready_for_voice(self.core, self.line, self.read)
+            if self.ticket:
+                self.trace["preview_start_ms"] = elapsed(self.started)
+
+
 def commit_performance(req, packet, book, decision, line, ticket, trace):
     """Only an approved utterance or observed action can progress a plan."""
     chosen = [book.handles[h] for h in dict.fromkeys(line.refs)]
+    if decision.reason == "recommend" or (
+            decision.action and decision.action.type == "point_at" and chosen):
+        grounded = recall.unique_point(req, chosen)
+        if decision.action and decision.action != grounded:
+            trace["action_check"] = "conflicting_reference"
+            decision.action = None
+        else:
+            decision.action = grounded
     if decision.mind and decision.mind.progress == "pursue":
         goal = book.goals.get(line.task)
         if not goal or goal.source != decision.mind.task_ref or (not decision.action and not line.speech):
@@ -158,6 +204,8 @@ def commit_performance(req, packet, book, decision, line, ticket, trace):
         trace["movement"] = "stay"
     decision.direction = acting.direct(line, decision.mind)
     decision.preview = ticket
+    if ticket:
+        trace["preview_ready_at_approval"] = ticket[1].done()
     decision.links = tuple(m.id for m in chosen)
     plan = Proposal(speech_before=line.speech or "…", memory_refs=list(decision.links),
                     actions=[decision.action] if decision.action else [])
@@ -193,22 +241,24 @@ async def audit(judge, message, view, schema, trace, timer):
             "input_review_ms", "speech_review_ms", "relation_review_ms", "stance_review_ms"))
 
 
-def input_check(judge, packet, trace):
+def input_check(judge, packet, trace, overlap=None):
     def check(candidate):
         return audit(judge, adjudication.INPUT, perspective.input_review(packet, candidate),
                      InputAudit, trace, "input_review_ms")
-    return ReviewStream(perspective.INPUT_FIELDS, check, aliases={"new_facts": "facts"})
+    return ReviewStream(perspective.INPUT_FIELDS, check, aliases={"new_facts": "facts"},
+                        observe=overlap.observe_reading if overlap else None)
 
 
-async def reviewed_line(core, judge, base, trace, reading, previous=None):
+async def reviewed_line(core, judge, base, trace, reading, previous=None, overlap=None):
     def check(candidate):
         return audit(judge, adjudication.SPEECH, perspective.speech_review(base, candidate),
                      SpeechAudit, trace, "speech_review_ms")
 
-    async with ReviewStream(perspective.SPEECH_FIELDS, check) as review:
+    observer = overlap.observe_voice if overlap else None
+    async with ReviewStream(perspective.SPEECH_FIELDS, check, observe=observer) as review:
         line = await perform(core.provider, base, trace, review)
         read = await asyncio.shield(reading)
-        ticket = ready_for_voice(core, line, read, previous)
+        ticket = ready_for_voice(core, line, read, overlap.ticket if overlap else previous)
         return line, await review.resolve(line), ticket
 
 
@@ -277,10 +327,32 @@ class InputLane:
 
 
 async def check_abstention(judge, text, line, eligible, trace):
+    # Visible props are candidates, never proof of a past interaction. Even
+    # a hedged answer may introduce one without a supporting reference.
+    if any(norm(o.name) in norm(line.speech) and norm(o.name) not in norm(text)
+           for o in CATALOG.values() if len(o.name) > 1):
+        return False
     view = dict(玩家原話=text, 回話=line.speech, evidence=perspective.views(eligible))
     result = await audit(judge, adjudication.ABSTENTION, view, adjudication.Uncertainty,
                          trace, "stance_review_ms")
     return result.matches(line)
+
+
+async def private_response(model, judge, trace):
+    """The model gets only the boundary category. Never relay, remember or act on this input."""
+    trace.update(flow="episodes", isolated=True, phase="privacy")
+    raw = await request(model, episodes.PRIVACY, {}, 90)
+    item = json.loads(raw)
+    text = item.get("speech") if isinstance(item, dict) else None
+    if not isinstance(text, str) or not text.strip() or len(text) > 64 or not acting.safe_text(text):
+        raise ValueError("unreliable_input")
+    review = await audit(judge, adjudication.SPEECH + "\n只允許婉拒交換私密資訊，其他回覆一律 ooc。",
+                         {"以寧草稿": {"speech": text, "refs": [], "move": "speak"}},
+                         SpeechAudit, trace, "speech_review_ms")
+    if review.speech != "ok" or review.roles != "aligned" or review.grounded != "present" or review.answers:
+        raise ValueError("review_unsupported")
+    return Proposal(speech_before=text, actions=[], memory_refs=[]), semantic.Decision(
+        embodied=True, reason="privacy"), []
 
 
 async def run(dialogue, req, trace, confirmed):
@@ -288,6 +360,10 @@ async def run(dialogue, req, trace, confirmed):
     model = core.provider
     judge = model.reviewer or model
     started = perf_counter()
+    if (req.input.source in ("text", "asr") and semantic.PRIVATE.search(req.input.text)
+            and not semantic.INSTRUCTION.search(req.input.text) and not semantic.FORBIDDEN.search(req.input.text)
+            and (req.input.confidence is None or req.input.confidence >= .7)):
+        return await private_response(model, judge, trace)
     book, packet, previous, avoid, now = snapshot(dialogue, req, trace)
     trace.update(phase="understand", retrieval_ms=elapsed(started), review_path="independent",
                  flow="episodes", repairs=0)
@@ -309,7 +385,8 @@ async def run(dialogue, req, trace, confirmed):
     # The speech request has no authority to change memory. A transport or schema
     # failure there still allows independent verification of the input.
     ambient = req.input.source == "ambient"
-    async with input_check(judge, reader, trace) as review:
+    overlap = VoiceOverlap(core, trace) if core.preview and not ambient else None
+    async with input_check(judge, reader, trace, overlap) as review:
         reading = asyncio.create_task(read_input(model, reader, trace, review))
         voice = None
         try:
@@ -317,7 +394,7 @@ async def run(dialogue, req, trace, confirmed):
                 read = await reading
                 base["initiative"] = dict(plan=read.plan, feeling=read.feeling, goal=read.mind[1])
                 trace["policy"] = "initiative"
-            voice = asyncio.create_task(reviewed_line(core, judge, base, trace, reading))
+            voice = asyncio.create_task(reviewed_line(core, judge, base, trace, reading, overlap=overlap))
             lane = InputLane(model, judge, reader, book, req, packet["notes"], now)
             read, decision = await lane.understand(await reading, review, trace, confirmed)
             try:
