@@ -38,7 +38,7 @@ def snapshot(client, file, profile):
     items = []
     labels = {"preference": "偏好", "episode": "亲历", "note": "生活", "relationship": "关系"}
     events = {"promise": "作出约定", "fulfillment": "履行约定", "breach": "失约", "apology": "道歉",
-              "betrayal": "背叛", "care": "关心", "mistake": "记错", "attraction": "对他人有好感",
+              "betrayal": "背叛", "care": "关心或示爱", "mistake": "记错", "attraction": "可能对他人心动（待确认）",
               "dismissal": "轻视", "forgot": "遗忘", "denial": "否认", "clarification": "澄清"}
     props = {"book_01": "第一本书", "book_02": "第二本书", "tea_oolong": "乌龙茶", "tea_black": "红茶",
              "water": "水", "comic": "手绘漫画", "lamp_01": "台灯"}

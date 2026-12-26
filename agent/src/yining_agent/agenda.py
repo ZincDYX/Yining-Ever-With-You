@@ -105,11 +105,13 @@ def events(rows, consent):
     return items
 
 
-def commitment_key(proposed, reviewed):
+def commitment_key(proposed, reviewed, *, same_visit=False):
     """An object bound to a future promise grants no present execution right."""
     targets = {t for t in (proposed, reviewed) if t}
     if not targets:
-        return "next_unspecified"
+        # A same-day report may close an external task. In-room objects
+        # still require actual observations and never inherit this exception.
+        return "visit_unspecified" if same_visit else "next_unspecified"
     if len(targets) == 1:
         target = targets.pop()
         if is_scene_target(target):

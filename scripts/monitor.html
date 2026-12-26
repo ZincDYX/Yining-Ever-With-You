@@ -55,7 +55,7 @@ function show(s){
  }
  log.scrollTop=scroll;put('turn',s.key&&Number.isFinite(s.elapsed_ms)?'服务端决策 '+(s.elapsed_ms/1000).toFixed(2)+' 秒，不含音频和动作':'等待输入')
  const results={succeeded:'完成',failed:'失败',cancelled:'取消',accepted:'收到',pending:'等待',running:'执行中'}
- const events={breach:'失约',apology:'道歉',promise:'约定',fulfillment:'履约',care:'关心',betrayal:'背叛'}
+ const events={breach:'失约',apology:'道歉',promise:'约定',fulfillment:'履约',care:'关心或示爱',attraction:'可能对他人心动（待确认）',betrayal:'背叛'}
  put('receipts',s.key?['关系事件　'+(events[s.story_event]||s.story_event||'无')+(s.linked_event?' · 已关联前因':''),
  '记忆变更　'+(s.fact_results?.join(' / ')||'无'),'场景回执　'+(s.results?.map(x=>results[x]||x).join(' / ')||'无'),
  s.error?'未交付　'+s.error:'核验改写　'+(s.repairs||0)+' 次'].join('　　 '):'尚无已完成轮次')

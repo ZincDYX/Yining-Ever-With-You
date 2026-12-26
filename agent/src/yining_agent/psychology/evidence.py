@@ -28,7 +28,7 @@ _STATEMENTS = {
 }
 
 LABELS = {
-    "care": "玩家在交談中主動關心以寧的感受",
+    "care": "玩家向以寧表達關心或愛意",
     "dismissal": "玩家明確貶低以寧的感受",
     "betrayal": "玩家在劇情中明確自述背叛",
     "attraction": "玩家提及對他人心動，尚待釐清",

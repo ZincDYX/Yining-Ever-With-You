@@ -13,20 +13,36 @@ Event = Literal["none", "apology", "promise", "fulfillment", "breach", "betrayal
                 "dismissal", "surprise", "recall", "forgot", "mistake"]
 
 
+PromiseWindow = Literal["same_day", "later", "unknown"]
+AffectionTarget = Literal["partner", "third_party", "other", "unclear", "none"]
+
+
 class Observation(Data):
     event: Event
     parent: str = ""
     agent: Literal["player", "other", "unclear"] = "unclear"
     recipient: Literal["yining", "other", "unclear"] = "unclear"
     quote: str = Field(default="", max_length=600)
+    affection_target: AffectionTarget = "none"
+    target_span: str = Field(default="", max_length=80)
 
     def confirms(self, read, text):
-        return (read.who == "self" and self.agent == "player" and self.recipient == "yining"
-                and read.event == self.event != "none"
-                and bool(locate(self.quote, text)))
+        if (read.who != "self" or self.agent != "player" or self.recipient != "yining"
+                or read.event != self.event or self.event == "none"):
+            return False
+        evidence = locate(self.quote, text)
+        if self.event != "attraction":
+            return bool(evidence)
+        # The listener and the person desired are distinct semantic roles.
+        # Two independent readings must ground the same third party in this utterance.
+        if read.affection_target != "third_party" or self.affection_target != "third_party":
+            return False
+        target = locate(self.target_span, evidence)
+        return bool(target and locate(read.target_span, evidence) == target and evidence.count(target) == 1)
 
 
 class InputAudit(Observation):
+    promise_window: PromiseWindow = "unknown"
     promise_target: str = Field(default="", max_length=64)
     approved: list[StrictInt] = Field(max_length=5)
     spans: dict[str, str] = Field(default_factory=dict, max_length=5)
@@ -66,19 +82,23 @@ class SpeechAudit(Data):
 
 
 RELATIONSHIP_SCOPE = """
-區分感受、意向和已發生的行為。僅表達好感或想發展的意願是 attraction，betrayal 需要本人明確承認已發生的背叛。否認或澄清不能沿用舊事件，也不能忽略本輪的新承認。
+玩家正對戀人以寧說話。區分說話者、聽者與感情指向的人。直接稱呼的第二人稱預設指以寧，引語則依引語內的視角判斷。
+對伴侶示愛、關心或表達珍惜用 care，affection_target=partner。這本身不構成第三者威脅，也不證明履約。普通喜好、朋友來往、轉述、假設、否定或對象不明不能推論移情。
+attraction 僅限玩家自己明確對伴侶以外的真人產生戀愛意願，必填 affection_target=third_party 和 target_span（這個人的最短連續原文，必須在本輪，沒有則用 none 事件）。不可把聽者當第三人。其餘對象用 other/unclear，無情感對象填 none，target_span 留空。
+betrayal 需要本人明確承認已發生的背叛。否認或澄清不能沿用舊事件，也不能忽略本輪的新承認。
 """
 FOCUS_SCOPE = """
 source 為 gaze 或 point 是玩家主動示意共同關注，沒有口述。以 pointing 和 objects 確認唯一可見目標，適合當下介紹且支援 inspect 時可共同查看。無法確認就留空，不授權其他操作或推測玩家偏好。
 """
 
 INPUT = RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
-你只審玩家本輪輸入和可寫入的資訊。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
-{"event":"none","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"spans":{},"retractions":[],"coverage":true,"mind":true,"action":false}
+你只審玩家本輪輸入和可寫入的資訊。approved 只能是從 0 開始的整數索引陣列，不得放物件或字串。戀愛關係事件不另作普通偏好。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
+{"event":"none","affection_target":"none","target_span":"","promise_window":"unknown","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"spans":{},"retractions":[],"coverage":true,"mind":true,"action":false}
 event 選 none/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
 只有玩家自己現在的承諾算 promise，承認失約用 breach，明確報告已完成用 fulfillment，提議現在開始做用 none，為有紀錄的傷害向以寧直接致歉用 apology。僅僅自責、承認問題或解釋責任不代表致歉。首次披露違約但沒有舊約定時仍記 breach，parent 留空。
 日常新資訊、詢問、重提、他人行為、假設、引語、同理或理解感受都不是承諾、違約或致歉。沒有新關係事件用 none。
 event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear。recipient 表示這次告知或行為影響的關係對象，不是被提及或好感指向的第三人。quote 填能證明該行為的連續原文。無事件留空。
+promise_window 只依本輪承諾的明確時間判斷。今天或這次約會內填 same_day，下次或以後填 later，無承諾或不清楚填 unknown。不能用今天說話的時間代替承諾兌現時間。
 promise_target 只在 event 為 promise 時按玩家原話獨立識別未來約定的物件。填 objects 的唯一 id 或 comic，無關、無法識別則留空。與當下的 action 授權分開。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
 索引從 0 開始，只有一項時索引必為 0。approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。每一項 approved 都要填 subjects 與 spans，沒有核准項才留空。spans 用字串索引對應最短又能同時證明主體與值的連續玩家原文，不混用不同子句。玩家本人在原文說我就填我。subjects 將字串索引映射到原文主體，多人各自的物件資料應歸於原文中的具體擁有者或製作者，帶上身分和名字。主體和值簡繁相同視為相符。
@@ -94,7 +114,7 @@ player_profile 只證明這份存檔的玩家稱呼及自選性別。與設定�
 涉及資料時間時增填 period。當下 current、平常 usual、比較新舊 history、最初 first、上一版 former、指定日期 day。先根據玩家要求獨立判斷，不能按草稿猜。
 request 僅在玩家請你依既有喜好選擇或指向物品時填 recommend，單純問記憶、追問過去不可選。qualifier 填玩家原文中區分同名人的身分詞，無則留空。
 answers 只填必要引用。確認查詢所指的人與每項歸屬，一旦答到另一個人，即使值也在證據內仍是 owner。
-roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。
+roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。把承諾人與受益人互換，即使反問也算 swapped。回應玩家的完成報告可以是 present，沒有證據卻自稱已親眼查驗結果才是 unsupported。
 grounded 分四種，先判斷有沒有事實主張。
 unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。玩家提問中的假設不能證明發生過，回答不能暗示那次經歷為真。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
 present 指只接本句、表達自己的心情或創意、談現在和未來、安靜或移動。表達喜好不用證明。剛聽到的資訊不需要引用過去，不能把回應玩家本句誤判成記憶聲明。

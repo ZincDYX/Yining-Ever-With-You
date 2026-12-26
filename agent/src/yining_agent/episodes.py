@@ -6,7 +6,7 @@ from typing import Literal, NamedTuple
 from pydantic import Field, field_serializer, StrictBool, StrictInt, ValidationError
 
 from . import acting, agenda, semantic
-from .adjudication import Event, FOCUS_SCOPE, RELATIONSHIP_SCOPE
+from .adjudication import AffectionTarget, PromiseWindow, Event, FOCUS_SCOPE, RELATIONSHIP_SCOPE
 from .contracts import CATALOG, Data, Intent
 from .memory.facts import Claim, identity, owner_key, unique_owner
 from .memory.ledger import Assertion
@@ -42,6 +42,8 @@ class AffectFields(NamedTuple):
 class Reading(Data):
     who: Literal["self", "other", "question", "unclear", "hypothetical", "sensor"]
     event: Event
+    affection_target: AffectionTarget = "none"
+    target_span: str = Field(default="", max_length=80)
     link: str = ""
     confidence: float = Field(ge=0, le=1)
     facts: list[Claim] = Field(max_length=5)
@@ -54,6 +56,7 @@ class Reading(Data):
     reliability: StrictInt = Field(ge=-9, le=9)
     mind: tuple[str, str, str] = ("", "", "")
     plan_execution: str = Field(default="", max_length=96)
+    promise_window: PromiseWindow = "unknown"
     promise_target: str | None = Field(default=None, max_length=64)
     outcome: Literal["external_report", "pending", "unknown"] = "unknown"
     action: Literal["none", "look_at", "point_at", "inspect", "lamp_on", "lamp_off", "repeat",
@@ -127,7 +130,7 @@ def decode(raw, trace):
                 continue
             if field == "facts" and bad_items and len(detail["loc"]) > 1:
                 continue
-            if field not in ("plan", "mind", "action", "target", "page", "select", "link", "outcome", "promise_target", "plan_execution"):
+            if field not in ("promise_window", "affection_target", "target_span", "plan", "mind", "action", "target", "page", "select", "link", "outcome", "promise_target", "plan_execution"):
                 raise
             data.pop(field, None)
             if field in ("target", "action"):
@@ -147,7 +150,7 @@ READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
 {"new_facts":[],"appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
 "feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0,
 "action":"none","target":"","page":"none","plan":["none","","","",0],
-"who":"self","event":"none","promise_target":"","link":"","confidence":0.97,"recall":false,"select":[],"period":"current","day":0,"mind":["","",""]}
+"who":"self","event":"none","affection_target":"none","target_span":"","promise_window":"unknown","promise_target":"","outcome":"unknown","link":"","confidence":0.97,"recall":false,"select":[],"period":"current","day":0,"mind":["","",""]}
 照鍵順序只填必要資訊，格式緊湊。
 先讀 player。confidence 為對解讀的把握 (0 到 1)，明確陳述高於 0.95。不可挪用對未來是否成真的信心。
 若是玩家本人的承諾、失約或道歉，who 用 self，事件依本次言語行為分類。link 須為既有的 e 代號或空字串。
@@ -168,8 +171,10 @@ recall=true 表示要查玩家、親友或過去經歷，select 列出解答需�
 非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 當下選擇（臨時優先）、usual 平時的長期偏好（不含臨時）、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。單純問以前提過的資訊不表示已換過版本，未改變仍選 current。
 event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/recall/forgot/mistake。
 承認造成傷害與表達歉意是兩個行為。只承認剛發生的失約用 breach，不論有無已記錄約定；單純自責不是 apology。為已知傷害直接致歉才用 apology。履約或違約只連 open，致歉只連 unresolved。假設、同理、引述和重提往事不算新事件。最後三項只用於已介紹的房內物件。link 是針對的那件未完成約定或傷害之 e 編號，語意有歧義留空。
+promise_window 表示承諾的履行期限。明確今天或本次約會內為 same_day，下次或以後為 later，不明或沒有承諾用 unknown。
 promise_target 專指以後的約定。promise 涉及場景物件就填 objects 唯一 id 或 comic，否則留空。action 和 target 只指當下，單純承諾填 none 和空字串。邀請現在執行只填 action，不算履約。
-只在 fulfillment 增填 outcome。只有明白報告已做完的場景外事項填 external_report。打算做、正在做、請對方一起做都是 pending。其他 unknown。
+outcome 只能填 external_report、pending 或 unknown。玩家明確自述已完成房間外的約定，填 fulfillment 和 external_report。仍打算做、正在做、邀請一起做填 pending，無履約事件填 unknown。
+threat 只評估因第三者介入而產生的猜疑或嫉妒，沒有相關跡象填 0。被冷落、難過和失信可改變焦慮、悲傷、信任，不能單憑這些感覺推測情敵。
 appraisal 八整數 0 到 9 為相關性、利弊（-9 至9）、確定度、責任程度（0 到 9，不可負數）、能否應對、強度、威脅、掩飾。
 feeling 八整數 -9 到9 是此刻喜悅、憤怒、悲傷、焦慮、平靜的變化，延續度（0到9）、靠近感、釋然。
 reliability 必須是單一整數，表示對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。考慮未解事件、先前的感受、意圖與關係。
@@ -194,8 +199,9 @@ serious 認真但仍在交談。still 是笑意突然收掉，聲音低而穩，
 """
 
 SPEAK = BOUNDARY + PERFORMANCE + """
-你是沈以寧，對面的人是玩家。玩家剛說的那句話屬於對方。以寧接話時用你稱呼對方，不能代替玩家說話。
+你是沈以寧，對面的人是玩家。玩家剛說的那句話屬於對方。以寧接話時用你稱呼對方，不能代替玩家說話。玩家對你表達心意時，回應這份心意本身。不要把對伴侶的示愛解讀為第三者，也不要把猜測說成往事。
 證詞和你的生活分開。玩家原話裡的我、我的，到了你嘴裡變成你、你的。玩家擁有的、取名的、做過的事或承認的錯，永遠是對方的。
+玩家報告自己做完一件事時，回應這個消息，可表達感受或接下來的打算。沒有實際觀察就不能自稱已親眼看見、收到或驗證成果。玩家對你承諾時，不要反轉誰欠誰。
 用台灣日常口語和眼前的戀人說話。根據你此刻的在意、之前還沒解決的事、打算和對方的語氣決定怎麼接。
 用自然短句。開頭先用一個能獨立聽懂的短句回應，通常整句 8 至 24 字。不要為了切句填語氣詞。明確的問題先答，簡單回憶題答完就停，不要加故事、感慨或猜想。聽到新消息，對其中有趣的地方說出你自己的具體聯想或感受。
 避免只複誦名詞、總是反問、說已經記住、心理諮商腔、旁白或講解規則。親疏和遲疑用停頓、眼神與聲線表現。
@@ -337,7 +343,11 @@ def authorize(req, read, verdict, book, trace, consent, now):
         trace["claims"] = []
         decision.reason = "unreliable_input"
         return decision
-    if verdict.mind:
+    verified_event = verdict.confirms(read, text)
+    # A mistaken romantic attribution must not survive as an internal belief
+    # or a jealousy impulse after its supporting event was rejected.
+    disputed_target = read.event == "attraction" and not verified_event
+    if verdict.mind and not disputed_target:
         try:
             decision.mind = mind(read, book, req, book.rows, consent)
         except ValidationError:
@@ -386,15 +396,18 @@ def authorize(req, read, verdict, book, trace, consent, now):
     if verdict.has_omission(text):
         trace["incomplete_input"] = True
     if read.event != "none" or verdict.event != "none":
-        trace["event_check"] = "verified" if verdict.confirms(read, text) else "disagreement"
-    if confident and verdict.confirms(read, text):
+        trace["event_check"] = "verified" if verified_event else "disagreement"
+    if disputed_target:
+        trace["event_check"] = "unverified_affection_target"
+    if confident and verified_event:
         kind = read.event
         ref = read.link if read.link == verdict.parent else ""
         parent = agenda.parent_for(kind, ref, book.handles, book.events)
         promise = book.handles.get(ref) if parent else None
         if kind == "fulfillment" and promise and (
                 read.action != "none" or read.outcome != "external_report"
-                or agenda.needs_receipt(promise)):
+                or agenda.needs_receipt(promise)
+                or (promise.key.startswith("next_") and promise.day and book.day <= promise.day)):
             trace["event_check"] = "awaiting_outcome"
             decision.reason = "awaiting_outcome"
         elif kind in semantic.STORY_EVENTS:
@@ -415,7 +428,9 @@ def authorize(req, read, verdict, book, trace, consent, now):
                 future = read.promise_target
                 if future is None and read.action == "none":
                     future = read.target
-                decision.commitment = agenda.commitment_key(future, verdict.promise_target)
+                decision.commitment = agenda.commitment_key(
+                    future, verdict.promise_target,
+                    same_visit=read.promise_window == verdict.promise_window == "same_day")
                 trace["commitment"] = decision.commitment
         if decision.event and decision.mind and consent and len(text) <= 96:
             decision.mind = decision.mind.model_copy(update={"excerpt": text})

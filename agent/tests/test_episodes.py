@@ -384,3 +384,82 @@ def test_second_subject_span_requires_a_real_mention():
             facts=[["我", "名稱", "星芒", "add", ""], ["我", "顏色", "白色", "add", ""]])
         facts = {x["binding"]["subject"]: x["binding"]["literal"] for x in memories(c) if x.get("binding")}
         assert facts == {"風車": "星芒", "我": "白色"}
+
+
+@pytest.mark.parametrize("text,first,second,expected", [
+    ("我很珍惜妳。", {}, {}, False),
+    ("我一直对你心动。", dict(affection_target="partner", target_span="你"),
+     dict(affection_target="third_party", target_span="你"), False),
+    ("同学约我去看展。", dict(affection_target="third_party", target_span="林学姐"),
+     dict(affection_target="third_party", target_span="林学姐"), False),
+    ("我和小林说我对小贺动心了。", dict(affection_target="third_party", target_span="小林"),
+     dict(affection_target="third_party", target_span="小贺"), False),
+    ("我對攝影社的學長有戀愛的感覺。", dict(affection_target="third_party", target_span="學長"),
+     dict(affection_target="third_party", target_span="学长"), True),
+])
+def test_attraction_requires_independent_object_of_affection(text, first, second, expected):
+    with app() as (client, model):
+        before = client.get("/v1/state/insight?profile_id=case").json()
+        model.secondary = second
+        trace, _, _ = ask(client, model, text, event="attraction", update=first)
+        assert (trace["story_event"] == "attraction") is expected
+        assert any(row["value"] == "attraction" for row in memories(client)) is expected
+        after = client.get("/v1/state/insight?profile_id=case").json()
+        if not expected:
+            assert trace["event_check"] == "unverified_affection_target"
+            assert after == before
+
+
+def test_partner_care_can_carry_forward_without_a_rival():
+    with app() as (client, model):
+        model.secondary = dict(affection_target="partner")
+        trace, _, _ = ask(client, model, "以寧，能和妳在一起我很開心。", event="care",
+                          update=dict(affection_target="partner", reliability=1,
+                                      appraisal=[9, 8, 9, 2, 8, 6, 0, 0],
+                                      feeling=[6, 0, 0, -2, 3, 5, 2, 0]))
+        assert trace["story_event"] == "care"
+        delta = trace["relationship_delta"]
+        assert delta["trust"] > 0 and delta["emotional_jealousy"] == 0
+        trust = client.get("/v1/state?profile_id=case").json()["relationship"]["trust"]
+        command(client, 1, "end")
+        command(client, 1, "next")
+        assert client.get("/v1/state?profile_id=case").json()["relationship"]["trust"] == trust
+
+
+@pytest.mark.parametrize("first,second,closes", [
+    ("same_day", "same_day", True),
+    ("same_day", "later", False),
+    ("later", "later", False),
+    ("unknown", "same_day", False),
+])
+def test_same_day_completion_requires_agreement_on_window(first, second, closes):
+    with app() as (client, model):
+        model.secondary = dict(promise_window=second)
+        ask(client, model, "我答應你今天把底片送洗。", event="promise", update=dict(promise_window=first))
+        model.secondary = {}
+        trace, _, _ = ask(client, model, "我答應的底片剛才已經送洗好了。", event="fulfillment",
+                          link="e0", update=dict(outcome="external_report", reliability=6))
+        assert (trace["story_event"] == "fulfillment") is closes
+        assert any(row["value"] == "fulfillment" for row in memories(client)) is closes
+        assert (trace["relationship_delta"]["trust"] > 0) is closes
+
+
+def test_incomplete_reader_stream_retries_before_committing_once():
+    with app() as (client, model):
+        stream = model.events
+        calls = 0
+
+        async def interrupted(job):
+            nonlocal calls
+            if job["messages"][0]["content"].startswith(episodes.READ):
+                calls += 1
+                if calls == 1:
+                    yield '{"who":"self",'
+                    raise ValueError("incomplete stream")
+            async for chunk in stream(job):
+                yield chunk
+
+        model.events = interrupted
+        trace, _, _ = ask(client, model, "我很珍惜和妳在一起的時間。", event="care")
+        assert calls == 2 and trace["story_event"] == "care"
+        assert sum(row["value"] == "care" for row in memories(client)) == 1

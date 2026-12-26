@@ -79,8 +79,10 @@ async def read_input(model, packet, trace, review, recovery=""):
     started = perf_counter()
     system = episodes.READ + recovery
     for attempt in range(2):
-        raw = await request(model, system, packet, 670, review)
         try:
+            # The streaming provider can signal truncated JSON before decode.
+            # Give it the same single retry as a malformed complete document.
+            raw = await request(model, system, packet, 900, review)
             result = episodes.decode(raw, trace)
             trace["interpret_ms"] = elapsed(started)
             return result
@@ -224,13 +226,19 @@ async def audit(judge, message, view, schema, trace, timer):
     system = episodes.BOUNDARY + message
     try:
         for attempt in range(2):
-            raw = await request(judge, system, view, 280)
             try:
+                raw = await request(judge, system, view, 420)
                 return schema.model_validate_json(raw)
-            except ValidationError:
+            except ValueError as exc:
                 if attempt:
                     raise ValueError("invalid_judgment") from None
-                system += "\n請按格式重新獨立核對。填齊欄位和正確型別，只填允許的代號。"
+                # Never echo model output or user text into system instructions.
+                fields = set()
+                if isinstance(exc, ValidationError):
+                    fields = {err["loc"][0] for err in exc.errors(include_input=False, include_context=False)
+                              if err["loc"] and err["loc"][0] in schema.model_fields}
+                hint = ", ".join(sorted(fields)) or "JSON"
+                system += f"\n請重新獨立核對。修正 {hint} 的格式與型別，只填允許的代號。"
                 trace["invalid_judgment"] = True
     finally:
         trace[timer] = trace.get(timer, 0) + elapsed(started)
@@ -446,7 +454,8 @@ async def run(dialogue, req, trace, confirmed):
                           revision="只用真實證據，沒依據就坦白不確定。不要照抄。換自然口氣接話。")
         if issue == "premature":
             correction.update(revision="動作尚未確認。只表達此刻意願，不要描述或宣稱任何操作。")
-        if issue == "unsupported" and not read.recall and not read.select and not (verdict and verdict.answers):
+        if (issue in ("unsupported", "owner") and not read.recall and not read.select
+                and not (verdict and verdict.answers)):
             # A failed inference in casual talk does not turn the exchange into a recall test.
             correction.update(evidence={}, earlier=[], continuity={}, recent=[],
                               revision="只回應對方這一句。說此刻的感受，或順著對方的話自然地問一個短問題。"
