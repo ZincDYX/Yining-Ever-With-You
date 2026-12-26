@@ -17,6 +17,28 @@ namespace Yining.Tests
         const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
         static Type RuntimeType(string name) => Type.GetType("Yining." + name + ", Assembly-CSharp", true);
 
+        [TestCase("failed", "unavailable", "沒能完成")]
+        [TestCase("failed", "unknown_target", "找不到")]
+        [TestCase("timed_out", "timeout", "沒趕上")]
+        [TestCase("succeeded", "", "燈亮了。")]
+        public void ActionVoiceMatchesOutcomeAndSuppressesLateReceipts(string status, string reason, string expected)
+        {
+            var method = RuntimeType("YiningClient").GetMethod("ActionDelivery", BindingFlags.Static | BindingFlags.NonPublic);
+            var result = Activator.CreateInstance(RuntimeType("ActionResult"));
+            var receipt = Activator.CreateInstance(RuntimeType("ActionReceipt"));
+            result.GetType().GetField("status").SetValue(result, status);
+            result.GetType().GetField("reason_code").SetValue(result, reason);
+            receipt.GetType().GetField("status").SetValue(receipt, status);
+            receipt.GetType().GetField("speech_after").SetValue(receipt, "燈亮了。");
+            string Line() => (string)method.Invoke(null, new[] { result, receipt });
+            StringAssert.Contains(expected, Line());
+            if (status != "succeeded") StringAssert.DoesNotContain("燈亮了", Line());
+            receipt.GetType().GetField("reconciled").SetValue(receipt, true);
+            Assert.AreEqual("", Line());
+            receipt.GetType().GetField("status").SetValue(receipt, "running");
+            Assert.Throws<TargetInvocationException>(() => Line());
+        }
+
         [Test]
         public void LiveTurnAndReceiptsHaveShorterBudgetsThanClassicInference()
         {

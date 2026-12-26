@@ -693,6 +693,10 @@ namespace Yining
                 result.plan_id = plan.plan_id;
                 LastActionStatus = result.status;
                 revision = result.world_revision;
+                // Replace intent as soon as the executor reports failure, even
+                // if reporting that result to the service subsequently stalls.
+                if (!token.IsCancellationRequested && result.status != "succeeded")
+                    Subtitle = FailedActionLine(result.reason_code);
                 //物理变化已发生，打断只抑制后续台词，不撤回该动作的回执。
                 ActionReceipt ack;
                 awaitingResult = true;
@@ -709,23 +713,42 @@ namespace Yining
                     awaitingResult = false;
                 }
                 token.ThrowIfCancellationRequested();
-                if (result.status != "succeeded")
-                {
-                    Error = result.reason_code == "target_missing" ? "找不到這件物品" : "暫時碰不到，換個角度再試";
-                    break;
-                }
-                await Speak(ack.speech_after, plan.speech_style, token);
+                string line = ActionDelivery(result, ack);
+                if (ack.reconciled) break;
+                await Speak(line, plan.speech_style, token);
+                if (result.status != "succeeded") break;
                 if (!SubtitleOnly && Date != null && plan.actions.Length == 1 && action.type == "inspect" &&
-                    result.status == "succeeded" && !ack.reconciled && !string.IsNullOrWhiteSpace(ack.speech_after))
+                    !string.IsNullOrWhiteSpace(line))
                 {
                     // Playback completion means the line was presented, not that anyone understood it.
                     await bridge.Heard(new Heard { profile_id = profile, session_id = sessionId,
                         turn_id = request.turn_id, action_id = action.action_id }, token);
                 }
-                if (result.status != "succeeded") break;
             }
             if (Date != null) Date = await bridge.ReadDate(profile, token);
         }
+
+        static string ActionDelivery(ActionResult result, ActionReceipt receipt)
+        {
+            if (receipt == null || receipt.status != result.status)
+                throw new AgentException("動作回執不符");
+            if (receipt.reconciled) return "";
+            return result.status == "succeeded" ? receipt.speech_after : FailedActionLine(result.reason_code);
+        }
+
+        // A failed receipt carries only a generic retry prompt. Use the executor's
+        // actual observation for both subtitles and voice. Never claim a new state.
+        static string FailedActionLine(string reason) => reason switch
+        {
+            "unknown_target" => "我找不到你指的那個了。",
+            "unavailable" => "剛才沒能完成，我碰不到它了。",
+            "unreachable" => "我這邊夠不到。",
+            "busy" => "等一下，我這邊還沒忙完。",
+            "timeout" => "我沒趕上，先停一下。",
+            "stale_world" => "咦，剛才有變化。我先停一下。",
+            "ik_unavailable" => "我沒法指給你看。",
+            _ => "啊，剛才那下沒能完成。"
+        };
 
         async Task Speak(string text, SpeechStyle style, CancellationToken token, string gesture = null,
             ExpressionPlan face = null)
