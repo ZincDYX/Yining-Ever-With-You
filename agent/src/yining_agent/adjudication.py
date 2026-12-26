@@ -40,6 +40,8 @@ class InputAudit(Observation):
 
 
 class SpeechAudit(Data):
+    qualifier: str = Field(default="", max_length=40)
+    request: Literal["recommend", "none"] = "none"
     roles: Literal["aligned", "swapped"]
     grounded: Literal["present", "memory", "unknown", "unsupported"]
     speech: Literal["ok", "owner", "time", "unsupported", "ooc", "echo", "missing", "premature"]
@@ -61,7 +63,9 @@ mind 檢查情緒和計畫符合情境、猜測未當成事實。action 只判�
 
 SPEECH = """
 只核對以寧的草稿。先從玩家的問題獨立找出能直接回答的證據，answers 只列所問人物、屬性、時間的必要 e 編號。不涉及查詢或沒有資料填 []。
-輸出 {"answers":[],"roles":"aligned","grounded":"present","speech":"ok"}
+輸出 {"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none","qualifier":""}
+request 僅在玩家請你依既有喜好選擇或指向物品時填 recommend，單純問記憶、追問過去不可選。qualifier 填玩家原文中區分同名人的身分詞，無則留空。
+answers 只填必要引用。確認查詢所指的人與每項歸屬，一旦答到另一個人，即使值也在證據內仍是 owner。
 roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。
 grounded 分四種，先判斷有沒有事實主張。
 unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
@@ -93,7 +97,7 @@ def speech_issue(audit, line, read, eligible):
                             or selected and not selected.intersection(line.refs)
                             or not audit.answers):
             return "missing"
-        if (read.recall or getattr(read, "action", "") == "recommend") and not states_values(line, eligible):
+        if (read.recall or getattr(read, "action", "") == "recommend" or audit.request == "recommend") and not states_values(line, eligible):
             return "unsupported"
     elif read.recall or line.refs:
         # A present-tense paraphrase can answer a recall question. Require

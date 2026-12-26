@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
 
-from .models import Clock
+from .models import Clock, MemoryRecord
 
 # Separate schema marker to avoid trampling user_version used by the coordinator.
 _MIGRATIONS = (
@@ -34,6 +34,24 @@ _MIGRATIONS = (
              source_session TEXT NOT NULL, source_turn TEXT NOT NULL)""",
         "CREATE INDEX mem_revisions_record ON mem_revisions(memory_id)",
     ),
+    (
+        """CREATE INDEX mem_active ON mem_records(profile_id, json_extract(payload,'$.status'),
+                                                json_extract(payload,'$.kind'))""",
+        """CREATE INDEX mem_subject ON mem_records(profile_id, json_extract(payload,'$.entry.subject_id'),
+                                                 json_extract(payload,'$.entry.attribute'))""",
+        """CREATE INDEX mem_expiring ON mem_records(profile_id, json_extract(payload,'$.expires_at'))
+             WHERE json_extract(payload,'$.expires_at') IS NOT NULL""",
+        """CREATE INDEX mem_turn ON mem_records(profile_id,session_id,json_extract(payload,'$.turn_id'),
+                                                json_extract(payload,'$.kind'))""",
+        """CREATE INDEX mem_explicit ON mem_records(profile_id,json_extract(payload,'$.kind'))""",
+        """CREATE TABLE mem_snapshots(
+             profile_id TEXT PRIMARY KEY REFERENCES mem_profiles ON DELETE CASCADE,
+             cutoff INTEGER NOT NULL, config TEXT NOT NULL, payload TEXT NOT NULL)""",
+        """CREATE TRIGGER mem_rewind AFTER UPDATE OF payload ON mem_records BEGIN
+             DELETE FROM mem_snapshots WHERE profile_id=OLD.profile_id; END""",
+        """CREATE TRIGGER mem_remove AFTER DELETE ON mem_records BEGIN
+             DELETE FROM mem_snapshots WHERE profile_id=OLD.profile_id; END""",
+    ),
 )
 
 
@@ -44,6 +62,22 @@ def migrate(db: sqlite3.Connection) -> None:
     if version < 0 or version > len(_MIGRATIONS):
         raise RuntimeError("unsupported_memory_schema")
     for n, statements in enumerate(_MIGRATIONS[version:], version + 1):
+        if n == 3:
+            dates = {}
+            if "date_number" in {r[1] for r in db.execute("PRAGMA table_info(turns)")}:
+                dates = {(p, s, t): day for p, s, t, day in db.execute(
+                    "SELECT profile,session,turn,date_number FROM turns WHERE date_number>0")}
+            for p, s, t, day in db.execute("""SELECT profile_id,session_id,json_extract(payload,'$.turn_id'),
+                    json_extract(payload,'$.perspective.date') FROM mem_records
+                    WHERE json_extract(payload,'$.perspective.date')>0"""):
+                dates.setdefault((p, s, t), day)
+            for rid, raw in db.execute("SELECT id,payload FROM mem_records").fetchall():
+                old = MemoryRecord.model_validate_json(raw)
+                day = old.day or dates.get((old.profile_id, old.session_id, old.turn_id), 0)
+                if not day and old.key == "read_pages" and old.observation:
+                    day = old.observation.world_revision
+                row = old.model_copy(update={"schema_version": 2, "day": day})
+                db.execute("UPDATE mem_records SET payload=? WHERE id=?", (row.model_dump_json(), rid))
         for sql in statements:
             db.execute(sql)
         db.execute("INSERT INTO mem_schema VALUES (?)", (n,))

@@ -116,7 +116,7 @@ def _read_comic(core, db, cmd):
                              target_id="comic", participants=["player"], world_revision=cmd.day,
                              timestamp=stamp, source_kind=core.source)
     item = MemoryRecord(id=ref, profile_id=cmd.profile_id, session_id=cmd.session_id, turn_id=ref,
-                        kind="episode", key="read_pages", value="comic",
+                        day=cmd.day, kind="episode", key="read_pages", value="comic",
                         content=f"第{cmd.day}次約會，玩家逐頁停留看過三頁畫稿，未表示是否讀懂或同意。",
                         source_kind=core.source, source_ref=ref, observation=observed, object_ids=["comic"],
                         created_at=stamp, updated_at=stamp, valid_from=stamp, confidence=1, importance=.8)

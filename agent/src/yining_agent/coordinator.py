@@ -302,7 +302,8 @@ class Coordinator:
                         known = dates.heard_records(self.store.list(db, r.profile_id))
                         again = any(m.value == action.target_id for m in known)
                         speech = DATES.objects[action.target_id][int(again)]
-                    self.store.observe(db, r.profile_id, r.session_id, r.turn_id, event_id=event_id,
+                    self.store.observe(db, r.profile_id, r.session_id, r.turn_id, day=t["date_number"],
+                                       event_id=event_id,
                                        action_id=r.action_id, actor=event.actor, target_id=event.target_id,
                                        action=event.action, participants=event.participants,
                                        world_revision=r.world_revision, content=shared, source_kind=self.source)

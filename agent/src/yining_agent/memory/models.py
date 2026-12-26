@@ -136,7 +136,24 @@ class Binding(StrictModel):
     until: int | None = Field(default=None, ge=0)
 
 
+class Source(StrictModel):
+    kind: Identifier
+    reference: Identifier
+    session: Identifier
+    turn: Identifier
+
+
+class Entry(StrictModel):
+    """Semantic coordinates, independent of original quotes and presentation text."""
+    subject_id: Identifier
+    category: Literal["preference", "attribute", "observation", "relationship", "reflection", "hypothesis"]
+    attribute: str = Field(min_length=1, max_length=128)
+    value: str = Field(min_length=1, max_length=128)
+    source: Source
+
+
 class MemoryRecord(StrictModel):
+    entry: Entry | None = None
     binding: Binding | None = None
     day: int = Field(default=0, ge=0)
     linked: bool = False
@@ -162,5 +179,28 @@ class MemoryRecord(StrictModel):
     related_event_ids: list[Identifier] = Field(default_factory=list)
     object_ids: list[Identifier] = Field(default_factory=list)
     importance: Unit
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 2
     observation: ObservedEvent | None = None
+
+    @model_validator(mode="after")
+    def project_entry(self):
+        # v1 stored a note's source quotation in value. Never treat that quote
+        # as the property value. Project old and new writers identically.
+        owner = self.binding.entity if self.binding else "player"
+        if self.kind == "episode" and self.object_ids:
+            owner = self.object_ids[0]
+        elif self.kind == "reflection":
+            owner = "yining"
+        elif self.kind == "note" and not self.binding:
+            owner = self.id  # legacy ownership unknown
+        category = {"episode": "observation", "note": "attribute"}.get(self.kind, self.kind)
+        prop = self.binding.attribute if self.binding else self.key
+        entry = Entry(subject_id=owner, category=category,
+                      attribute=self.key if self.kind == "preference" else prop,
+                      value=self.binding.literal if self.binding else self.value,
+                      source=Source(kind=self.source_kind, reference=self.source_ref,
+                                    session=self.session_id, turn=self.turn_id))
+        if self.entry and self.entry != entry:
+            raise ValueError("inconsistent_memory_entry")
+        object.__setattr__(self, "entry", entry)
+        return self

@@ -58,6 +58,53 @@
       "title": "Binding",
       "type": "object"
     },
+    "Entry": {
+      "additionalProperties": false,
+      "description": "Semantic coordinates, independent of original quotes and presentation text.",
+      "properties": {
+        "subject_id": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Subject Id",
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "preference",
+            "attribute",
+            "observation",
+            "relationship",
+            "reflection",
+            "hypothesis"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "attribute": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Attribute",
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 128,
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "subject_id",
+        "category",
+        "attribute",
+        "value",
+        "source"
+      ],
+      "title": "Entry",
+      "type": "object"
+    },
     "Feeling": {
       "additionalProperties": false,
       "description": "Model-proposed changes, never direct writes to the player's save.",
@@ -395,10 +442,54 @@
       ],
       "title": "ReportSubject",
       "type": "object"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Kind",
+          "type": "string"
+        },
+        "reference": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Reference",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Session",
+          "type": "string"
+        },
+        "turn": {
+          "pattern": "^[\\w:.-]{1,128}$",
+          "title": "Turn",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "reference",
+        "session",
+        "turn"
+      ],
+      "title": "Source",
+      "type": "object"
     }
   },
   "additionalProperties": false,
   "properties": {
+    "entry": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Entry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "binding": {
       "anyOf": [
         {
@@ -584,8 +675,11 @@
       "type": "number"
     },
     "schema_version": {
-      "const": 1,
-      "default": 1,
+      "default": 2,
+      "enum": [
+        1,
+        2
+      ],
       "title": "Schema Version",
       "type": "integer"
     },

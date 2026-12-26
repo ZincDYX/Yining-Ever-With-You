@@ -86,7 +86,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     voice = BoundedSemaphore(1)
     # Report the opt-in setting shared by this process and its speech endpoint.
     # Installed voices are checked separately, at synthesis time.
-    local_voice_enabled = os.name == "nt" and (
+    local_voice_enabled = (os.name == "nt" or speech.installed()) and (
         os.getenv("YINING_LOCAL_VOICE") == "1" if local_voice is None else local_voice)
 
     if local_voice_enabled and speech.installed():
@@ -142,6 +142,8 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                 except speech.UNAVAILABLE:
                     # Only fall back before playback starts. Never replay a half-spoken line.
                     pass
+            if os.name != "nt":
+                raise ValueError("voice_unavailable")
             shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
             proc = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-File",
                                    str(ROOT / "scripts/speech-local.ps1")],

@@ -9,6 +9,7 @@ from ..memory.store import _id, _receipt, _remember, _write
 from .evidence import LABELS, appraise, classify
 from .models import DEFAULT, Appraisal, Expression, PsychologicalState, PsychologyConfig
 from .update import StateUpdater
+from .snapshots import materialize
 
 
 def _single(open_items, record, day):
@@ -34,10 +35,10 @@ def _single(open_items, record, day):
     return matches[0] if len(matches) == 1 else None
 
 
-def _timeline(records: list[MemoryRecord]) -> list[Appraisal]:
+def _timeline(records: list[MemoryRecord], cursor=None) -> list[Appraisal]:
     events = []
-    pending = {}
-    day = 1
+    pending = cursor["pending"] if cursor else {}
+    day = cursor["day"] if cursor else 1
     # Preserve insertion order for equal timestamps and clock rollbacks.
     for m in reversed(records):
         if m.perspective:
@@ -79,6 +80,8 @@ def _timeline(records: list[MemoryRecord]) -> list[Appraisal]:
                 if m.value == "fulfillment":
                     continue
             events.append(appraise(m, m.value))
+    if cursor is not None:
+        cursor["day"] = day
     return events
 
 
@@ -109,40 +112,13 @@ class Psychology:
         self.store = store
         self.config = config
         self.updater = StateUpdater(config)
-        # A single immutable checkpoint, with no text or model reasoning. An edited
-        # event or a rolled-back preview invalidates the prefix on the next read.
-        self._checkpoint = None
 
     def events(self, db: Connection, profile_id: str) -> list[Appraisal]:
         """Return the validated, replayable evidence sequence in insertion order."""
         return _timeline(self.store.list(db, profile_id))
 
     def state(self, db: Connection, profile_id: str) -> PsychologicalState:
-        """Fold from original evidence to avoid stale snapshots after a correction."""
-        events = self.events(db, profile_id)
-        now = self.store.now()
-        if not events:
-            self._checkpoint = None
-            return self.updater.initial(now)
-        prefix = tuple(e.model_dump_json() for e in events)
-        cached = self._checkpoint
-        if cached and cached[0] == profile_id and prefix[:len(cached[1])] == cached[1]:
-            start = len(cached[1])
-            state = cached[2]
-        else:
-            start = 0
-            state = self.updater.initial(events[0].timestamp)
-        seen = dict.fromkeys(state.source_event_ids)
-        state = state.model_copy(update={"source_event_ids": []})
-        for event in events[start:]:
-            if event.event_id in seen:
-                continue
-            seen[event.event_id] = None
-            state = self.updater.apply(state, event).model_copy(update={"source_event_ids": []})
-        state = state.model_copy(update={"source_event_ids": list(seen)})
-        # Cache before clock decay so repeated reads never compound recovery.
-        self._checkpoint = (profile_id, prefix, state)
-        return self.updater.decay(state, now)
+        return materialize(db, profile_id, self.store, self.updater, _timeline)
 
     def express(self, state: PsychologicalState) -> Expression:
         """Project a snapshot to a presentation request without changing it."""

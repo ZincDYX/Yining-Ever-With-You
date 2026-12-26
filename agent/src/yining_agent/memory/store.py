@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .db import Database, Transaction
 from .models import (
-    POLICY, Clock, EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode, ObservedEvent, Statement,
+    POLICY, Binding, Clock, EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode, ObservedEvent, Statement,
 )
 from .retrieval import Candidate, rank
 from .statements import canonical_value, parse_statement
@@ -77,14 +77,49 @@ class MemoryStore(Database):
 
     def list(self, db: Connection, profile_id: str, history: bool = False) -> list[MemoryRecord]:
         """List records newest first. History includes invalid items for the editor only."""
-        records = self._all(db, profile_id)
-        if self._expire(db, records):
-            records = self._all(db, profile_id)
-        return [m for m in records if history or m.status in ("active", "unconfirmed")]
+        self.expire(db, profile_id)
+        if history:
+            return self._all(db, profile_id)
+        return self._select(db, profile_id, "json_extract(payload,'$.status') IN ('active','unconfirmed')")
+
+    @staticmethod
+    def _select(db, profile, condition, args=()):
+        rows = db.execute("SELECT payload FROM mem_records WHERE profile_id=? AND " + condition
+                          + " ORDER BY rowid DESC", (profile, *args))
+        if isinstance(db, Transaction):
+            return list(db.records(rows, MemoryRecord.model_validate_json))
+        return [MemoryRecord.model_validate_json(row[0]) for row in rows]
+
+    def by_id(self, db, profile, keys):
+        ids = list(dict.fromkeys(keys))
+        if not ids:
+            return []
+        return self._select(db, profile, "id IN (" + ",".join("?" for _ in ids) + ")", ids)
+
+    def context(self, db, profile):
+        """Exclude revoked records before deserialization, including in historical queries."""
+        self.expire(db, profile)
+        condition = """
+            json_extract(payload,'$.status') IN ('active','unconfirmed','superseded') AND (
+              json_extract(payload,'$.kind') != 'reflection'
+              OR json_extract(payload,'$.perspective.progress') != 'none'
+              OR rowid IN (SELECT rowid FROM mem_records WHERE profile_id=?
+                           AND json_extract(payload,'$.kind')='reflection' ORDER BY rowid DESC LIMIT 12)
+              OR EXISTS (SELECT 1 FROM mem_records AS event
+                         WHERE event.profile_id=mem_records.profile_id AND event.session_id=mem_records.session_id
+                           AND json_extract(event.payload,'$.turn_id')=json_extract(mem_records.payload,'$.turn_id')
+                           AND json_extract(event.payload,'$.kind') IN ('relationship','hypothesis'))
+            )"""
+        return self._select(db, profile, condition, (profile,))
+
+    def properties(self, db, profile):
+        self.expire(db, profile)
+        return self._select(db, profile, "json_extract(payload,'$.kind') IN ('note','preference')")
 
     def expire(self, db: Connection, profile_id: str) -> int:
-        """Mark elapsed choices and hypotheses. No temporary value replaces a stable one."""
-        return self._expire(db, self._all(db, profile_id))
+        condition = ("json_extract(payload,'$.expires_at') IS NOT NULL "
+                     "AND json_extract(payload,'$.status') IN ('active','unconfirmed')")
+        return self._expire(db, self._select(db, profile_id, condition))
 
     def _expire(self, db, records):
         now = self.now()
@@ -119,11 +154,15 @@ class MemoryStore(Database):
 
     def _preference(self, db: Connection, profile: str, session: str, turn: str,
                     key: str, value: str, temporary: bool, operation: str,
-                    supersedes: str | None = None) -> MemoryRecord:
+                    supersedes: str | None = None, day: int = 0) -> MemoryRecord:
         now = self.now()
         expires = now + timedelta(seconds=self.policy.temporary_seconds) if temporary else None
+        from .facts import identity
+        rows = self.list(db, profile, history=True)
+        owner = next((x.binding.entity for x in rows if x.binding and identity(x.binding.subject) == "我"), "player")
+        binding = Binding(entity=owner, slot=key, subject="我", attribute=key, literal=value)
         m = MemoryRecord(
-            id=_id(), profile_id=profile, kind="preference", key=key, value=value,
+            binding=binding, day=day, id=_id(), profile_id=profile, kind="preference", key=key, value=value,
             content=_describe(key, value, temporary), source_kind="attributed_user_statement",
             source_ref=turn, session_id=session, turn_id=turn, created_at=now, updated_at=now,
             valid_from=now, expires_at=expires, confidence=1, importance=0.8,
@@ -239,12 +278,12 @@ class MemoryStore(Database):
                 if bool(m.expires_at) == bool(old.expires_at):
                     return m
         return self._preference(db, profile_id, session_id, turn_id, key, canonical,
-                                bool(old.expires_at), "CORRECT", old.id)
+                                bool(old.expires_at), "CORRECT", old.id, old.day)
 
     def observe(self, db: Connection, profile_id: str, session_id: str, turn_id: str, *,
                 event_id: str, action_id: str, actor: str, target_id: str, action: str,
                 participants: list[str], world_revision: int, content: str,
-                source_kind: str = "unity") -> MemoryRecord | None:
+                source_kind: str = "unity", day: int = 0) -> MemoryRecord | None:
         """Called only by the success handler after validating receipt against the plan."""
         if actor != "yining" or not {"yining", "player"} <= set(participants):
             return None
@@ -257,7 +296,7 @@ class MemoryStore(Database):
             timestamp=now, source_kind=source_kind,
         )
         m = MemoryRecord(
-            id=_id(), profile_id=profile_id, kind="episode", key=action, value=target_id,
+            id=_id(), profile_id=profile_id, day=day, kind="episode", key=action, value=target_id,
             content=content, source_kind=source_kind, source_ref=event_id,
             session_id=session_id, turn_id=turn_id, created_at=now, updated_at=now,
             valid_from=now, confidence=1, importance=0.9, related_event_ids=[event_id],

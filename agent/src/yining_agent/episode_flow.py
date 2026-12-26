@@ -8,7 +8,7 @@ from time import perf_counter
 import httpx
 from pydantic import ValidationError
 
-from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, recall, semantic, working
+from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, resolution, semantic, working
 from .adjudication import InputAudit, SpeechAudit
 from .contracts import CATALOG, Proposal, TurnRequest
 from .dialogue import check_pending, elapsed
@@ -40,7 +40,7 @@ def snapshot(dialogue, req, trace):
     with core.store.transaction() as db:
         check_pending(db, req)
         now = core.store.now()
-        rows = [] if blind else core.store.list(db, req.profile_id, history=True)
+        rows = [] if blind else core.store.context(db, req.profile_id)
         current = [m for m in rows if m.status in ("active", "unconfirmed")]
         state = core.psy.updater.initial(now) if blind else core.psy.state(db, req.profile_id)
         scene = semantic.scene(req, current, now)
@@ -108,13 +108,13 @@ async def perform(provider, packet, trace, review):
     return interpret.performance(Delivery, result)
 
 
-def checked_references(p, read, book, packet):
+def checked_references(p, read, book, packet, scope):
     eligible = book.eligible(read.period, read.day)
     if not p:
         return "missing"
     if not set(p.refs) <= eligible.keys() or len(p.refs) > 6:
         return "time"
-    if any(book.ambiguous(packet["player"], eligible[h]) for h in p.refs):
+    if scope.blocked.intersection(p.refs):
         return "owner"
     if p.task and p.task not in book.goals:
         return "unsupported"
@@ -128,12 +128,6 @@ def checked_references(p, read, book, packet):
     if p.move in ("watch", "wait") and (p.speech or p.refs):
         return "unsupported"
     return ""
-
-
-def eligible_packet(packet, book, read):
-    allowed = book.eligible(read.period, read.day)
-    return {h: v for h, v in book.evidence.items()
-            if h in allowed and not book.ambiguous(packet["player"], allowed[h])}
 
 
 def ready_for_voice(core, line, read, previous=None):
@@ -154,6 +148,8 @@ class VoiceOverlap:
 
     def observe_reading(self, data):
         values = data.get("appraisal")
+        if isinstance(values, dict):
+            values = [values.get(k) for k in episodes.AppraisalFields._fields]
         if not isinstance(values, list) or len(values) != 8 or type(values[-1]) is not int:
             return False
         from types import SimpleNamespace
@@ -185,14 +181,6 @@ class VoiceOverlap:
 def commit_performance(req, packet, book, decision, line, ticket, trace):
     """Only an approved utterance or observed action can progress a plan."""
     chosen = [book.handles[h] for h in dict.fromkeys(line.refs)]
-    if decision.reason == "recommend" or (
-            decision.action and decision.action.type == "point_at" and chosen):
-        grounded = recall.unique_point(req, chosen)
-        if decision.action and decision.action != grounded:
-            trace["action_check"] = "conflicting_reference"
-            decision.action = None
-        else:
-            decision.action = grounded
     if decision.mind and decision.mind.progress == "pursue":
         goal = book.goals.get(line.task)
         if not goal or goal.source != decision.mind.task_ref or (not decision.action and not line.speech):
@@ -392,7 +380,7 @@ async def run(dialogue, req, trace, confirmed):
         try:
             if ambient:
                 read = await reading
-                base["initiative"] = dict(plan=read.plan, feeling=read.feeling, goal=read.mind[1])
+                base["initiative"] = dict(plan=read.plan, feeling=read.feeling._asdict(), goal=read.mind[1])
                 trace["policy"] = "initiative"
             voice = asyncio.create_task(reviewed_line(core, judge, base, trace, reading, overlap=overlap))
             lane = InputLane(model, judge, reader, book, req, packet["notes"], now)
@@ -405,10 +393,16 @@ async def run(dialogue, req, trace, confirmed):
             await finish(reading, *([voice] if voice else []))
     trace["phase"] = "deliver"
     trace["time_window"] = read.period
+    scope = resolution.EvidenceScope.resolve(book, packet["player"], read, verdict)
     for attempt in range(2):
-        issue = checked_references(line, read, book, packet)
+        line = scope.bind(line, verdict)
+        issue = checked_references(line, read, book, packet, scope)
+        if not issue and scope.clarify and (line.refs or verdict.grounded != "unknown"):
+            issue = "owner"
+        if not issue and not scope.clarify and scope.required and not scope.required.issubset(line.refs):
+            issue = "missing"
         if not issue:
-            eligible = eligible_packet(packet, book, read)
+            eligible = {} if scope.clarify else scope.allowed
             issue = adjudication.speech_issue(verdict, line, read, eligible)
             if adjudication.needs_stance_check(issue, verdict, line, read, eligible):
                 clear = await check_abstention(judge, packet["player"], line, eligible, trace)
@@ -418,20 +412,26 @@ async def run(dialogue, req, trace, confirmed):
                 norm(line.speech) == norm(packet["player"]) or working.repeated(line.speech, previous)):
             issue = "echo"
         if not issue:
+            chosen = [book.handles[h] for h in line.refs]
+            if scope.clarify:
+                decision.action = None
+                decision.reason = "ambiguous_owner"
+                line = line.model_copy(update=dict(movement="stay", gaze="player"))
+            else:
+                resolution.align_action(req, read, verdict, decision, chosen, trace)
             return commit_performance(req, packet, book, decision, line, ticket, trace)
         trace["speech_issue"] = issue
         if attempt:
             raise ValueError("review_" + issue)
         trace["repairs"] = 1
-        correction = dict(base, evidence=eligible_packet(base, book, read),
+        correction = dict(base, evidence=scope.allowed,
                           objective=dict(period=read.period, day=read.day, event=decision.event,
-                                         emotion=read.feeling, chosen=read.select, reason=issue),
+                                         emotion=read.feeling._asdict(), chosen=read.select, reason=issue),
                           revision="只用真實證據，沒依據就坦白不確定。不要照抄。換自然口氣接話。")
         if issue in ("time", "owner", "unsupported", "missing"):
-            scoped = correction["evidence"]
             selected = read.select + (verdict.answers if verdict else [])
-            requested = {h: scoped[h] for h in selected if h in scoped}
-            correction.update(recent=[], earlier=[], evidence=requested or scoped,
+            requested = scope.repair(selected)
+            correction.update(recent=[], earlier=[], evidence=requested,
                               revision="核對所問的人、屬性和時段，只有話題相似並不足夠。若直接回答事實，"
                                        "使用記錄的值；無對應證據只說自己不清楚，別斷言從未告知。")
         line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket)

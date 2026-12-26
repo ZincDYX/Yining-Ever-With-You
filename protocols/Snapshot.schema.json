@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:yining:1.0:Snapshot",
+  "$defs": {
+    "PsychologicalState": {
+      "additionalProperties": false,
+      "properties": {
+        "traits": {
+          "additionalProperties": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "title": "Traits",
+          "type": "object"
+        },
+        "relationship": {
+          "additionalProperties": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "title": "Relationship",
+          "type": "object"
+        },
+        "affect": {
+          "additionalProperties": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "title": "Affect",
+          "type": "object"
+        },
+        "affinity": {
+          "default": 0.5,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Affinity",
+          "type": "number"
+        },
+        "persistence": {
+          "default": 0,
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Persistence",
+          "type": "number"
+        },
+        "model_affect": {
+          "default": false,
+          "title": "Model Affect",
+          "type": "boolean"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "title": "Updated At",
+          "type": "string"
+        },
+        "version": {
+          "default": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "source_event_ids": {
+          "items": {
+            "pattern": "^[\\w:.-]{1,128}$",
+            "type": "string"
+          },
+          "title": "Source Event Ids",
+          "type": "array"
+        },
+        "active_emotion": {
+          "default": "neutral",
+          "title": "Active Emotion",
+          "type": "string"
+        }
+      },
+      "required": [
+        "traits",
+        "relationship",
+        "affect",
+        "updated_at"
+      ],
+      "title": "PsychologicalState",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 1,
+      "default": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "state": {
+      "$ref": "#/$defs/PsychologicalState"
+    },
+    "day": {
+      "title": "Day",
+      "type": "integer"
+    },
+    "pending": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "title": "Pending",
+      "type": "object"
+    },
+    "session": {
+      "title": "Session",
+      "type": "string"
+    },
+    "turn": {
+      "title": "Turn",
+      "type": "string"
+    }
+  },
+  "required": [
+    "state",
+    "day",
+    "pending",
+    "session",
+    "turn"
+  ],
+  "title": "Snapshot",
+  "type": "object"
+}

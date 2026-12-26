@@ -17,7 +17,8 @@ schemas = [c.Presentation, c.TurnRequest, c.TurnPlan, c.ActionResult, c.Receipt,
            Interpretation, Reaction, Recommendation, Verdict, AttributionEdit]
 if (root / "agent/src/yining_agent/memory/__init__.py").exists():
     from yining_agent.memory import MemoryPolicy, MemoryRecord
-    schemas.extend([MemoryPolicy, MemoryRecord])
+    from yining_agent.psychology.snapshots import Snapshot
+    schemas.extend([MemoryPolicy, MemoryRecord, Snapshot])
 if (root / "agent/src/yining_agent/psychology/__init__.py").exists():
     from yining_agent.psychology import PsychologyConfig
     schemas.append(PsychologyConfig)

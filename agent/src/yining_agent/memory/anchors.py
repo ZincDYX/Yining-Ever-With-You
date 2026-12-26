@@ -38,12 +38,16 @@ _DOMAINS = {
 }
 
 
-def preference(attribute, value, previous=None):
+def preference(attribute, value, previous=None, domain_id="attribute"):
     """An allowed drink name alone cannot turn a possession into a preference."""
     try:
         category, canonical = canonical_value(value)
     except ValueError:
         return "", value
+    if domain_id != "attribute":
+        if category != domain_id:
+            return "", value
+        return category, canonical
     domain = normalize(attribute).removeprefix("偏好").removesuffix("偏好")
     if folded(domain) in {folded(k) for k in _DOMAINS.get(category, ())} or (
             previous and previous.kind == "preference" and previous.key == category):

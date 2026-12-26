@@ -90,7 +90,7 @@ def options(req, candidates):
         if record.status != "active":
             continue
         for item in CATALOG.values():
-            preference = record.kind == "preference" and record.value == item.name
+            preference = record.entry.category == "preference" and record.entry.value == item.name
             observed = (record.kind == "episode" and record.observation is not None
                         and record.key == "inspect" and item.id in record.object_ids
                         and {"yining", "player"} <= set(record.observation.participants))

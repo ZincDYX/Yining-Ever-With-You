@@ -288,7 +288,8 @@ class Dialogue:
                 op, state, expression = "NO_OP", before, core.psy.express(before)
             else:
                 dependencies = confirmed.evidence or candidates
-                current = {m.id: m for m in core.store.list(db, req.profile_id, history=True)} if dependencies else {}
+                core.store.expire(db, req.profile_id)
+                current = {m.id: m for m in core.store.by_id(db, req.profile_id, (m.id for m in dependencies))}
                 if any(current.get(m.id) != m for m in dependencies):
                     trace["error"] = "expired_evidence"
                     label = "fallback:expired_evidence"

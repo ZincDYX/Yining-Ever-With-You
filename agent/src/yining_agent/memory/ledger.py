@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from .anchors import folded
+from .facts import identity, owner_key
 from .models import Binding, MemoryRecord, POLICY
 from .statements import normalize
 from .store import _id, _write
@@ -19,13 +20,6 @@ class Assertion:
     category: str = ""
 
 
-def identity(text):
-    name = normalize(text)
-    if name == "我":
-        return name
-    return name.removeprefix("我").removeprefix("的")
-
-
 def slot(record):
     return record.binding.slot if record.binding else record.key
 
@@ -39,8 +33,8 @@ def apply(store, db, req, fact, consent):
         return "CLARIFY"
     if not consent and not fact.category:
         return "CONSENT"
-    rows = store.list(db, profile, history=True)
-    known = [m for m in rows if m.binding and folded(identity(m.binding.subject)) == folded(subject)]
+    rows = store.properties(db, profile)
+    known = [m for m in rows if m.binding and owner_key(m.binding.subject) == folded(subject)]
     entities = {m.binding.entity for m in known}
     if len(entities) > 1:
         return "CLARIFY"
@@ -124,4 +118,4 @@ def at(rows, period, day=0):
             result = current
         selected.update(m.id for m in result)
     return [m for m in rows if m.id in selected or m.kind not in ("preference", "note")
-            and (period != "day" or m.day and m.day <= day)]
+            and (period != "day" or m.day == day)]

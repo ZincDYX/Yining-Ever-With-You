@@ -1,18 +1,41 @@
 """Semantic interpretation of a turn. No provider output is itself a database mutation."""
 import json
 import re
-from typing import Literal
+from typing import Literal, NamedTuple
 
-from pydantic import Field, StrictBool, StrictInt, ValidationError
+from pydantic import Field, field_serializer, StrictBool, StrictInt, ValidationError
 
 from . import acting, agenda, semantic
 from .adjudication import Event
 from .contracts import Data
-from .memory.ledger import Assertion, identity
+from .memory.facts import Claim, identity, owner_key, unique_owner
+from .memory.ledger import Assertion
 from .memory.anchors import folded, locate, preference
 from .memory.models import Feeling, Perspective
 from .memory.subjects import possessive
 from .story import norm
+
+
+class AppraisalFields(NamedTuple):
+    relevance: StrictInt
+    valence: StrictInt
+    certainty: StrictInt
+    agency: StrictInt
+    coping: StrictInt
+    intensity: StrictInt
+    threat: StrictInt
+    reserve: StrictInt
+
+
+class AffectFields(NamedTuple):
+    joy: StrictInt
+    anger: StrictInt
+    sadness: StrictInt
+    anxiety: StrictInt
+    calmness: StrictInt
+    persistence: StrictInt
+    closeness: StrictInt
+    relief: StrictInt
 
 
 class Reading(Data):
@@ -20,13 +43,13 @@ class Reading(Data):
     event: Event
     link: str = ""
     confidence: float = Field(ge=0, le=1)
-    facts: list[tuple[str, str, str, Literal["add", "update", "correct", "temporary"], str]] = Field(max_length=5)
+    facts: list[Claim] = Field(max_length=5)
     recall: StrictBool
     select: list[str] = Field(default_factory=list, max_length=8)
     period: Literal["current", "former", "first", "day", "history"] = "current"
     day: StrictInt = 0
-    appraisal: list[StrictInt] = Field(min_length=8, max_length=8)
-    feeling: list[StrictInt] = Field(min_length=8, max_length=8)
+    appraisal: AppraisalFields
+    feeling: AffectFields
     reliability: StrictInt = Field(ge=-9, le=9)
     mind: tuple[str, str, str] = ("", "", "")
     action: Literal["none", "look_at", "point_at", "inspect", "lamp_on", "lamp_off", "repeat",
@@ -35,6 +58,15 @@ class Reading(Data):
     page: Literal["none", "keep", "revise"] = "none"
     plan: tuple[Literal["none", "propose", "defer", "drop", "pursue"], str, str, str, StrictInt] = (
         "none", "", "", "", 0)
+
+
+    @field_serializer("appraisal", "feeling")
+    def named_state(self, values):
+        return values._asdict()
+
+    @field_serializer("facts")
+    def serialize_claims(self, claims):
+        return [row._asdict() for row in claims]
 
 
 def decode(raw, trace):
@@ -49,6 +81,13 @@ def decode(raw, trace):
     data = {k: v for k, v in data.items() if k in Reading.model_fields}
     for key in ("day", "reliability", "plan", "feeling", "appraisal"):
         items = data.get(key)
+        if isinstance(items, dict) and key in ("feeling", "appraisal"):
+            fields = AffectFields if key == "feeling" else AppraisalFields
+            for axis in fields._fields:
+                number = items.get(axis)
+                if isinstance(number, str) and re.fullmatch(r"-?[0-9]", number):
+                    items[axis] = int(number)
+            continue
         vector = isinstance(items, list)
         for i, value in enumerate(items if vector else [items]):
             if key == "plan" and i != 4:
@@ -94,7 +133,8 @@ day 是第幾次見面。until 是新版本開始的日期，不含該次。不�
 READ = BOUNDARY + """
 你是場記，從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。不要代答。情緒只評估以寧。格式如下，填滿欄位。
 格式示意，實際數值與類別依資料選擇，所有鍵必填。
-{"new_facts":[],"appraisal":[0,0,0,0,0,0,0,0],"feeling":[0,0,0,0,0,0,0,0],"reliability":0,
+{"new_facts":[],"appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
+"feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0,
 "action":"none","target":"","page":"none","plan":["none","","","",0],
 "who":"self","event":"none","link":"","confidence":0.97,"recall":false,"select":[],"period":"current","day":0,"mind":["","",""]}
 照鍵順序只填必要資訊，格式緊湊。
@@ -102,8 +142,9 @@ READ = BOUNDARY + """
 若是玩家本人的承諾、失約或道歉，who 用 self，事件依本次言語行為分類。link 須為既有的 e 代號或空字串。
 第三人的習慣資訊用 other，兩位同名但身分不同的人必須分開建立，不能當成更正或澄清。原文主詞必須包含身分和人名，不能用玩家自己代替，不能將身分塞進屬性。
 who 是 self/other/question/unclear/hypothetical/sensor。普通生活陳述、改名、提問都用 event=none。
-new_facts 只讀 player 這一句，提取本輪新增的具體愛好、人物、物件屬性、命名、狀態或變化。沒有就填 []。禁止把 evidence 或 recent 抄進 new_facts。每條是五格陣列
-[原文主體,穩定的屬性名稱,值的原文,操作,舊版本e編號或空字串]。
+new_facts 只讀 player 這一句，提取本輪新增的具體愛好、人物、物件屬性、命名、狀態或變化。沒有就填 []。禁止把 evidence 或 recent 抄進 new_facts。每條都是有下列六鍵的 JSON 物件。
+{"subject":"原文主體","attribute":"穩定屬性","value":"原文值","operation":"add","previous":"","domain":"attribute"}
+domain 必填。玩家持久偏好從 drink/music/book 選一個，其餘生活資訊一律 attribute。previous 只填被更新的 e 編號。
 以資訊歸屬者為主體。談本人用「我」。他人用原文中能區分的完整稱呼（身分和名字），不能只用小名。
 多人各自擁有或製作的同類物品，以擁有者或製作者為主體，屬性寫物品種類加具體欄位。獨立命名的物件可用原文物件名詞為主體。新名字一律放值，不能當作自己的主體。
 主體和值逐字複製 player，保留簡繁體；持久飲品、音樂、閱讀喜好屬性固定為「飲品偏好」「音樂偏好」「閱讀偏好」，值只填最喜歡的實體。排行變化只存現居首位的偏好。短暫選擇不改偏好。
@@ -121,7 +162,7 @@ plan 是以寧自己的下一步 [none/propose/defer/drop/pursue,已有g編號,�
 值得主動做才 propose，不要重複建立。pursue 表示本輪實際說出、問起或執行，若時機不對可 defer 或 drop。
 action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。根據記憶挑選物件一律用 recommend，勿預猜 target。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。
 page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
-無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都是有八個整數的陣列。"""
+無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都必須使用列出的八個欄位。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
 
 PRIVACY = BOUNDARY + """
 玩家這句話涉及隱私，原文已隔離，沒有更多資訊。你是沈以寧，用自然口語輕聲表達自己不分享、也不收集私密資訊的界線。
@@ -177,7 +218,7 @@ def same_subject(left, right):
 
 
 def assertion(item, text, book):
-    subject, key, value, operation, handle = item
+    subject, key, value, operation, handle, domain = item
     # An addition has no predecessor. The ledger will still reject an active
     # conflicting value. Never connect homonyms through a speculative handle.
     if operation == "add":
@@ -205,21 +246,24 @@ def assertion(item, text, book):
         return None
     if prior and prior.binding:
         if not same_subject(subject, prior.binding.subject):
-            return None
+            # A shortened owner must still identify exactly one active person.
+            # A handle alone cannot resolve a collision between namesakes.
+            if unique_owner(book.rows, subject) != owner_key(prior.binding.subject):
+                return None
         subject, key = prior.binding.subject, prior.binding.attribute
     category = ""
     if subject == "我" and operation != "temporary":
-        category, value = preference(key, value, prior)
+        category, value = preference(key, value, prior, domain)
+    if domain != "attribute" and category != domain:
+        return None
     if prior and prior.kind == "preference" and not category:
         return None
     return Assertion(subject, key, value, operation, prior.id if prior else "", category)
 
 
 def mind(read, book, req, records, consent):
-    values = dict(zip(("relevance", "valence", "certainty", "agency", "coping", "intensity", "threat", "reserve"),
-                      (n / 9 for n in read.appraisal), strict=True))
-    feeling = Feeling(**dict(zip(("joy", "anger", "sadness", "anxiety", "calmness", "persistence",
-                                  "closeness", "relief"), read.feeling, strict=True)))
+    values = {axis: n / 9 for axis, n in read.appraisal._asdict().items()}
+    feeling = Feeling(**read.feeling._asdict())
     op, ref, aim, opportunity, due = read.plan
     task = book.goals.get(ref)
     if not consent or (op == "propose" and (not clean(aim) or ref)) or (
@@ -263,23 +307,23 @@ def authorize(req, read, verdict, book, trace, consent, now):
     confident = read.confidence >= .88 and not sensor
     facts = []
     for i, item in enumerate(read.facts):
-        if item[3] == "correct" and i not in verdict.retractions:
+        if item.operation == "correct" and i not in verdict.retractions:
             # An update preserves history. Erasing it requires both readings.
-            item = (*item[:3], "update", item[4])
+            item = item._replace(operation="update")
         # A literal value may have been extracted with a vague grammatical
         # subject. Require a second span grounded in the same utterance.
         subject = locate(verdict.subjects.get(str(i), ""), text)
         conflict = False
-        if subject and subject in text and len(subject) <= 40 and item[2] not in subject:
-            if item[0] == "我" and subject != "我":
-                item = (subject, *item[1:])
-            elif not same_subject(subject, item[0]):
+        if subject and subject in text and len(subject) <= 40 and item.value not in subject:
+            if item.subject == "我" and subject != "我":
+                item = item._replace(subject=subject)
+            elif not same_subject(subject, item.subject):
                 conflict = True
         fact = None if conflict else assertion(item, text, book)
         # Lower global confidence may reflect an unrelated clause. Only a new,
         # independently attributed, literal fact can qualify on its own.
-        corroborated = (not sensor and read.confidence >= .8 and item[3] == "add"
-                        and subject and same_subject(subject, item[0])
+        corroborated = (not sensor and read.confidence >= .8 and item.operation == "add"
+                        and subject and same_subject(subject, item.subject)
                         and i in verdict.approved and verdict.coverage)
         if not (confident or corroborated) or semantic.AMBIGUOUS.search(text):
             statuses.append("confidence")

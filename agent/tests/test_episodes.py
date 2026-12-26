@@ -45,6 +45,8 @@ class Stage(ChatProvider):
             assert system.startswith(episodes.BOUNDARY + adjudication.SPEECH)
             audit = dict(roles="aligned", answers=self.line["refs"])
             schema = adjudication.SpeechAudit
+        if schema is adjudication.SpeechAudit and self.input.get("action") == "recommend":
+            audit["request"] = getattr(self, "request", "recommend")
         audit.update({k: v for k, v in self.review.items() if k in schema.model_fields})
         if schema is adjudication.InputAudit:
             audit.update(getattr(self, "secondary", {}))
@@ -240,7 +242,8 @@ def test_ambient_discretion_cannot_create_player_testimony(move):
                               action="lamp_on", target="lamp_01", move=move,
                               spoken="你想聽聽我的點子嗎？" if move == "offer" else "")
         assert tr["policy"] == "initiative" and m.actor_policy == episodes.INITIATIVE
-        assert m.actor_input["initiative"]["feeling"] == m.input["feeling"]
+        expected = dict(zip(episodes.AffectFields._fields, m.input["feeling"], strict=True))
+        assert m.actor_input["initiative"]["feeling"] == expected
         assert "玩家剛說" not in m.actor_input
         assert not tr["error"] and frames[0]["initiative"] == move
         assert not frames[0]["actions"] and not tr["story_event"]

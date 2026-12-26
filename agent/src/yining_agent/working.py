@@ -192,7 +192,7 @@ def reflection(db, store, req, decision, consent):
     if mind.task_ref:
         sources.append(mind.task_ref)
     m = MemoryRecord(id=_id(), profile_id=req.profile_id, session_id=req.session_id,
-                     turn_id=req.turn_id, kind="reflection", key="appraisal", value="impression",
+                     turn_id=req.turn_id, day=req.date_number, kind="reflection", key="appraisal", value="impression",
                      perspective=mind, source_kind="model_estimate", source_ref=req.turn_id,
                      content="以寧的感受與未決想法" + (" · 漫畫修改" if mind.page_choice != "none" else ""),
                      created_at=now, updated_at=now, valid_from=now, importance=mind.intensity,
