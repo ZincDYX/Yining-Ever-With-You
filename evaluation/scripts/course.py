@@ -32,7 +32,8 @@ from yining_agent.providers import configured_provider
 PROFILE = "unity_probe"
 PORT = 18765
 BUILD = ROOT / "runtime/Windows"
-TRACES = ("player_choice_verified", "scene_source_verified", "interpretation_timeout_retry", "execution_check", "receipt_only", "event_corroborated", "event_confidence", "report_verified",
+TRACES = ("input_review_timeout_retry", "speech_review_timeout_retry", "response_timeout_retry",
+          "player_choice_verified", "scene_source_verified", "interpretation_timeout_retry", "execution_check", "receipt_only", "event_corroborated", "event_confidence", "report_verified",
           "preference_request", "feeling_review", "feeling_route", "feeling_verified", "feeling_review_ms", "claim_scopes", "gesture_confirmed", "intent_review_ms", "requested_action", "action_authorized", "review_ground", "review_request", "action_check",
           "abstention_verified", "evidence_free_repair", "stance_review_ms", "phase", "error", "flow", "window", "pool_size", "claims", "fact_results", "input_scope",
           "event_check", "story_event", "relationship_delta", "operation", "confirmed_input",
@@ -77,6 +78,8 @@ def observe(model, faults, calls):
             call["injection"] = "truncated_optional"
         elif current == "R2" and lane == "reading" and "invalid_axis" not in triggered:
             call["injection"] = "invalid_axis"
+        elif current == "T3" and lane == "input_audit" and "audit_stall" not in triggered:
+            call["injection"] = "audit_stall"
         elif current == "T0" and lane == "reading" and "stall_once" not in triggered:
             call["injection"] = "stall_once"
         elif current == "T1" and lane == "reading":
@@ -112,6 +115,9 @@ def observe(model, faults, calls):
 
     async def once(job):
         fault, data = classify(job, False)
+        if fault == "audit_stall":
+            await asyncio.sleep(30)
+            raise asyncio.TimeoutError
         raw = await complete(job)
         return corrupt(raw, fault, data) if fault else raw
 

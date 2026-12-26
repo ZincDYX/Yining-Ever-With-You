@@ -47,7 +47,7 @@ def test_stalled_interpretation_cannot_extend_the_original_deadline():
 
     model._complete = slow
     with pytest.raises(asyncio.TimeoutError):
-        asyncio.run(episode_flow.request(model, "read", {}, 100, reading_trace={}))
+        asyncio.run(episode_flow.request(model, "read", {}, 100, retry_trace={}, stage="interpretation"))
     assert calls == ["started", "cancelled", "started", "cancelled"]
 
 
@@ -326,3 +326,49 @@ def test_receipt_only_proves_the_observed_object_and_requires_both_people():
     assert adjudication.explicit_answer(event, "第一本書。")
     assert not adjudication.explicit_answer(event, "第二本書。")
     assert not adjudication.explicit_answer(dict(event, shared=False), "第一本書。")
+
+
+@pytest.mark.parametrize("stage,instruction", [
+    ("input_review", episodes.BOUNDARY + adjudication.INPUT),
+    ("speech_review", episodes.BOUNDARY + adjudication.SPEECH),
+])
+def test_stalled_critic_retries_only_that_review(stage, instruction):
+    with app() as (client, model):
+        attempts = []
+        complete = model._complete
+
+        async def stalled(job):
+            if job["messages"][0]["content"].startswith(instruction):
+                attempts.append(job["messages"][-1]["content"])
+                if len(attempts) == 1:
+                    raise httpx.ReadTimeout("synthetic review outage")
+            return await complete(job)
+
+        model._complete = stalled
+        trace, frames, _ = ask(client, model, "平日我大多喝紅茶。",
+                               facts=[("我", "飲品", "紅茶", "add", "", "drink")])
+        assert not trace["error"] and trace[stage + "_timeout_retry"]
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        assert model.requests == 1 and not frames[-1]["actions"]
+        assert sum(m["value"] == "紅茶" for m in memories(client)) == 1
+
+
+def test_a_stalled_actor_discards_its_own_partial_draft():
+    with app() as (client, model):
+        events = model.events
+        calls = 0
+
+        async def stalled(job):
+            nonlocal calls
+            if job["messages"][0]["content"].startswith(episodes.SPEAK):
+                calls += 1
+                if calls == 1:
+                    yield '{"speech":"partial",'
+                    raise httpx.ReadTimeout("synthetic actor outage")
+            async for piece in events(job):
+                yield piece
+
+        model.events = stalled
+        trace, frames, _ = ask(client, model, "今天過得怎麼樣？", spoken="今天挺好的。")
+        assert calls == 2 and trace["response_timeout_retry"]
+        assert not trace["error"] and frames[-1]["speech_before"] == "今天挺好的。"

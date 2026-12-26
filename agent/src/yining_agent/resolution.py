@@ -32,6 +32,24 @@ def present_exchange(read, review, line, decision, permission):
     return permission == "character" or bool(disclosure)
 
 
+def names_point_target(text, read, review, line, decision, permission):
+    """A named prop is a direct command, not a preference inferred from history."""
+    action = decision.action
+    if (not line or not review or not action or permission != "unknown" or read.recall
+            or read.who not in ("self", "question") or read.facts or read.event != "none"
+            or read.select or line.refs or line.task or decision.links or review.answers
+            or review.roles != "aligned" or review.speech not in ("ok", "premature", "unsupported")
+            or review.request != "recommend" or read.action != "point_at"
+            or action.type != "point_at" or read.target != action.target_id):
+        return False
+    from .contracts import CATALOG
+    from .semantic import direct_request
+    # Use all known names, not just the first visible match. Authorization,
+    # execution and the eventual world receipt are still checked separately.
+    names = {key for key, item in CATALOG.items() if locate(item.name, text)}
+    return names == {read.target} and direct_request(text)
+
+
 def requires_receipt(req, read, review, line, decision):
     """An explicit, independent command may act silently and speak only after a receipt."""
     action = decision.action
@@ -122,7 +140,7 @@ class EvidenceScope:
 
 def align_action(req, read, review, decision, chosen, trace):
     """Only a unique, currently available, cited prop can drive a memory-based gesture."""
-    if (trace.get("preference_request") in ("decline", "character")
+    if (trace.get("preference_request") in ("decline", "character", "recall")
             and not trace.get("player_choice_verified")
             and any(row.entry.category == "preference" for row in chosen)
             and (not decision.action or decision.action.type in ("point_at", "look_at"))):

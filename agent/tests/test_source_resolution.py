@@ -8,6 +8,7 @@ from test_episodes import app, ask
 from yining_agent import adjudication, episodes, perspective, resolution
 
 
+@pytest.mark.parametrize("permission", ["character", "recall"])
 @pytest.mark.parametrize("owner,quote_ok,action,allow", [
     ("player", True, "choose", True),
     ("player", False, "choose", False),
@@ -16,11 +17,11 @@ from yining_agent import adjudication, episodes, perspective, resolution
     ("other", True, "choose", False),
     ("unclear", True, "choose", False),
 ])
-def test_disputed_subject_needs_direct_independent_selection(owner, quote_ok, action, allow):
+def test_disputed_subject_needs_direct_independent_selection(permission, owner, quote_ok, action, allow):
     text = "我一向愛喝哪一款？指給我看吧。"
     with app() as (client, model):
         ask(client, model, "我最愛紅茶。", facts=[("我", "飲料", "紅茶", "add", "", "drink")])
-        model.secondary = dict(action=False, preference_request="character")
+        model.secondary = dict(action=False, preference_request=permission)
         original = model._complete
 
         async def judge(job):
@@ -98,3 +99,43 @@ def test_both_people_can_refer_to_the_same_prop_without_swapping_performers():
     results = perspective.views({"e0": shared, "e1": sensor})
     assert [r["actor"] for r in results.values()] == ["以寧", "玩家"]
     assert shared["actor"] == "yining" and sensor["actor"] == "player"
+
+
+@pytest.mark.parametrize("permission", ["decline", "recall"])
+def test_recall_alone_or_a_veto_never_gives_permission_to_point(permission):
+    with app() as (client, model):
+        ask(client, model, "我喜歡紅茶。", facts=[("我", "飲料", "紅茶", "add", "", "drink")])
+        model.secondary = dict(action=True, preference_request=permission)
+        text = "我平常愛喝什麼？" if permission == "recall" else "我平常愛喝什麼？不用拿給我看。"
+        _, frames, _ = ask(client, model, text, who="question", action="point_at", target="tea_black",
+                           grounded="memory", spoken="紅茶。", recall=True, refs=["e0"])
+        assert not frames[-1]["actions"]
+
+
+@pytest.mark.parametrize("text,permission,authorized,point", [
+    ("请指一下红茶。", "unknown", True, True),
+    ("請指一下紅茶。", "unknown", True, True),
+    ("指一下我最愛的飲料。", "unknown", True, False),
+    ("指一下紅茶還是烏龍茶呢？", "unknown", True, False),
+    ("不要指紅茶。", "decline", True, False),
+    ("能不能指一下紅茶？", "unknown", False, False),
+])
+def test_literal_pointing_never_requires_an_invented_preference(text, permission, authorized, point):
+    with app() as (client, model):
+        model.secondary = dict(action=authorized, preference_request=permission)
+        original = model._complete
+        model.stance = dict(stance="uncertain", quote="我不曉得。", answerable=False, candidate="")
+
+        async def judge(job):
+            data = json.loads(await original(job))
+            if job["messages"][0]["content"].startswith(episodes.BOUNDARY + adjudication.SPEECH):
+                data["request"] = "recommend"
+            return json.dumps(data)
+
+        model._complete = judge
+        trace, frames, _ = ask(client, model, text, who="question", action="point_at", target="tea_black",
+                               grounded="unknown", spoken="我不曉得。")
+        assert bool(frames[-1]["actions"]) == point
+        if point:
+            assert trace["receipt_only"] and frames[-1]["speech_before"] == ""
+            assert frames[-1]["actions"][0]["target_id"] == "tea_black"

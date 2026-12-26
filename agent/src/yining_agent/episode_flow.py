@@ -79,7 +79,7 @@ def snapshot(dialogue, req, trace):
     return book, packet, previous, avoid, now
 
 
-async def request(model, instruction, packet, limit, review=None, *, reading_trace=None):
+async def request(model, instruction, packet, limit, review=None, *, retry_trace=None, stage=""):
     job = live.payload(model, instruction, packet, limit)
     job["response_format"] = {"type": "json_object"}
 
@@ -92,16 +92,16 @@ async def request(model, instruction, packet, limit, review=None, *, reading_tra
 
     async def bounded():
         try:
-            if reading_trace is not None:
-                # A stalled interpretation must not consume the complete
-                # request deadline. Cancel that generation before a fresh
-                # attempt. The outer timeout still covers both attempts.
+            if retry_trace is not None:
+                # Cancel only this generation. Reading, drafting and each
+                # independent audit share this policy; no input or action
+                # is submitted twice. Both attempts fit the original budget.
                 return await asyncio.wait_for(invoke(), budget * .55)
             return await invoke()
         except (asyncio.TimeoutError, httpx.TimeoutException):
-            if reading_trace is None:
+            if retry_trace is None:
                 raise
-            reading_trace["interpretation_timeout_retry"] = True
+            retry_trace[stage + "_timeout_retry"] = True
         except GenerationLimit:
             # Never concatenate truncated fragments. Retry only the affected
             # model task, with a fresh completion and the same deadline.
@@ -129,7 +129,8 @@ async def read_input(model, packet, trace, review):
         for attempt in range(2):
             field = "structure"
             try:
-                raw = await request(model, system, packet, 900, review, reading_trace=trace if not attempt else None)
+                raw = await request(model, system, packet, 900, review,
+                                    retry_trace=trace if not attempt else None, stage="interpretation")
                 return episodes.decode(raw, trace)
             except ValidationError as exc:
                 loc = exc.errors(include_input=False, include_context=False, include_url=False)[0]["loc"]
@@ -173,7 +174,8 @@ async def perform(provider, packet, trace, review):
     elif packet["scene"]["source"] == "ambient":
         system = episodes.INITIATIVE
         view["initiative"] = packet["initiative"]
-    raw = await request(provider, system, view, 360, review)
+    raw = await request(provider, system, view, 360, review,
+                        retry_trace=trace if not trace.get("repairs") else None, stage="response")
     trace["response_ms"] = elapsed(start)
     result = json.loads(raw)
     if isinstance(result, dict):
@@ -291,13 +293,25 @@ def input_only(decision):
     return replace(decision, mind=mind, direction=None, links=(), preview=None, action=None)
 
 
+def receipt_performance(req, decision, trace):
+    """Discard speculative speech. Only the executor can describe the outcome."""
+    safe = input_only(decision)
+    safe.action = decision.action
+    trace.update(receipt_only=True, presented="speak", movement="stay")
+    plan = Proposal(speech_before="…", actions=[safe.action], memory_refs=[])
+    return validate(req, plan, []), safe, []
+
+
 async def audit(judge, message, view, schema, trace, timer):
     started = perf_counter()
     system = episodes.BOUNDARY + message
+    critical = schema in (InputAudit, SpeechAudit)
     try:
         for attempt in range(2):
             try:
-                raw = await request(judge, system, view, 420)
+                raw = await request(judge, system, view, 420,
+                                    retry_trace=trace if critical and not attempt else None,
+                                    stage=timer.removesuffix("_ms"))
                 return schema.model_validate_json(raw)
             except ValueError as exc:
                 if attempt:
@@ -389,7 +403,7 @@ class InputLane:
         verdict = await review.resolve(read)
         read, verdict, corroborated = await reconcile(self.judge, self.reader, read, verdict, trace)
         trace["event_confidence"] = read.confidence
-        if (verdict.preference_request in ("decline", "character") and
+        if (verdict.preference_request in ("decline", "character", "recall") and
                 (read.action == "recommend" or read.recall and read.action in ("look_at", "point_at"))):
             verdict = verdict.model_copy(update={"action": False})
         trace["requested_action"] = read.action
@@ -448,15 +462,16 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
     # approving a different, unbound selection request. Never reverse a
     # rejected recommendation, or let the actor grant permission.
     permission = trace.get("preference_request", "unknown")
-    omitted = read.action == "none" and not read.target and permission not in ("decline", "character")
+    omitted = read.action == "none" and not read.target and permission not in ("decline", "character", "recall")
     unbound = (read.action in ("look_at", "point_at") and not trace["action_authorized"]
                and permission == "choose")
-    # A disputed pronoun is not permission. Resolve the speaker separately
-    # from both the prop and the text of the proposed answer.
-    disputed_owner = (permission == "character" and read.action in ("look_at", "point_at")
-                      and read.recall and review.request == "recommend" and review.grounded == "memory"
-                      and len(read.select) == 1 and read.select == review.answers
-                      and len(chosen) == 1 and chosen[0].entry.subject_id == "player")
+    # Missing the second clause of a question is distinct from a veto.
+    # Only a fresh reading of the full request can resolve that split.
+    disputed = ((permission == "character" and read.action in ("look_at", "point_at")
+                 or permission == "recall" and read.action in ("look_at", "point_at", "recommend"))
+                and read.recall and review.request == "recommend" and review.grounded == "memory"
+                and len(read.select) == 1 and read.select == review.answers
+                and len(chosen) == 1 and chosen[0].entry.subject_id == "player")
     split = (read.action == "recommend" and decision.reason == "recommend"
              and permission == "choose" and review.request == "none")
     # A short literal answer may be classified as present despite agreement
@@ -465,7 +480,7 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
                  review.grounded == "present" and read.recall and bool(read.select)
                  and set(review.answers) == set(read.select))
     requested = review.request == "recommend" or permission == "choose"
-    if (not (omitted or unbound or split or disputed_owner) or decision.action or decision.reason and not split
+    if (not (omitted or unbound or split or disputed) or decision.action or decision.reason and not split
             or req.input.source not in ("text", "asr") or read.who not in ("self", "question")
             or read.confidence < .85 or not requested or not supported
             or len(chosen) != 1 or chosen[0].entry.category != "preference"
@@ -479,7 +494,7 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
                 judge, adjudication.GESTURE, dict(player=text), adjudication.GestureRequest,
                 trace, "intent_review_ms"), timeout=3.)
             trace["gesture_confirmed"] = vote.confirms(text)
-            if disputed_owner:
+            if disputed:
                 trace["player_choice_verified"] = vote.confirms(text) and vote.owner == "player"
                 trace["gesture_confirmed"] = trace["player_choice_verified"]
         except RECOVERY_ERRORS:
@@ -657,6 +672,10 @@ async def run(dialogue, req, trace, confirmed):
         if verdict:
             trace["review_ground"] = verdict.grounded
             trace["review_request"] = verdict.request
+        if (trace["action_authorized"] and req.input.source in ("text", "asr")
+                and resolution.names_point_target(packet["player"], read, verdict, line,
+                                                  decision, trace["preference_request"])):
+            return receipt_performance(req, decision, trace)
         # Choosing an item on personal history needs the same evidence as a
         # recall question, even when the actor treats it as a present request.
         if resolution.present_exchange(read, verdict, line, decision, trace["preference_request"]):
@@ -717,12 +736,7 @@ async def run(dialogue, req, trace, confirmed):
                 and resolution.requires_receipt(req, read, verdict, line, decision)):
             # Ignore the whole performance, including its voice preview and
             # gestures. Only the independently authorized scene request survives.
-            action = decision.action
-            safe = input_only(decision)
-            safe.action = action
-            trace.update(receipt_only=True, presented="speak", movement="stay")
-            plan = Proposal(speech_before="…", actions=[action], memory_refs=[])
-            return validate(req, plan, []), safe, []
+            return receipt_performance(req, decision, trace)
         if attempt:
             raise ValueError("review_" + issue)
         trace["repairs"] = 1
