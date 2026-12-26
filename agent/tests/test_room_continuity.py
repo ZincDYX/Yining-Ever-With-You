@@ -72,6 +72,10 @@ def test_sensor_handoff_and_questions_are_not_execution_receipts(monkeypatch, tm
 
         monkeypatch.setattr(scene, "body", handoff)
         scene.ask(client, stage, "…", who="sensor", source="ambient")
+        target = stage.actor_input["scene"]["handoff"]
+        assert target["giver"] == "玩家" and target["receiver"] == "以寧"
+        assert "橙皮" in target["canon"] and "檸檬" not in target["canon"]
+        assert not stage.actor_input["scene"]["told"]
         scene.command(client, 1, "end")
     with scene.app(path, day=2) as (client, stage):
         monkeypatch.setattr(scene, "body", room)
@@ -109,3 +113,56 @@ def test_directed_pronunciation_does_not_change_subtitles():
     line = SimpleNamespace(text="有點驚訝。", tone="gentle")
     assert _perform(lambda text, instruction: text, line) == "有點惊亚。"
     assert line.text == "有點驚訝。"
+
+
+def test_keepsake_requires_seen_object_and_two_unresolved_events(monkeypatch, tmp_path):
+    from yining_agent.dates import outcome
+    from yining_agent.semantic import scene as room_view
+
+    def bedroom():
+        req = body()
+        req["world"]["objects"].append(dict(id="shelf_cat", name="紅項圈貓玩偶", position=[0, 1, 0], actions=[]))
+        return req
+
+    req = bedroom()
+    req["date_number"] = 1
+    now = datetime.now(timezone.utc)
+    assert not any(o.get("keepsake") for o in room_view(TurnRequest.model_validate(req), [], now)["objects"])
+
+    def pointed():
+        req = bedroom()
+        req["world"].update(pointed_at=datetime.now(timezone.utc).isoformat(), pointed_object_id="shelf_cat")
+        return req
+
+    save = tmp_path / "discovery.sqlite"
+    with scene.app(save) as (client, stage):
+        monkeypatch.setattr(scene, "body", pointed)
+        scene.ask(client, stage, "看看這個", source="point", who="sensor")
+        assert any(o.get("first_sight") for o in stage.packet["objects"])
+        scene.command(client, 1, "end")
+    monkeypatch.setattr(scene, "body", body)
+    with scene.app(save, day=2) as (client, stage):
+        distress = dict(feeling=[-9, 6, 9, 8, -8, 8, -6, 0])
+        report, _, _ = scene.ask(client, stage, "我出轨了。", day=2, event="betrayal", update=distress)
+        assert report.get("story_event") == "betrayal"
+        found = next(o for o in stage.packet["objects"] if o["id"] == "shelf_cat")
+        assert found["visible"] is False and found["keepsake"] and not found["actions"]
+        report, _, _ = scene.ask(client, stage, "我想分手。", day=2, event="breakup", update=distress)
+        assert report.get("story_event") == "breakup"
+        ended = client.post("/v1/dates", json=dict(command="end", profile_id="case", session_id="session", day=2))
+        assert ended.json()["cinematic"] and ended.json()["phase"] == "finished"
+
+    def record(kind, value, key="", related=(), status="active"):
+        return SimpleNamespace(id=value, value=value, status=status, observation=None,
+                               key=key, kind=kind, related_event_ids=related)
+
+    cat = record("episode", "shelf_cat", "gaze")
+    events = [record("relationship", name) for name in ("betrayal", "breakup")]
+    state = SimpleNamespace(relationship=dict(trust=.6, emotional_jealousy=.6, cognitive_jealousy=.5),
+                            affect=dict(joy=0, calmness=0, anger=1, anxiety=1, sadness=1, negative_affect=1))
+    assert outcome(state, events) == "uneasy"
+    assert outcome(state, events + [cat]) == "kept"
+    assert outcome(state, events[:1] + [cat]) == "uneasy"
+    apology = record("relationship", "apology", related=("betrayal",))
+    assert outcome(state, [apology, *events, cat]) == "uneasy"
+    assert outcome(state, events + [record("episode", "shelf_cat", "gaze", status="superseded")]) == "uneasy"

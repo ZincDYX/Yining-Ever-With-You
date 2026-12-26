@@ -51,6 +51,13 @@
       "title": "Close",
       "type": "number"
     },
+    "kept": {
+      "default": "留在這裡｜後來，書架上只剩下一枚拆下來的鈴鐺。",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "Kept",
+      "type": "string"
+    },
     "endings": {
       "additionalProperties": {
         "maxLength": 64,

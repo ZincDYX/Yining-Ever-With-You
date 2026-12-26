@@ -153,9 +153,28 @@ def scene(req, records, now):
                             if allowed(req, Intent(type=a, target_id=obj.id))]}
                for obj in req.world.objects if obj.id in CATALOG and obj.visible]
     if req.world.senses:
-        objects.extend(dict(id=o.id, name=ROOM.details[o.id].name, active=False, actions=[],
-                            background=ROOM.details[o.id].background)
-                       for o in req.world.objects if o.id in ROOM.details and o.visible)
+        # Only the first authored line describes the prop from Yining's side.
+        # The other fields include a repeat, a player quote and a false distractor.
+        for obj in objects:
+            story = settings.objects.get(obj["id"])
+            if story:
+                obj["canon"] = story[0]
+        topic = room_topic(req, now)
+        seen = dates.discoveries(records)
+        for obj in req.world.objects:
+            detail = ROOM.details.get(obj.id)
+            if not detail or not obj.visible:
+                continue
+            entry = dict(id=obj.id, name=detail.name, active=False, actions=[], background=detail.background)
+            if detail.keepsake and (obj.id in seen or (topic and topic[1] == obj.id)):
+                entry.update(keepsake=detail.keepsake, first_sight=obj.id not in seen)
+            objects.append(entry)
+        # A previous discovery is canon even after turning away. Do not advertise
+        # a hidden prop as visible, manipulable or available as a gaze target.
+        for key in sorted(seen - {o["id"] for o in objects}):
+            detail = ROOM.details[key]
+            objects.append(dict(id=key, name=detail.name, visible=False, active=False, actions=[],
+                                background=detail.background, keepsake=detail.keepsake, first_sight=False))
     return dict(day=req.date_number, source=req.input.source, pointing=reference(req, now), objects=objects,
                 layout=book.finals.get("layout", "")[:500],
                 told=stories, last_story=heard[0].value if heard else None)

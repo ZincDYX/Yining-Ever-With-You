@@ -91,6 +91,11 @@
           "title": "Ending",
           "type": "string"
         },
+        "cinematic": {
+          "default": false,
+          "title": "Cinematic",
+          "type": "boolean"
+        },
         "emotion": {
           "title": "Emotion",
           "type": "string"

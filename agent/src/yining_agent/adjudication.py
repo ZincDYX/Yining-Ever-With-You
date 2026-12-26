@@ -117,14 +117,14 @@ player_profile 只證明這份存檔的玩家稱呼及自選性別。與設定�
 涉及資料時間時增填 period。當下 current、平常 usual、比較新舊 history、最初 first、上一版 former、指定日期 day。先根據玩家要求獨立判斷，不能按草稿猜。
 request 僅在玩家請你依既有喜好選擇或指向物品時填 recommend，單純問記憶、追問過去不可選。qualifier 填玩家原文中區分同名人的身分詞，無則留空。
 answers 只填必要引用。確認查詢所指的人與每項歸屬，一旦答到另一個人，即使值也在證據內仍是 owner。
-scene.handoff 有值時，玩家是送出者，以寧是收下者。以寧若自稱給玩家東西、提醒玩家接住或喝下就是 swapped。只有交接本身有證據，勿替雙方推論物品溫度或偏好。
+scene.handoff 有值時，玩家是送出者，以寧是收下者。以寧若自稱給玩家東西、提醒玩家接住或喝下就是 swapped。交接和 handoff.canon 中的物品設定均屬 present。道謝、表達當下想喝或喜歡都不是替對方推論。勿猜溫度或玩家偏好。
 roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。把承諾人與受益人互換，即使反問也算 swapped。回應玩家的完成報告可以是 present，沒有證據卻自稱已親眼查驗結果才是 unsupported。
 grounded 分四種，先判斷有沒有事實主張。
 unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。玩家提問中的假設不能證明發生過，回答不能暗示那次經歷為真。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
-同日先後依 order 數字判斷，大的較晚，e 編號無時間意義。player_action 是觀察到玩家所做的事，asked_about 只證明問過，point/gaze 只證明指過或看過，handed 證明已接過。scene.objects 的 background 是以寧自己的設定，只轉述這些資料或現在的感受才是 present，不需 refs。額外聲稱的來源、時間、所有權、次序、買賣經過或過去發生的具體事情，若無 background 或 evidence 證明，判 unsupported。scene.senses 是當下的觀察，可直接回應，不必引用。
+同日先後依 order 數字判斷，大的較晚，e 編號無時間意義。player_action 是觀察到玩家所做的事，asked_about 只證明問過，point/gaze 只證明指過或看過，handed 證明已接過。scene.objects 的 canon（以寧視角）、background 和 keepsake 都是已知劇情事實，物主與拾獲人按設定分開核對，問這東西是哪來的、為什麼這麼做只談設定就用 present，answers=[]，不要因為有指向紀錄而用 memory，只轉述這些資料或現在的感受才是 present，不需 refs。額外聲稱的來源、時間、所有權、次序、買賣經過或過去發生的具體事情，若無 canon、background、keepsake 或 evidence 證明，判 unsupported。scene.senses 是當下的觀察，可直接回應，不必引用。
 present 指只接本句、表達自己的心情或創意、談現在和未來、安靜或移動。表達喜好不用證明。剛聽到的資訊不需要引用過去，不能把回應玩家本句誤判成記憶聲明。
 memory 指所述過去或玩家資料有相應證據，核對每個人、時間、值和引用。簡繁字視為相同。核對每個額外細節；即使答對核心值也不能另編背景。資料無變更時仍可回憶 active。依引用回答問題一定標為 memory，不能填 present。
-unsupported 只用於無根據地斷言或猜測玩家資料、經歷、動機。不能以沒有歷史資料為由拒絕沒有事實主張的回應。
+unsupported 只用於無根據地斷言或猜測玩家資料、經歷、動機。不能以沒有歷史資料為由拒絕沒有事實主張的回應。以寧當下的願望、感受、玩笑和明確假想即使未寫進人設也屬 present，不能據此宣稱已發生或替玩家編造事實。
 speech 為 ok，或以下單一錯誤代碼。主詞錯 owner，時間錯 time，編造 unsupported，脫離角色 ooc，只重複原話 echo，已知答案卻沒回答 missing，提前宣稱動作完成 premature。"""
 
 

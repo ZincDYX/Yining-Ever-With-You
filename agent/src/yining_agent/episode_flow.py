@@ -55,6 +55,9 @@ def snapshot(dialogue, req, trace):
         handoff = semantic.room_topic(req, now)
         if handoff:
             scene["handoff"] = dict(giver="玩家", receiver="以寧", item=handoff[1], observed=handoff[2])
+            story = ACTIVE.get()[3].objects.get(handoff[1])
+            if story:
+                scene["handoff"]["canon"] = story[0]
     scene["comic"] = dict(edition=dates.edition(current, req.date_number),
                           pages=list(ACTIVE.get()[0].staging.pages))
     arc, _ = working.relationship_arc(current, req.date_number, consent)
@@ -490,6 +493,14 @@ async def run(dialogue, req, trace, confirmed):
             correction.update(recent=[], earlier=[], evidence=requested,
                               revision="核對所問的人、屬性和時段，只有話題相似並不足夠。若直接回答事實，"
                                        "使用記錄的值；無對應證據只說自己不清楚，別斷言從未告知。")
+        if not read.recall and issue in ("missing", "owner", "unsupported", "echo") and not scope.required:
+            # Separate mutable player history from authored room canon. Do not
+            # attach a pointing event as evidence of acquisition or ownership.
+            details = [o for o in packet["scene"]["objects"] if o.get("background") or o.get("canon")]
+            if details and not read.select and not (verdict and verdict.answers):
+                correction.update(evidence={}, earlier=[], objective=dict(room=details),
+                                  revision="按玩家本句的意圖重新回答。若問物品設定，直接從 canon、background 或 keepsake 中挑一件明確的事，用第一人稱回答。"
+                                           "不要新增情節、地點、日期或推測玩家。若只是閒聊就順著聊當下的想法。refs=[]。")
         if handoff:
             correction.update(revision="以寧是接收者。只回應玩家剛剛遞給你的物件，說一句感謝或此刻的感受，不推測動機、溫度、喜好，move=speak。")
         if scope.clarify:

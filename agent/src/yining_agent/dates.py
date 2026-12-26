@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
-from .contracts import CATALOG, RULES, Intent, Receipt
+from .contracts import CATALOG, ROOM, RULES, Intent, Receipt
 from .memory import MemoryRecord
 from .memory.store import _write
 from .memory.models import ObservedEvent
@@ -62,6 +62,11 @@ def mood(state):
                     a["anxiety"] - a["sadness"] - a["negative_affect"]) / 4)), 3)
 
 
+def discoveries(records):
+    return {m.value for m in records if m.kind == "episode" and m.key in ("point", "gaze")
+            and m.status == "active" and m.value in ROOM.details and ROOM.details[m.value].keepsake}
+
+
 def outcome(state, records):
     """Evaluate at goodbye, never roll dice or reward closing/reopening a client."""
     trust = state.relationship["trust"]
@@ -76,15 +81,20 @@ def outcome(state, records):
         shared |= m.kind == "episode" and bool(m.observation)
     recent = next((x for x in today if x in ("denial", "apology", "clarification", "breakup", "betrayal",
                                                "breach", "attraction", "mistake")), None)
+    # A bounded display of unresolved threads can omit older serious events.
+    addressed = {ref for m in records if m.kind == "relationship" and m.value == "apology"
+                 for ref in m.related_event_ids}
+    unresolved = {m.value for m in records if m.kind == "relationship" and m.id not in addressed
+                  and m.status == "active" and m.value in ("breakup", "betrayal")}
+    # A deliberate story branch. No elapsed-time, phrase or single-vote trigger.
+    if (len(unresolved) == 2 and discoveries(records)
+            and (feeling < .38 or concern > .35 or trust <= DATES.edge)):
+        return "kept"
     if trust <= DATES.farewell:
         return "goodbye"
     if trust <= DATES.edge:
         return "edge"
-    # A bounded display of unresolved threads can omit older serious events.
-    addressed = {ref for m in records if m.kind == "relationship" and m.value == "apology"
-                 for ref in m.related_event_ids}
-    if any(m.kind == "relationship" and m.value in ("breakup", "betrayal")
-           and m.id not in addressed for m in records):
+    if unresolved:
         return "uneasy"
     if recent in ("denial", "apology", "clarification") and feeling > .38:
         return "repair"
@@ -118,7 +128,7 @@ def snapshot(core, db, profile):
         line = "你來啦。還想聊聊之前提過的" + CATALOG[known[0].value].name + "嗎？"
     title = ""
     if code:
-        title, line = DATES.endings[code].split("｜", 1)
+        title, line = (DATES.kept if code == "kept" else DATES.endings[code]).split("｜", 1)
         if code in ("quiet", "warm") and day == 1:
             read = any(m.kind == "episode" and m.key == "read_pages" and m.value == "comic"
                        for m in records)
@@ -133,7 +143,7 @@ def snapshot(core, db, profile):
     return DateView(**player, window_arrival=BOOK.staging.window_arrival and day == 1,
                     affinity=round(state.affinity, 4), live_arrival=live,
                     edition=edition(records, day), day=day, phase=phase, opening=DATES.opening,
-                    line="" if live else line, ending=title,
+                    line="" if live else line, ending=title, cinematic=code == "kept",
                     emotion=state.active_emotion, trust=round(trust, 4), mood=mood(state),
                     concern=round(state.relationship["cognitive_jealousy"], 4),
                     linger=DATES.linger, stories=len({m.value for m in known}), revision=BOOK.revision)
@@ -180,7 +190,7 @@ def transition(core, db, cmd):
             _read_comic(core, db, cmd)
         code = (outcome(core.psy.state(db, p), core.store.list(db, p)) if core.mode == "FullSystem"
                 else outcome(core.psy.updater.initial(core.store.now()), []))
-        phase = "finished" if code == "goodbye" else "ended"
+        phase = "finished" if code in ("goodbye", "kept") else "ended"
     else:
         raise HTTPException(409, "invalid_date_transition")
     db.execute("INSERT OR REPLACE INTO dates VALUES(?,?,?,?)", (p, day, phase, code))

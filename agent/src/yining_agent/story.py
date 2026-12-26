@@ -39,6 +39,7 @@ class DateSettings(Data):
     edge: float
     farewell: float
     close: float
+    kept: Line = "留在這裡｜後來，書架上只剩下一枚拆下來的鈴鐺。"
     endings: dict[Ending, Line]
     objects: dict[Id, tuple[Line, Line, Line, Line]]
 
@@ -47,7 +48,7 @@ class DateSettings(Data):
         if not 0 < self.farewell < self.edge < self.close < 1:
             raise ValueError("invalid ending order")
         if len(self.endings) != 6 or any(v.count("｜") != 1 or not 1 <= v.index("｜") <= 10
-                                         or v.endswith("｜") for v in self.endings.values()):
+                                         or v.endswith("｜") for v in (*self.endings.values(), self.kept)):
             raise ValueError("each ending needs a title and a line")
         if not self.objects or not set(self.objects) <= set(CATALOG):
             raise ValueError("missing object")
@@ -177,6 +178,7 @@ class DateView(Data):
     opening: str
     line: str
     ending: str
+    cinematic: bool = False
     emotion: str
     trust: float
     mood: float

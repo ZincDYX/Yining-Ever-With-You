@@ -68,6 +68,7 @@ class RoomDetail(Data):
     name: Text
     aliases: list[Text] = Field(default_factory=list)
     background: Text
+    keepsake: Text | None = None
 
 
 class Catalog(Data):
