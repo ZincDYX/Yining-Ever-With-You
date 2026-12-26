@@ -21,10 +21,12 @@ Set-Location Yining-Ever-With-You
 .\scripts\play.ps1
 ```
 
+**录制用声线「以寧 · 晴」**。在启动器点「安装并试听晴」，听完日常和冷声两句，确认选择「以寧 · 晴（自动）」。首次下载公开模型和独立依赖，建议项目盘预留 15 GB。安装后默认选中「晴」。合成与试听都在本机完成，无需语音密钥。对话请填写自己的 Base URL、模型 ID 和 API Key。用头显录制时最后一步改用 `.\scripts\play.ps1 -XR`。硬件要求、CPU 模式和预下载方法见[语音说明](docs/TTS.md)。
+
 非 Hub 默认安装路径请先设置 `$env:UNITY_EDITOR` 为该版本 Unity.exe 的完整路径。批处理前关闭 Editor。场景、Prefab、动画和组件均已提交。再次体验只需最后一行。语音环境额外使用 Python 3.13，首次安装会下载本机中文流式识别模型 Zipformer（约 127 MiB）。若只打字，可跳过语音安装并在启动器取消麦克风。选择本机或远端 OpenAI 兼容模型，测试后点击「启动模型与游戏」，保持窗口开启。Agent 使用 8765 端口。关闭窗口会停止由它启动的服务，外部服务仍由原进程管理。
 
 - **T** 输入，Enter 发送。按顺序试「我喜歡烏龍茶」「推薦喝什麼」「我們約好在遊戲裡一起看書」「一起看第一本書吧」「切換燈」。重启两端后问「上次看了什麼書？」。再说「我現在更喜歡紅茶」，重复推荐请求。
-- WASD 移动，右键拖动，Home 回桌前，看向物品约 2.4 秒听介绍。点击饮料或书拿起，靠近点击以宁递出，点别处放回。按 T 打字，F4 切换麦克风。F2 管理记忆，Esc 打断或打开菜单。**按住 V 说话**，松开后校对，点「送出」或 Enter。默认使用[本机中文识别](docs/ASR.md) 和 [Windows 普通话朗读](docs/CLIENT.md)。[Azure 台湾华语](docs/TTS.md) 需单独启用，会向 Azure 发送要朗读的台词。
+- WASD 移动，右键拖动，Home 回桌前，看向物品约 2.4 秒听介绍。点击饮料或书拿起，靠近点击以宁递出，点别处放回。按 T 打字，F4 切换麦克风。F2 管理记忆，Esc 打断或打开菜单。**按住 V 说话**，松开后校对，点「送出」或 Enter。默认使用[本机中文识别](docs/ASR.md) 和 [启动器选择的本机语音](docs/TTS.md)。[Azure 台湾华语](docs/TTS.md) 需单独启用，会向 Azure 发送要朗读的台词。
 - `.\scripts\play.ps1 -Sim` 或 F6 启用准星和空格选择。`.\scripts\play.ps1 -XR` 尝试启动 PCVR。左摇杆移动，按下坐到近处的床或椅子，再按站起。右摇杆左右拨动转 30°，X 开菜单。右手扳机选择、握把说话。A 拿取或放回，左扳机递出，B 复位。头显与手柄尚未实机验证。
 - 纯文本可运行 `.\scripts\start-agent.ps1 -Cli`，使用独立模拟房间和存档，支持 `/list`、`/clear`、`/quit`。编辑器联调时，窗口一执行 `.\scripts\start-agent.ps1`，窗口二执行 `.\scripts\unity.ps1 open`，打开 `Assets/Scenes/YiningDemo.unity` 后 Play。人物单独验收用 `CharacterTest.unity`。必要时 `.\scripts\unity.ps1 prepare` 补齐配置，手调前先备份。
 

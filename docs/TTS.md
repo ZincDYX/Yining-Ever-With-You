@@ -1,10 +1,21 @@
 # 以寧的語音
 
-## 本機合成
+## 以寧 · 晴（錄製用）
 
-在 Windows 執行 `.\scripts\setup.ps1` 和 `.\scripts\setup-speech.ps1`。後者會驗證下載檔的 SHA-256，將模型及授權檔放在 Git 忽略的 `runtime/voices`。下載中斷可重新執行，也可用 `-Archive` 指定已下載的 [sherpa-onnx 中文語音包](https://k2-fsa.github.io/sherpa/onnx/tts/all/Chinese-English/kokoro-multi-lang-v1_1.html)。模型來源為 [Kokoro-82M v1.1 zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)，請保留 Apache 2.0 授權。倉庫不附帶錄音或模型權重。
+先執行 `.\scripts\setup.ps1`。以 `.\scripts\play.ps1` 開啟啟動器，頭顯加 `-XR`。在「安装并试听晴」確認下載即可，試聽不需要遊戲已經建置，也不需要輸入對話模型資料。按鈕會以一般語氣和突然冷下來的語氣各說一句。安裝後預設選中「以寧 · 晴（自动）」。錄影前確認狀態顯示「晴 · 单卡流式」或「晴 · CPU 整句合成（较慢）」。
 
-重啟遊戲與 Agent，勾選本地語音。播放後介面會顯示實際引擎。語音包缺失或第一段合成失敗時，系統會嘗試 Windows Huihui。需要強制使用備用語音時，在啟動 Agent 前執行 `$env:YINING_VOICE_ENGINE = "windows"`。兩者都無法使用時顯示字幕。正常遊玩不儲存音檔。這只描述合成端，對話文字仍會交給你在啟動器選的語言模型。
+- 安裝器從 PyTorch、PyPI 和 [Hugging Face 的 Qwen3-TTS 1.7B Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/tree/fd4b254389122332181a7c3db7f27e918eec64e3) 取得公開軟體及模型。權重約 4.54 GB，建議專案所在磁碟預留 15 GB 或更多。環境在 `runtime/qing-env`，模型在 `runtime/voices/qing-base`，兩者均不進 Git。
+- 安裝時依第一張可見 NVIDIA 顯示卡的運算能力選擇 PyTorch 版本。每次載入時再檢查 PyTorch 的 CUDA 支援、運算能力至少 8.0 及可用顯存至少 6 GiB。符合時使用單卡串流。顯存仍需和 Unity、VR 執行環境共享，建議先啟動頭顯環境再試聽。
+- 未符合條件時使用相同權重及相同兩段合成參考音，在 CPU 上逐句生成。這需要較多主記憶體。CPU 路徑無法傳遞額外表演提示，語調可能不同，等候時間也較長。若錄製時太慢，可換用符合條件的電腦，或保留原片並在剪輯時加速等待。
+- 「晴」不需要雲端語音帳號。執行時只透過本機管道讀取台詞和表演指示。當 Agent 選擇 `still` 時會改用冷聲參考，淡化口音並收住句尾，字幕保持原文。角色合成器不使用玩家錄音。對話及記憶仍會送往玩家自行設定的對話模型。按住 V 的語音辨識另需 `.\scripts\setup-voice.ps1`。
+- 要查看完整安裝進度、下載中斷後重試或在開啟啟動器前預裝，執行 `.\scripts\setup-qing.ps1`。若 CUDA 環境無法正常安裝，可加 `-Cpu`。使用原始 1.7B Base 權重時也可先將上述公開版本的完整檔案放在 `runtime/voices/qing-base`，保持 `speech_tokenizer` 子目錄，再執行安裝。安裝器會檢查兩份權重與兩段參考音的 SHA-256。Python 套件仍需下載。
+- 若「晴」載入或播放失敗，請先停止服務、釋放記憶體再試聽。選中「晴」時不會自動切換至其他聲線。若先前強制使用 Windows 語音，請先在同一 PowerShell 中執行 `Remove-Item Env:YINING_VOICE_ENGINE -ErrorAction SilentlyContinue` 再開啟啟動器。
+
+## 本地默认（Kokoro 或 Windows）
+
+在 Windows 執行 `.\scripts\setup.ps1` 和 `.\scripts\setup-speech.ps1`。後者會驗證下載檔的 SHA-256，將模型及授權檔放在 Git 忽略的 `runtime/voices`。下載中斷可重新執行，也可用 `-Archive` 指定已下載的 [sherpa-onnx 中文語音包](https://k2-fsa.github.io/sherpa/onnx/tts/all/Chinese-English/kokoro-multi-lang-v1_1.html)。模型來源為 [Kokoro-82M v1.1 zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)，請保留 Apache 2.0 授權。此選項的模型權重不隨工程提交。
+
+重啟遊戲與 Agent，選擇「本地默认」。播放後介面會顯示實際引擎。語音包缺失或第一段合成失敗時，系統會嘗試 Windows Huihui。需要強制使用備用語音時，在啟動 Agent 前執行 `$env:YINING_VOICE_ENGINE = "windows"`。兩者都無法使用時顯示字幕。正常遊玩不儲存音檔。這只描述合成端，對話文字仍會交給你在啟動器選的語言模型。
 
 - `config/story.json` 的 `style` 與 `voice` 描述說話習慣，兩條正式模型路徑都會收到這些設定。語氣詞由模型依對話決定。固定劇情仍照作者定稿朗讀。
 - `speech.delivery` 使用角色的表達策略與強度調整音高及音量。`speech.render` 在記憶體內轉換繁簡、分段、合成和淡入淡出。固定使用內建女聲 `zf_007`。興奮時前半句較快，遲疑時停頓較長。發音為普通話，沒有克隆真人或訓練臺灣口音。
@@ -20,9 +31,9 @@
 
 串流從 Agent 檢查完畢的台詞開始。合成器可以依整句決定韻律，邊生成邊傳送音訊。尚未通過記憶及動作檢查的模型草稿不會送往播放器。
 
-例如 [Qwen3-TTS 1.7B CustomVoice](https://github.com/QwenLM/Qwen3-TTS) 可將表演提示傳入 `instruct`，用同一個內建聲音演繹不同情緒。使用遠端實作前要清楚告知玩家台詞的傳送目的地並取得同意。一般本機啟動器沒有設定這個服務。
+例如 [Qwen3-TTS 1.7B CustomVoice](https://github.com/QwenLM/Qwen3-TTS) 可將表演提示傳入 `instruct`，用同一個內建聲音演繹不同情緒。使用遠端實作前要清楚告知玩家台詞的傳送目的地並取得同意。「晴」不使用這個遠端服務。
 
-另一種做法是採用 [Qwen3-TTS 的 VoiceDesign 與 Base 流程](https://github.com/QwenLM/Qwen3-TTS#voice-design-then-clone)。先用文字描述音色，生成原創參考句，再由 Base 將合成語音與對應文字轉換成可重用的提示。每個角色使用固定的參考句，並在連線時驗證其摘要。此路徑的音色來自合成範本，語氣由措辭、韻律和停頓表現，沒有 CustomVoice 的逐句 `instruct` 控制。倉庫不附私有啟動器、合成範本或模型。
+另一種做法是採用 [Qwen3-TTS 的 VoiceDesign 與 Base 流程](https://github.com/QwenLM/Qwen3-TTS#voice-design-then-clone)。先用文字描述音色，生成原創參考句，再由 Base 將合成語音與對應文字轉換成可重用的提示。每個角色使用固定的參考句，並在連線時驗證其摘要。此路徑的音色來自合成範本，語氣由措辭、韻律和停頓表現，沒有 CustomVoice 的逐句 `instruct` 控制。「晴」採用這個方法，兩段合成參考音在 `config/voice/qing/`。
 
 `spoken_text` 只處理朗讀副本。連續省略號視為一次停頓，已有句末標點時不重複加停頓。`ease_pauses` 只處理 `speech_renderer` 完整輸出中的長靜音段，按語氣保留 220 至 460 毫秒，保護段落兩端、呼吸與正常語音。串流直接使用合成器產生的連續波形，避免在每個區塊重新計算音量或截斷尾音。字幕、記憶及引用檢查保留原文。
 

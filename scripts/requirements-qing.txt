@@ -1,0 +1,6 @@
+faster-qwen3-tts==0.3.2
+qwen-tts==0.1.1
+transformers==4.57.3
+huggingface-hub==0.36.0
+numpy>=1.26,<2.3
+gradio>=5,<6

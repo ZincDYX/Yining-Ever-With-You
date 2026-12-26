@@ -751,7 +751,9 @@ namespace Yining
                     throw new AgentException("語音設定不可用");
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(30));
+                // The CPU version of Qing renders a complete sentence before playback.
+                bool cpuVoice = speech is LocalSpeech local && local.SlowCpu;
+                timeout.CancelAfter(TimeSpan.FromSeconds(cpuVoice ? 240 : 30));
                 try
                 {
                     await speech.PlayAsync(request, character.Voice, timeout.Token);

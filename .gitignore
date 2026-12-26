@@ -10,6 +10,8 @@ runtime/
 *.db*
 *.log
 *.wav
+!config/voice/qing/day.wav
+!config/voice/qing/still.wav
 *.mp3
 *.ogg
 *.key

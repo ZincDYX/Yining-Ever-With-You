@@ -17,15 +17,16 @@ git clone https://github.com/ZincDYX/Yining-Ever-With-You.git
 Set-Location Yining-Ever-With-You
 .\scripts\setup.ps1
 .\scripts\setup-voice.ps1
-.\scripts\setup-speech.ps1
 .\scripts\unity.ps1 build
 .\scripts\play.ps1
 ```
 
-If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the full path of that version's `Unity.exe` before building. Close running Editors before batch commands. The committed scene is ready. Subsequent visits only need `.\scripts\play.ps1`. The launcher requires a Chat Completions model. Keep the window open during play. Microphone setup uses Python 3.13 and downloads the streaming Mandarin Zipformer model (127 MiB). The optional setup-speech step installs Kokoro Mandarin in the Agent environment and downloads a 365 MB archive. For keyboard input only, skip setup-voice and disable the microphone in the launcher.
+For the demo voice, click **安装并试听晴** in the launcher. Allow about 15 GB of free space on the project drive for the first install. Listen to both delivery styles, then select **以寧 · 晴（自动）**. It uses local [Qwen3-TTS](docs/TTS.md) with automatic single-GPU streaming or slower CPU synthesis. Preview works without a key. Configure your own Chat Completions provider separately.
+
+If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the full path of that version's `Unity.exe` before building. Close running Editors before batch commands. The committed scene is ready. Subsequent visits only need `.\scripts\play.ps1`. The launcher requires a Chat Completions model. Keep the window open during play. Microphone setup uses Python 3.13 and downloads the streaming Mandarin Zipformer model (127 MiB). The optional `.\scripts\setup-speech.ps1` command for the standard voice installs Kokoro Mandarin in the Agent environment and downloads a 365 MB archive. For keyboard input only, skip setup-voice and disable the microphone in the launcher.
 
 - Press **T**, enter `我喜歡烏龍茶` and press Enter. Try `推薦喝什麼`, `我們約好在遊戲裡一起看書`, `一起看第一本書吧` and `切換燈`. After restarting ask `上次看了什麼書？`. Send `我現在更喜歡紅茶` and repeat the recommendation. The UI uses Traditional Chinese.
-- WASD moves, right drag turns, Home returns, left click selects an object for eight seconds. F2 opens memory management, Esc interrupts or opens the menu. Hold **V** to speak. Release, check the transcript and press Enter. The launcher defaults to [local Mandarin ASR](docs/ASR.md) and [offline Mandarin synthesis](docs/TTS.md) with Windows as a backup. [Azure speech](docs/TTS.md) is optional and sends spoken lines to Azure.
+- WASD moves, right drag turns, Home returns, left click selects an object for eight seconds. F2 opens memory management, Esc interrupts or opens the menu. Hold **V** to speak. Release, check the transcript and press Enter. The launcher defaults to [local Mandarin ASR](docs/ASR.md) and [offline Mandarin synthesis](docs/TTS.md) with the selected voice. Only the standard voice can fall back to Windows. [Azure speech](docs/TTS.md) is optional and sends spoken lines to Azure.
 - `.\scripts\play.ps1 -Sim` or F6 enables simulated aiming with Space. `.\scripts\play.ps1 -XR` requests PCVR with an active OpenXR runtime. Move with the left stick, click it to sit or stand, and snap turn with the right stick. Use the right trigger to select, right grip to talk and X to open the menu. A picks up or returns an item, the left trigger offers it, and B resets it. Headset and controller support is unverified.
 - Text only with a separate simulated world and save file is available via `.\scripts\start-agent.ps1 -Cli`. Type `/list`, `/clear` or `/quit`. For the Editor, run `.\scripts\start-agent.ps1` in one terminal and `.\scripts\unity.ps1 open` in another. Play `Assets/Scenes/YiningDemo.unity`. Use `CharacterTest.unity` for isolated character controls.
 

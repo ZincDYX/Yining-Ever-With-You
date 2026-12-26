@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import local_services
 import model_session as local
+import qing_voice as qing
 
 PAPER = "#fcf9f4"
 INK = "#312937"
@@ -61,13 +62,16 @@ class Window:
     def __init__(self, root, restore=True):
         self.root = root
         self.queue = queue.Queue()
+        self.progress = queue.Queue()
         self.session = None
         self.last_turn = None
         self.ticks = 0
         self.services = local_services.Services()
         self.mic = tk.BooleanVar(value=True)
-        self.audio = tk.BooleanVar(value=True)
+        self.qing = qing.QingVoice()
         self.azure = "--azure-voice" in sys.argv
+        default_voice = qing.QING if qing.installed() else qing.STANDARD
+        self.voice = tk.StringVar(value=qing.AZURE if self.azure else default_voice)
         self.busy = False
         root.title("以寧  ·  模型连接")
         root.configure(bg=PAPER)
@@ -115,8 +119,19 @@ class Window:
         self.clear_btn.pack(anchor="w", pady=(3, 0))
         self.line()
         voices = self.row()
-        self.checkbox(voices, "按住 V 说话 · 本地中文识别", self.mic).pack(side="left")
-        self.checkbox(voices, "Azure 云端朗读" if self.azure else "本地语音 · 离线", self.audio).pack(side="right")
+        self.checkbox(voices, "V 语音输入", self.mic).pack(side="left")
+        choices = [qing.QING, qing.STANDARD, qing.SILENT]
+        if self.azure:
+            choices.append(qing.AZURE)
+        selector = ttk.Combobox(voices, textvariable=self.voice, values=choices,
+                                width=18, state="readonly", font=(FONT, 10))
+        selector.pack(side="left", padx=10)
+        self.fields.append(selector)
+        audition = self.button(voices, "试听晴" if qing.installed() else "安装并试听晴",
+                               self.audition, quiet=True)
+        audition.pack(side="right")
+        self.fields.append(audition)
+        self.audition_btn = audition
         self.label("记忆与存档", 11, INK, True)
         self.checkbox(self.form, "沿用桌面版玩家存档（默认使用独立的模型存档）", self.old).pack(anchor="w")
         self.checkbox(self.form, "允许跨约会保存生活原话摘录和角色对它的推测、打算", self.notes).pack(anchor="w")
@@ -204,7 +219,9 @@ class Window:
         locked = busy or self.session is not None
         for control in self.fields + [self.test_btn, self.clear_btn, self.start_btn]:
             control.configure(state="disabled" if locked else "readonly" if isinstance(control, ttk.Combobox) else "normal")
-        self.stop_btn.configure(state="normal" if (self.session or self.services.children) and not busy else "disabled")
+        running = self.session or self.services.children or self.qing.device
+        self.stop_btn.configure(state="normal" if running and not busy else "disabled")
+        self.audition_btn.configure(text="试听晴" if qing.installed() else "安装并试听晴")
 
     def clear(self):
         try:
@@ -260,7 +277,33 @@ class Window:
                 return None, ("通过 · " if ok else "未通过 · ") + detail
             self.background(check, f"正在测试示例记忆，模型最多等待 {provider.budget} 秒…")
 
+    def audition(self):
+        setup = not qing.installed()
+        if setup and not messagebox.askokcancel(
+                "安装「以寧 · 晴」", "从公开来源下载 Qwen3-TTS 1.7B（约 4.54 GB）及独立运行环境。"
+                "请预留约 15 GB。自动检测显卡，CPU 合成会较慢。\n试听不使用对话模型或密钥。"):
+            return
+        self.voice.set(qing.QING)
+
+        def listen():
+            if setup:
+                qing.install(self.progress.put)
+            try:
+                self.qing.audition()
+            except local_services.ServiceError:
+                raise
+            except (OSError, ValueError, RuntimeError):
+                return None, "「晴」试听未完成，请检查设备、内存和安装。未切换至其他音色。"
+            return None, f"{self.qing.label} · 已试听日常和冷声，启动游戏会沿用这条声线。"
+
+        self.background(listen, "正在下载并安装「晴」，完成后自动试听…" if setup else
+                        "正在本机合成日常和冷声，CPU 模式可能需要几分钟…")
+
     def start(self):
+        selected = self.voice.get()
+        if selected == qing.QING and not qing.installed():
+            self.status.set("请先点「安装并试听晴」。试听不需要 API Key。")
+            return
         if not local.PLAYER.is_file():
             self.status.set("尚未构建 Windows 客户端。请先运行 scripts\\unity.ps1 build。")
             return
@@ -273,19 +316,25 @@ class Window:
                                       "\n游戏会发送对话、相关记忆、角色资料和场景状态。\n约会中停顿时也会主动调用模型，可能计费。允许继续？", parent=self.root):
             return
 
-        mic, audio = self.mic.get(), self.audio.get()
+        mic, audio = self.mic.get(), selected != qing.SILENT
+        azure = selected == qing.AZURE
         flags = [arg for arg in sys.argv if arg in ("--xr", "--xr-sim", "--stick-travel", "--room-scale-only")]
         flags.append("--whisper" if mic else "--no-mic")
         if audio:
-            flags.append("--azure-voice" if self.azure else "--local-voice")
+            flags.append("--azure-voice" if azure else "--local-voice")
         else:
             flags.append("--subtitles")
 
         def launch():
+            if selected == qing.QING:
+                self.qing.attach(provider)
+                flags.append("--qing-cpu" if self.qing.device == "cpu" else "--qing")
+            else:
+                self.qing.stop()
             self.services.model(provider)
             if mic:
                 self.services.speech()
-            service = local.Session(provider, path, local_voice=audio and not self.azure)
+            service = local.Session(provider, path, local_voice=audio and not azure)
             service.trace_path = path
             self.last_turn = latest_turn(path)[0]
             try:
@@ -298,11 +347,14 @@ class Window:
                 service.stop()
                 return None, "无法打开游戏。请检查 Windows 构建。"
             tip = "按住 V 说话，松开校对后发送，也可按 T 打字。" if mic else "按 T 打字。"
-            return service, f"服务已启动 · {host} · {path.name}\n请保留本窗口。{tip}"
+            voice_name = self.qing.label if selected == qing.QING else selected
+            return service, f"服务已启动 · {voice_name} · {path.name}\n请保留本窗口。{tip}"
 
         self.background(launch, "正在启动本机 Agent 和 Windows 游戏…")
 
     def poll(self):
+        while not self.progress.empty():
+            self.status.set(self.progress.get_nowait())
         try:
             self.session, detail = self.queue.get_nowait()
             self.status.set(detail)
@@ -327,6 +379,7 @@ class Window:
             self.session.stop()
             self.session = None
         self.services.stop()
+        self.qing.stop()
         self.status.set("已停止本窗口启动的服务。")
         self.lock(False)
 

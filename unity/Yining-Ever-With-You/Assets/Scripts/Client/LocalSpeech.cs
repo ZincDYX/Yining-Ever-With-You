@@ -22,6 +22,8 @@ namespace Yining
 
         readonly string endpoint;
         readonly string localeOverride;
+        public bool SlowCpu { get; } = Array.IndexOf(Environment.GetCommandLineArgs(), "--qing-cpu") >= 0;
+        readonly bool qing = Array.IndexOf(Environment.GetCommandLineArgs(), "--qing") >= 0;
 
         public LocalSpeech(string endpoint = null, string localeOverride = "zh-CN")
         {
@@ -70,7 +72,7 @@ namespace Yining
                 using var http = new HttpClient(
                     new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false })
                 {
-                    Timeout = TimeSpan.FromSeconds(18),
+                    Timeout = TimeSpan.FromSeconds(SlowCpu ? 180 : 18),
                     MaxResponseContentBufferSize = 16 * 1024 * 1024
                 };
 
@@ -101,7 +103,8 @@ namespace Yining
                         foreach (string engine in engines)
                         {
                             if (engine == "kokoro") localLabel = "Kokoro 本機語音";
-                            if (engine == "directed") localLabel = "情感語音";
+                            if (engine == "directed")
+                                localLabel = SlowCpu ? "以寧 · 晴 CPU" : qing ? "以寧 · 晴" : "情感語音";
                         }
                 }
 
