@@ -2,6 +2,7 @@ Shader "Yining/Bedroom"
 {
     Properties
     {
+        _WindowWarmth("Late afternoon bounce", Range(0,1.5)) = 1.0
         _Campus("Evening skyline", 2D) = "white" {}
         _Prints("Printed matter", 2D) = "white" {}
         [HideInInspector] _BaseMap("Base Map", 2D) = "white" {}
@@ -78,6 +79,8 @@ Shader "Yining/Bedroom"
 
             // The window opening and the muntin divide the warm late-afternoon light.
             float4 _YiningFeetXZ;
+            float4 _YiningTeasXZ, _YiningWaterAlbumXZ;
+            float _WindowWarmth;
 
             half WindowLight(float3 p)
             {
@@ -124,8 +127,8 @@ Shader "Yining/Bedroom"
                 }
                 if (finish == 2)
                 {
-                    float fibre = Noise(uv*140) - .5;
-                    c *= .96 + .12*(Noise(uv*8)-.5) + .14*fibre + .045*(sin(uv.x*1550.0) + sin(uv.y*1350.0))*lod;
+                    float fibre = (Noise(uv*140) - .5) * lod;
+                    c *= .96 + .12*(Noise(uv*8)-.5) + .14*fibre + .035*(sin(uv.x*1550.0) + sin(uv.y*1350.0))*lod*lod;
                 }
                 if (finish == 6)
                     c *= .93 + .072*Noise(uv*3.5) + .042*Noise(uv*96.0);
@@ -175,7 +178,8 @@ Shader "Yining/Bedroom"
                 float dusk = saturate((p.z+2.16)*.23);
                 float distanceToPane = length((p.xy-float2(.26,1.77))*float2(.76,1));
                 float spill = exp2(-2*abs(p.z+2.16) - 1.4*distanceToPane);
-                shaded += (c+.045)*half3(1.09,.493,.224)*spill;
+                // Warm reflected light remains local; the blue twilight stays visible in the room.
+                shaded += (c+.045)*half3(1.045,.52,.248)*spill*_WindowWarmth;
                 shaded *= lerp(half3(1,.98,.97),half3(.58,.68,.89),dusk*.68);
                 if (finish == 6)
                 {
@@ -194,7 +198,12 @@ Shader "Yining/Bedroom"
                     float contact = Contact(p.xz,float2(1.28,-1.09),float2(.597,1.06));
                     contact *= Contact(p.xz,float2(-1.55,-.57),float2(.38,.69));
                     contact *= Contact(p.xz,float2(.345,-1.79),float2(.232,.247));
-                    contact *= smoothstep(.45,1.23,length((p.xz-float2(.135,.4))*float2(2,3)));
+                    // Centre and 11-degree rotation follow the tea table in YiningDemo.
+                    float2 r = p.xz-float2(.27,.535);
+                    float2 q = float2(dot(r,float2(.981627,.190809)),dot(r,float2(-.190809,.981627)));
+                    contact *= smoothstep(.45,1.30,length(q/float2(.478,.314)));
+                    contact *= .48+.52*Contact(p.xz,float2(-1.0,-.63),float2(.198,.20));
+                    contact *= Contact(p.xz,float2(-1.75,-1.788),float2(.176,.34));
                     shadow *= lerp(.44,1,saturate(contact + p.y*5.0));
                     if (dot(_YiningFeetXZ,_YiningFeetXZ) > 0)
                     {
@@ -206,13 +215,14 @@ Shader "Yining/Bedroom"
                     }
                 }
                 // Localized contact for small furnishings that vanish in low-resolution shadows.
-                if (p.y > .408 && p.y < .419)
+                if (p.y>.411 && p.y<.415 && n.y>.92 && finish==1 &&
+                    _YiningTeasXZ.w!=0)
                 {
-                    float2 r = p.xz-float2(.135,.40);
-                    float2 q = float2(dot(r,float2(.9816,.1908)),dot(r,float2(-.1908,.9816)));
-                    float d = min(distance(q,float2(.196,-.095)),min(distance(q,float2(.29,.055)),distance(q,float2(.122,.057))));
-                    shadow *= .38+.62*smoothstep(.041,.105,d);
-                    shadow *= .5+.5*Contact(q,float2(-.202,.044),float2(.062,.080));
+                    float d = min(distance(p.xz,_YiningTeasXZ.xy),distance(p.xz,_YiningTeasXZ.zw));
+                    d = min(d,distance(p.xz,_YiningWaterAlbumXZ.xy));
+                    shadow *= .48+.52*smoothstep(.043,.093,d);
+                    float2 albumEdge = abs(p.xz-_YiningWaterAlbumXZ.zw)-float2(.09,.133);
+                    shadow *= .62+.38*smoothstep(-.012,.032,max(albumEdge.x,albumEdge.y));
                 }
                 if(p.y>.44 && p.y<.68 && p.z<-.4 && p.x>.65)
                 {

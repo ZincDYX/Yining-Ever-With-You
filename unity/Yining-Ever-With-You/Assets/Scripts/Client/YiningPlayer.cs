@@ -40,6 +40,7 @@ namespace Yining
                 returnPoint = transform.position;
                 returnRotation = transform.rotation;
             }
+            fallSpeed = 0f;
             Seat = where;
             body.enabled = false;
             var target = where == "bed" ? new Vector3(.897f, 1.175f, -1.344f) :
@@ -58,6 +59,7 @@ namespace Yining
         public void Stand()
         {
             if (!Seated) return;
+            fallSpeed = 0f;
             Seat = "standing";
             transform.SetPositionAndRotation(returnPoint, returnRotation);
             if (!hardware)
@@ -116,6 +118,7 @@ namespace Yining
                 }
                 Notice = "";
                 Stand();
+                fallSpeed = 0f;
                 hardware = true;
                 sim = false;
                 deviceHeight = 0f;
@@ -167,7 +170,7 @@ namespace Yining
                 attendedDay = date?.day ?? 0;
                 introduced.Clear();
             }
-            var item = ui.CanAttend && !ui.Reading && date?.phase == "playing"
+            var item = !client.HoldingProp && ui.CanAttend && !ui.Reading && date?.phase == "playing"
                 ? client.World.Pick(view.ViewportPointToRay(new Vector3(.5f, .5f, 0))) : null;
             string id = item && !introduced.Contains(item.Id) ? item.Id : "";
             if (id != watching) { watching = id; gazeTime = 0; }
@@ -176,6 +179,26 @@ namespace Yining
             gazeTime += Mathf.Min(.1f, Time.unscaledDeltaTime);
             Attention = Mathf.Clamp01(gazeTime / Mathf.Max(1f, date.linger));
             if (Attention >= 1 && client.Attend(id, false)) introduced.Add(id);
+        }
+
+        // CharacterController.Move needs vertical displacement even without WASD input.
+        float fallSpeed;
+
+        void MoveDesktop(Vector3 step, float dt)
+        {
+            if (hardware || Seated || !body || !body.enabled)
+            {
+                fallSpeed = 0f;
+                return;
+            }
+            if (dt <= 0f) return;
+
+            // Bound a stalled frame and keep a small downward contact motion at rest.
+            dt = Mathf.Min(dt, .05f);
+            fallSpeed = Mathf.Max(-12f, fallSpeed + Physics.gravity.y * dt);
+            step.y = Mathf.Min(-.5f, fallSpeed) * dt;
+            CollisionFlags hits = body.Move(step);
+            if ((hits & CollisionFlags.Below) != 0) fallSpeed = 0f;
         }
 
         void Update()
@@ -201,7 +224,12 @@ namespace Yining
                 else ui.ToggleMenu();
             }
             if (keys != null && keys.vKey.wasReleasedThisFrame) client.EndListening();
-            if (ui.BlocksMovement) return;
+            if (ui.BlocksMovement)
+            {
+                MoveDesktop(Vector3.zero, Time.deltaTime);
+                return;
+            }
+            Vector3 step = Vector3.zero;
             if (keys != null)
             {
                 if (keys.f2Key.wasPressedThisFrame) ui.ToggleMemory();
@@ -218,6 +246,7 @@ namespace Yining
                 if (keys.homeKey.wasPressedThisFrame)
                 {
                     Stand();
+                    fallSpeed = 0f;
                     body.enabled = false;
                     transform.SetPositionAndRotation(spawn, spawnRotation);
                     view.transform.SetLocalPositionAndRotation(eye, look);
@@ -230,18 +259,18 @@ namespace Yining
                     keys.wKey.ReadValue() - keys.sKey.ReadValue());
                 if (!Seated && body.enabled && direction.sqrMagnitude > .01f)
                 {
-                    var step = transform.TransformDirection(direction.normalized) * (1.2f * Time.deltaTime);
+                    step = transform.TransformDirection(direction.normalized) * (1.2f * Time.deltaTime);
                     if (client.Room && client.Room.enabled)
                     {
                         var delta = Vector3.ProjectOnPlane(transform.position - client.Room.Position, Vector3.up);
                         if ((delta + step).sqrMagnitude < .185f && Vector3.Dot(step, delta) < 0)
                             step = Vector3.ProjectOnPlane(step, delta);
                     }
-                    body.Move(step);
                 }
-                if (sim && keys.spaceKey.wasPressedThisFrame)
-                    Pick(view.ViewportPointToRay(new Vector3(.5f, .5f, 0)));
             }
+            MoveDesktop(step, Time.deltaTime);
+            if (sim && keys != null && keys.spaceKey.wasPressedThisFrame)
+                Pick(view.ViewportPointToRay(new Vector3(.5f, .5f, 0)));
             var mouse = Mouse.current;
             if (mouse == null) return;
             if (mouse.rightButton.isPressed)
@@ -381,6 +410,10 @@ namespace Yining
             whTip.SetPosition(1, end + edge);
         }
 
+        int whGrabFrame = -1;
+        string whGrabId = "";
+        internal string WHGrabTarget => whGrabFrame == Time.frameCount ? whGrabId : "";
+
         bool WHRightPointer(UnityEngine.XR.InputDevice hand, double now)
         {
             WHReadRightControls();
@@ -413,6 +446,8 @@ namespace Yining
                 item ? new Color(.12f,1f,.3f) : new Color(.08f,.83f,1f);
             WHShowRay(ray, length, color);
             ui.WHAimHint(uiHit ? "介面" : blocked ? "請關閉選單或輸入框" : item ? item.Label : "未瞄準物品");
+            whGrabFrame = Time.frameCount;
+            whGrabId = item ? item.Id : "";
             if (click && !uiHit && !blocked) Choose(item);
             if (report)
             {

@@ -18,7 +18,8 @@ namespace Yining
                 Box(new Vector3(x, .246f, -1.535f), new Vector3(.104f, .175f, 1.94f),
                     "B37955", .016f, Finish.Wood);
             }
-            Box(new Vector3(QuiltCentre, .238f, -1.53f), new Vector3(1.51f, .104f, 1.87f),
+            // Preserve the underside and support the mattress at y=.309.
+            Box(new Vector3(QuiltCentre, .2475f, -1.53f), new Vector3(1.51f, .123f, 1.87f),
                 "774931", .012f, Finish.Wood);
             Box(new Vector3(QuiltCentre, .245f, -.57f), new Vector3(1.63f, .184f, .088f),
                 "BC835F", .016f, Finish.Wood);
@@ -30,7 +31,7 @@ namespace Yining
                 "F2E3D1", .082f, Finish.Cloth);
 
             Grid(76, 62, (u, v) => QuiltPoint(2.36f * u - 1.18f, -2.426f + 2.24f * v, 0),
-                "FFF1E0", Finish.Cloth, true);
+                "F9EBDB", Finish.Cloth, true);
             // Turned-back edge. Its depth varies across the bed so it settles into the duvet.
             Grid(76, 11, (u, v) =>
             {
@@ -38,7 +39,7 @@ namespace Yining
                 float z = -1.86f + .272f * v + .044f * Mathf.Sin(5.6f * w - .2f);
                 float roundness = Mathf.Clamp01(Mathf.Sin(v * Mathf.PI));
                 return QuiltPoint(w, z, .004f + .045f * Mathf.Pow(roundness, .55f));
-            }, "E5B9A7", Finish.Cloth, true);
+            }, "DCAD9C", Finish.Cloth, true);
             QuiltBlanket();
 
             QuiltPillow(new Vector3(.961f, .905f, -2.228f), new Vector3(.751f, .458f, .278f),
@@ -69,6 +70,11 @@ namespace Yining
             wave += .032f*Mathf.Sin(17*ripple+.83f*Mathf.Sin(4*z))
                 * Mathf.Exp(-4.3f*(z+1.1f)*(z+1.1f)-3*(w-.31f)*(w-.31f));
             wave += .022f*Mathf.Sin(26*(w+.43f*z)) * Mathf.Exp(-4*(w+.55f)*(w+.55f));
+            // The entry edge is tucked and flatter around both seat anchors.
+            // Apply to every layer so the woven throw never gets a separate offset.
+            float edgeWeight = Mathf.SmoothStep(0f,1f,Mathf.InverseLerp(.23f,.66f,-w));
+            float seat = edgeWeight * Mathf.SmoothStep(0f,1f,Mathf.InverseLerp(-2.06f,-1.60f,z));
+            wave = wave*(1f-.68f*seat) - .012f*seat;
             float side = .012f * Mathf.Sin(23 * z + 4 * w) + .006f * Mathf.Cos(45 * z + w);
             float foot = .013f * Mathf.Cos(20 * w + z) - .007f * Mathf.Sin(38 * w - 2 * z);
             return new Vector3(
@@ -80,7 +86,7 @@ namespace Yining
         void QuiltBlanket()
         {
             // The bands share boundary vertices instead of overlaying coplanar strips.
-            const string wool = "7187AB", linen = "DCE0DE", pine = "344361", coral = "C69276";
+            const string wool = "6887A8", linen = "E5E4D9", pine = "344964", coral = "C78560";
             Vector3 Weave(float u, float z)
             {
                 float w = 2.22f * u - 1.11f;
@@ -114,9 +120,9 @@ namespace Yining
             Band(-.31f, 2, coral);
             Band(-.289f, 1, linen);
             Band(-.237f, 3, wool);
-            for (int i = 0; i < 57; i++)
+            for (int i = 0; i < 39; i++)
             {
-                Vector3 root = Weave((i + .5f) / 57, start);
+                Vector3 root = Weave((i + .5f) / 39, start);
                 Vector3 tip = root + new Vector3(.008f * Mathf.Sin(i), -.057f - .005f * Mathf.Cos(i),
                     .004f * Mathf.Sin(3 * i));
                 Taper(root, tip, .0045f, .008f, linen, Finish.Cloth, 6);

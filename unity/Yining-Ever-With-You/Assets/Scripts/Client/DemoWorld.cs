@@ -419,7 +419,7 @@ namespace Yining
             }
             token.ThrowIfCancellationRequested();
             RoomItem item = Find(action.target_id);
-            if (executing) return Finish("failed", "busy");
+            if (executing || (character && character.IsReaching)) return Finish("failed", "busy");
             if (!item) return Finish("failed", "unknown_target");
             if (!item.Supports(action.type)) return Finish("failed", "unsupported_action");
             if (!item.Available) return Finish("failed", "unavailable");

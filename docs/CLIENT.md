@@ -61,7 +61,7 @@ Windows Player 的 `--xr-sim` 模擬中央射線，`--xr` 請求啟動 OpenXR。
 - `Scripts/Client/InteractionContracts.cs` 對應 [協議目錄](../protocols)。[Unity 6.7 JsonUtility](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/jsonutility) 依欄位序列化，集合採物件包裝，因此記憶 API 回傳 `{"items":[...]}`。`AgentBridge.cs` 僅接受 `127.0.0.1` 的 HTTP 服務，關閉重新導向、代理，請求預設 150 秒逾時。程式不更改 Unity 全案的明文連線設定，不在玩家端存取模型密鑰。
 - `YiningClient.cs` 是唯一的輪次協調器。`Submit` 在忙碌時回傳 false。協調器核對協議、turn、revision 及不重複的 action ID，再依序播放前句、執行、回報、播放後句。已發生的物理效果在打斷時仍回報原有 action ID。連線異常只對相同回執重試一次，不重新執行場景效果。應用程式若在回執確認前崩潰，尚無本地耐久化 outbox 保證補送。
 - `DemoWorld.cs` 在快照和執行期間比對位置、旋轉、可用性與燈狀態。物品被移動時舊 revision 失效。桌面動作驗證前方、1.4 公尺範圍和遮擋，等待 `IsLookingAt`，指向另需 `IsPointing`，連續穩定 0.48 秒才成功。燈須有可用 Light 且讀回狀態確實改變。燈是直接場景切換，未實作手指按壓與開關物理。失敗動作不發送成功觀察。`MockWorld` 永遠不會製造場景成功證據。
-- 共同參與的演示判據為實際執行成功，且結束時玩家相機在 4 公尺內可看見目標、連線沒有被其他碰撞體遮住。這是同屏可見代理，無法證明玩家確實看向該物體。整合場景時可改接明確確認操作、手柄交互或取得授權的其他證據。尚未提供拿取與坐下動作。
+- 共同參與的演示判據為實際執行成功，且結束時玩家相機在 4 公尺內可看見目標、連線沒有被其他碰撞體遮住。這是同屏可見代理，無法證明玩家確實看向該物體。整合場景時可改接明確確認操作、手柄交互或取得授權的其他證據。臥室場景另有本機互動指令，詳見「臥室互動」。
 - `YiningPlayer.cs` 以 [GetDeviceAtXRNode](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/xr/inputdevices/getdeviceatxrnode) 讀取左右手資料，與桌面共享 `DemoWorld.Pick`。`DialogueView.cs` 使用 UGUI 的普通面板與開發面板。`YiningIme.cs` 對接專案鎖定的 Input System 之 `onIMECompositionChange` 和 `SetIMECursorPosition`。真實 IME 候選字確認、黏貼和不同鍵盤配置需另外手測。
 
 ## Windows 本機語音
@@ -79,3 +79,9 @@ powershell.exe -NoProfile -File scripts\speech-local.ps1 -ListVoices
 實作 `IRecognitionProvider` 和 `ISpeechPlaybackProvider`，在場景啟動後且空閒時呼叫 `client.BindSpeech(recognizer, playback)`。不得再建第二個對話協調器或重複播放。`Listen` 僅於授權及按鍵觸發後採集，`RecognizeAsync` 回傳逐輪的文字、locale、UTC 時間範圍及可選置信度。20 秒未放開、10 秒辨識期限、空結果和中斷都應停止採集。辨識結果在確認之前不送 Agent。
 
 `Supports(locale, voiceProfile)` 只回報服務已知支援的能力。`PlayAsync` 使用傳入的角色 `Voice` 音源，對應 `SpeechRequest` 的文字、輪次、識別碼、語速、音高、音量與語氣。啟動後同一幀可呼叫 `YiningLipSyncController.BeginVisemes(speechId, cues)`，cue 時間單位為播放秒數。沒有可用時間戳時讓口型讀取實際振幅。停止、失敗與取消必須清理音訊、嘴型和延遲回呼。provider 要遵守 CancellationToken，並將 Unity API 操作切回主執行緒。`MockSpeech` 從不宣告支援任何真實聲線，僅限自動測試 `--yining-probe` 的轉錄固定為「我喜歡烏龍茶」。短音只用於測試口型、播放權限與取消。
+
+## 臥室互動
+
+在約會進行中，以文字或確認後的語音輸入「走到窗邊」「拿起紅茶」「遞給我」「放回原位」「坐下」「站起來」。Unity 的 `WHRoomInteraction` 解析明確指令，`YiningClient` 協調角色移動與物品操作。請等待開場動作結束，每次送出一條指令。驗收時同時檢查角色位置、物品歸屬與回覆，受阻時應回報失敗。
+
+桌面移動回歸測試為 `DesktopBackOffBedSettlesOnFloorWithoutInput`。錄音預設使用系統麥克風，可在啟動前設定環境變數 `WH_MIC`，指定日誌 `[WH/Mic]` 列出的裝置編號（從 0 開始）。更換音訊裝置後請重新核對編號。

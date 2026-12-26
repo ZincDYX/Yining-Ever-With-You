@@ -9,6 +9,50 @@ namespace Yining.Tests
     public class RuntimeSceneTests
     {
         [UnityTest]
+        public IEnumerator DesktopBackOffBedSettlesOnFloorWithoutInput()
+        {
+            yield return SceneManager.LoadSceneAsync("YiningDemo");
+            yield return null;
+            var player = ComponentNamed("YiningPlayer");
+            var body = player.GetComponent<CharacterController>();
+            var bed = GameObject.Find("Room/Bedroom/Bedding/Frame").GetComponent<BoxCollider>().bounds;
+            var floor = GameObject.Find("Room/Floor").GetComponent<BoxCollider>().bounds;
+            var move = player.GetType().GetMethod("MoveDesktop",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Assert.That(move, Is.Not.Null);
+            Vector3 original = player.transform.position;
+            bool enabledBefore = body.enabled;
+            const float dt = 1f / 60f;
+            void Step(Vector3 delta) => move.Invoke(player, new object[] { delta, dt });
+            void Place(Vector3 p)
+            {
+                body.enabled = false;
+                player.transform.position = p;
+                body.enabled = true;
+                Physics.SyncTransforms();
+            }
+            try
+            {
+                // Stand on the actual mattress. Back out along world +Z, then release S.
+                Place(new Vector3(bed.center.x, bed.max.y + .06f, bed.max.z - .32f));
+                for (int i = 0; i < 30; ++i) Step(Vector3.zero);
+                Assert.That(body.bounds.min.y, Is.EqualTo(bed.max.y).Within(.05f), "bed contact");
+                for (int i = 0; i < 31; ++i) Step(Vector3.forward * (1.2f * dt));
+                Assert.That(body.bounds.min.z, Is.GreaterThan(bed.max.z), "clear the edge");
+                for (int i = 0; i < 60; ++i) Step(Vector3.zero);
+                Assert.That(body.bounds.min.y, Is.EqualTo(floor.max.y).Within(.05f), "floor after release");
+                float height = player.transform.position.y;
+                for (int i = 0; i < 60; ++i) Step(Vector3.zero);
+                Assert.That(player.transform.position.y, Is.EqualTo(height).Within(.005f), "no drift");
+            }
+            finally
+            {
+                Place(original);
+                body.enabled = enabledBefore;
+            }
+        }
+
+        [UnityTest]
         public IEnumerator DesktopHasOneListenerAndGroundedHumanoid()
         {
             yield return SceneManager.LoadSceneAsync("YiningDemo");

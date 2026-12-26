@@ -90,6 +90,12 @@ namespace Yining
             character.BindPlayer(player.transform);
             Room = gameObject.AddComponent<RoomCompanion>();
             Room.Bind(this, character, player);
+            var rig = player.GetComponentInParent<YiningPlayer>();
+            if (rig && Room.enabled && GameObject.Find("Room/Bedroom"))
+            {
+                if (!rig.TryGetComponent(out whItems))
+                    whItems = rig.gameObject.AddComponent<WHRoomInteraction>();
+            }
             if (world) world.Companion = Room;
         }
 
@@ -370,8 +376,153 @@ namespace Yining
             else character.LookAtPlayer();
         }
 
+        WHRoomInteraction whItems;
+        string whTurnId;
+        internal bool LocalRoomTurn => whLocalTurn;
+        internal bool HandlingItem => whItems && whItems.ControlsBody;
+        internal bool HoldingProp => whItems && whItems.Holding;
+
+        async Task<string> BedroomAction(WHRoomInteraction items, string target, CancellationToken token)
+        {
+            if (!Room || !Room.isActiveAndEnabled || !items.ReadyForCommand) return "not_ready";
+            if (target == "sit" && Room.Opening && !Room.Seated)
+            {
+                // The first visit already owns a route to the bed. Wait for it instead of restarting it.
+                double limit = Time.realtimeSinceStartupAsDouble + 20;
+                try
+                {
+                    while (Room && Room.Opening && !Room.Seated && Time.realtimeSinceStartupAsDouble < limit)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (!items || !items.ReadyForCommand) return "not_ready";
+                        await Task.Yield();
+                    }
+                    token.ThrowIfCancellationRequested();
+                    if (!Room || !Room.Seated) return Room && Room.Travel == "blocked" ? "seat_blocked" : "seat_timeout";
+                    return "seated";
+                }
+                finally { if (Room && Room.Opening && !Room.Seated) Room.CancelSeat(); }
+            }
+            if (target == "sit" && items.Holding) return "hands_full";
+            if (target == "sit" && Room.Seated && !Room.Following) return "seated";
+
+            // RoomCompanion advances its blend in Update, which is suspended in Acting.
+            if (target != "reset")
+            {
+                using var stand = CancellationTokenSource.CreateLinkedTokenSource(token);
+                stand.CancelAfter(4000);
+                try { await Room.PrepareAction(stand.Token); }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested)
+                { return "stand_timeout"; }
+                token.ThrowIfCancellationRequested();
+                if (!Room || !Room.isActiveAndEnabled || !items || !items.ReadyForCommand ||
+                    Room.Moving || Room.Seated) return "not_ready";
+            }
+            if (target == "stand") return "standing";
+            if (target == "sit")
+            {
+                bool completed = false;
+                try
+                {
+                    Room.GoToBed();
+                    double until = Time.realtimeSinceStartupAsDouble + 20;
+                    while (Time.realtimeSinceStartupAsDouble < until)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (!Room || !Room.isActiveAndEnabled || !items || !items.ReadyForCommand)
+                            return "not_ready";
+                        if (Room.Travel == "blocked") return "seat_blocked";
+                        if (Room.Seated) { completed = true; return "seated"; }
+                        await Task.Yield();
+                    }
+                    return "seat_timeout";
+                }
+                finally { if (!completed && Room) Room.CancelSeat(); }
+            }
+            State = DialogueState.Acting;
+            return await items.RunRoomCommand(target, token);
+        }
+
+        internal void RoomHint(string message)
+        {
+            if (whLocalTurn && State == DialogueState.Acting) Subtitle=message;
+        }
+
+        bool whLocalTurn;
+        async Task RoomTurn(string target, string label, CancellationToken token)
+        {
+            var room = whItems;
+            whLocalTurn = true;
+            Provider = "Unity Room";
+            whTurnId = LastTurnId;
+            LastTargetId = target;
+            State = DialogueState.Thinking;
+            bool delivery = target.StartsWith("give/", StringComparison.Ordinal);
+            bool sit = target == "sit";
+            bool stand = target == "stand";
+            bool reset = target == "reset";
+            bool pickup = !reset && (target.StartsWith("tea_") || target.StartsWith("book_") || target == "water");
+            Subtitle = delivery ? $"我試著把{label}遞給你。" : sit ? "我去床邊坐下。" :
+                stand ? "我這就起身。" : reset ? "正在復位物品。" : pickup ? $"我試著拿起{label}。" : $"我試著走到{label}。";
+            Debug.Log($"[WH/Command] begin target={target}",this);
+            try
+            {
+                // Let SubmitReviewed finish and the input field lose focus.
+                await Task.Yield();
+                token.ThrowIfCancellationRequested();
+                string result = room ? await BedroomAction(room, target, token) : "missing_component";
+                token.ThrowIfCancellationRequested();
+                bool ok = delivery ? result == "delivered" :
+                    sit ? result == "seated" : stand ? result == "standing" : reset ? result == "restored" : pickup ? result == "held_by_yining" : result == "arrived";
+                LastActionStatus = ok ? "succeeded" : "failed";
+                DebugInfo = "Unity Room / " + result;
+                world.Capture();
+                Debug.Log($"[WH/Command] {LastActionStatus} target={target} result={result} revision={world.Revision}",this);
+                string reply;
+                if (ok) reply = delivery ? "給你，接好了。" : sit ? "我坐好了。" :
+                    stand ? "我站起來了。" : reset ? "物品已經放回原位了。" : pickup ? $"我拿起{label}了。" : $"我到{label}了。";
+                else switch (result)
+                {
+                    case "not_received": reply="你還沒接到，東西還在我手上。"; break;
+                    case "player_moved": reply="你離得有點遠了，靠近些再試吧。"; break;
+                    case "nothing_to_deliver": reply="要我把哪件東西遞給你？"; break;
+                    case "transfer_blocked": case "transfer_lost": reply="這次沒交接好，物品已復位。"; break;
+                    case "seat_blocked": reply="床邊的路被擋住了，請讓出一點空間。"; break;
+                    case "seat_timeout": reply="我還沒坐穩，這次先停下來。"; break;
+                    case "stand_timeout": reply="我還沒站穩，等一下再試吧。"; break;
+                    case "hands_full": reply = "先把手上的東西放回原位吧。"; break;
+                    case "empty_hands": reply = "現在沒有需要復位的物品。"; break;
+                    case "actor_busy": case "action_busy": case "wait_for_arrival":
+                        reply = "我還在忙，請等一下再試。"; break;
+                    case "no_clear_stand": case "player_blocked": case "path_rejected": case "unreachable":
+                        reply = "我過不去，可以讓出一點空間再試嗎？"; break;
+                    case "missing_component": case "not_ready": reply = "房間互動還沒準備好。"; break;
+                    case "pickup_blocked": reply = "有東西擋住了，我沒拿起來。"; break;
+                    case "grip_lost": reply = "我沒拿穩，物品已復位。"; break;
+                    default: reply = delivery ? "這次沒能把東西交給你。" : pickup ? $"我沒能拿起{label}。" : "這次動作沒有完成。"; break;
+                }
+                await Speak(reply, null, token);
+            }
+            catch (OperationCanceledException)
+            {
+                if (LastActionStatus == "") { LastActionStatus = "cancelled"; Subtitle = "已打斷。"; }
+                Debug.Log($"[WH/Command] interrupted target={target} status={LastActionStatus}",this);
+                throw;
+            }
+            finally { whLocalTurn = false; }
+        }
+
         async Task Converse(TurnRequest request, CancellationToken token)
         {
+            // Only explicit player commands in a live bedroom visit. Keep the Agent's
+            // action contract, streaming dialogue and acknowledgment pipeline intact.
+            if (whItems && Date?.phase == "playing" &&
+                (request.input.source == "text" || request.input.source == "asr") &&
+                WHRoomInteraction.ParseRoom(request.input.text, out var whTarget, out var whLabel))
+            {
+                await RoomTurn(whTarget, whLabel, token);
+                return;
+            }
             TurnPlan plan = null;
             string opening = "";
             int delivered = 0;
@@ -571,7 +722,7 @@ namespace Yining
         {
             resumeMic = reopenMic;
             world?.ClearVoiceContext();
-            bool cancelAgent = inFlight && !awaitingResult && State != DialogueState.Recognizing && LastTurnId != "";
+            bool cancelAgent = inFlight && !whLocalTurn && LastTurnId != whTurnId && !awaitingResult && State != DialogueState.Recognizing && LastTurnId != "";
             if (State == DialogueState.Speaking) Interrupted = true;
             turn?.Cancel();
             speech?.Stop();
@@ -579,8 +730,11 @@ namespace Yining
             if (character)
             {
                 character.ReleaseDelivery();
-                character.CancelGesture();
-                character.ClearPoint();
+                if (!HandlingItem || State == DialogueState.Acting)
+                {
+                    character.CancelGesture();
+                    character.ClearPoint();
+                }
                 character.LookAtPlayer();
             }
             Transcript = "";
@@ -642,7 +796,7 @@ namespace Yining
 
         public async Task ReadTrace()
         {
-            if (!Debug.isDebugBuild || Busy || LastTurnId == "") return;
+            if (!Debug.isDebugBuild || Busy || LastTurnId == "" || LastTurnId == whTurnId) return;
             string id = LastTurnId;
             try
             {

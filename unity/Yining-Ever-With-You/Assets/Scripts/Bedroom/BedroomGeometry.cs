@@ -17,7 +17,7 @@ namespace Yining
         readonly List<int> triangles = new();
         readonly Dictionary<string,Color32> palette = new();
 
-        public Mesh Build(string part)
+        public Mesh Build(string part, string detail = "")
         {
             switch (part)
             {
@@ -29,9 +29,9 @@ namespace Yining
                 case "Keepsakes": Keepsakes(); break;
                 case "Oak table": OakTable(); break;
                 case "tea_oolong": Porcelain("659781", "C6792E"); break;
-                case "tea_black": Porcelain("B46053", "903F27"); break;
+                case "tea_black": Porcelain("B46053", "903F27", detail == "orange-peel"); break;
                 case "water": Porcelain("779EB4", "CBE1E6"); break;
-                case "book_01": Binding(false); break;
+                case "book_01": Binding(false, detail == "cat-tab"); break;
                 case "book_02": Binding(true); break;
                 case "lamp_01": Lampshade(); break;
                 default: throw new ArgumentOutOfRangeException(nameof(part));

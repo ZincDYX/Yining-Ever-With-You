@@ -16,24 +16,21 @@ namespace Yining
             foreach (float x in new[]{-.292f,.292f})
             foreach (float z in new[]{-.151f,.151f})
             {
-                var foot = V(1.11f*x,-.397f,1.11f*z);
+                var foot = V(1.11f*x,-.399f,1.11f*z);
                 Taper(foot,V(x,-.03f,z),.019f,.031f,"846049",Finish.Wood);
                 Rod(foot,foot+Vector3.up*.012f,.020f,"493C39");
             }
             var p=V(-.165f,.004f,-.146f);
             Box(p,V(.145f,.007f,.071f),"262839",.003f,Finish.Metal,V(0,-17,0));
             Box(p+V(0,.0042f,0),V(.136f,.002f,.062f),"393C4B",.001f,Finish.Metal,V(0,-17,0));
-            // Two wrapped sweets on the tray.
-            for (int j=0;j<2;j++)
-            {
-                var q=V(.028f+.064f*j,.016f,.152f+.018f*j);
-                Ellipsoid(q,V(.04f,.027f,.04f),j==1?"DAA071":"B44F43",Finish.Plain,segments:12);
-                foreach(int sign in new[]{-1,1})
-                    Taper(q+V(0,0,.018f*sign),q+V(0,0,.032f*sign),.004f,.014f,"DAB480",Finish.Paper,6);
-            }
+            // One wrapped sweet on the table, clear of the blue saucer.
+            var q=V(.012f,.0135f,.157f);
+            Ellipsoid(q,V(.04f,.027f,.04f),"B44F43",Finish.Plain,segments:12);
+            foreach(int sign in new[]{-1,1})
+                Taper(q+V(0,0,.018f*sign),q+V(0,0,.032f*sign),.004f,.012f,"DAB480",Finish.Paper,6);
         }
 
-        void Porcelain(string glaze, string infusion)
+        void Porcelain(string glaze, string infusion, bool orangePeel = false)
         {
             // A turned lip around a recessed surface. The local coordinates travel with the cup.
             Vector3 Rim(float u, float y, float r) =>
@@ -44,6 +41,20 @@ namespace Yining
             Grid(48, 3, (u,v) => Rim(u,.148f+.0015f*v*v*v,.0593f*v), infusion, Finish.Liquid);
             for (int i = start; i < vertices.Count; i++)
                 surface[i] = V((int)Finish.Liquid, vertices[i].x/.0593f, vertices[i].z/.0593f);
+
+            // A curl of peel belongs to the black tea mesh, never to the table.
+            if (orangePeel)
+            {
+                Vector3 Peel(float t, float edge)
+                {
+                    float a=.28f+3.9f*t;
+                    float radius=.028f+.004f*edge+.007f*t;
+                    return V(.006f+radius*Mathf.Cos(a), .150f+.0015f*Mathf.Sin(a*3f)+.002f*edge,
+                             -.003f+radius*Mathf.Sin(a));
+                }
+                Grid(18,2,Peel,"E47B23",Finish.Plain);
+                Grid(18,1,(u,v)=>Peel(u,.72f+.28f*v)+Vector3.up*.0004f,"FFDA86",Finish.Plain);
+            }
 
             // Handles, gold rim, hand painted blossom and turned foot ring.
             for (int i=0;i<16;i++)
@@ -68,7 +79,7 @@ namespace Yining
             Ellipsoid(V(0,.086f,.068f),V(.008f,.008f,.005f),"F4C775",Finish.Metal);
         }
 
-        void Binding(bool red)
+        void Binding(bool red, bool catTab = false)
         {
             for(int i=0;i<8;i++)
                 Box(V(0,.014f+i*.005f,.1517f),V(.202f,.0007f,.001f),"C6A781",0,Finish.Paper);
@@ -78,6 +89,18 @@ namespace Yining
                 Box(V(0,.0665f,s*.141f),V(.182f,.0007f,.0017f),"EDD299",0,Finish.Metal);
             }
             Box(V(.049f,.022f,.169f),V(.016f,.001f,.04f),red?"D6A13D":"AD4140",0,Finish.Cloth);
+            if (catTab)
+            {
+                // A little paper cat clipped to the album ribbon.
+                const string ink="4C4851";
+                var tag=V(.049f,.023f,.181f);
+                Ellipsoid(tag,V(.028f,.002f,.023f),ink,Finish.Paper,segments:12);
+                foreach(int sign in new[]{-1,1})
+                {
+                    Box(tag+V(.009f*sign,0,-.009f),V(.009f,.0016f,.009f),ink,0,Finish.Paper,V(0,45,0));
+                    Ellipsoid(tag+V(.005f*sign,.0011f,0),V(.003f,.001f,.003f),"FFDC8A",Finish.Paper,segments:8);
+                }
+            }
             Print(red ? Page.Novel : Page.Album, V(0,.071f,0), Vector3.left*.181f,Vector3.back*.28f);
         }
 

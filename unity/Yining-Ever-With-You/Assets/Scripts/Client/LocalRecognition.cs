@@ -25,6 +25,7 @@ namespace Yining
             new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
 
         private AudioClip recording;
+        private string device;
         private DateTime startedAt;
 
         public string Label => "本機語音辨識";
@@ -42,7 +43,18 @@ namespace Yining
                 Application.RequestUserAuthorization(UserAuthorization.Microphone);
                 throw new AgentException("請允許麥克風存取後重試。");
             }
-            recording = Microphone.Start(null, false, 25, 16000);
+            var devices = Microphone.devices;
+            for (int i=0; i<devices.Length; i++) Debug.Log($"[WH/Mic] {i} {devices[i]}");
+            device = null;
+            string selection = Environment.GetEnvironmentVariable("WH_MIC");
+            if (!string.IsNullOrWhiteSpace(selection))
+            {
+                if (!int.TryParse(selection, out int index) || index < 0 || index >= devices.Length)
+                    throw new AgentException("麥克風編號無效，請檢查 WH_MIC");
+                device = devices[index];
+            }
+            Debug.Log("[WH/Mic] selected=" + (device ?? "Windows default"));
+            recording = Microphone.Start(device, false, 25, 16000);
             if (recording == null)
                 throw new AgentException("無法開始錄音");
 
@@ -56,8 +68,8 @@ namespace Yining
 
             AudioClip clip = recording;
             DateTime start = startedAt;
-            int frames = Microphone.GetPosition(null);
-            Microphone.End(null);
+            int frames = Microphone.GetPosition(device);
+            Microphone.End(device);
             recording = null;
 
             byte[] wav;
@@ -93,6 +105,9 @@ namespace Yining
 
             string json = await response.Content.ReadAsStringAsync();
             var transcript = JsonUtility.FromJson<TranscriptResponse>(json);
+            Debug.Log($"[WH/Mic] http={(int)response.StatusCode} text_chars={transcript?.text?.Length ?? 0}");
+            if (string.IsNullOrWhiteSpace(transcript?.text))
+                throw new AgentException("已錄音但 Whisper 沒有辨識到語音，請檢查麥克風或重錄");
             return new ASRResult
             {
                 Text = transcript?.text ?? "",
@@ -107,7 +122,7 @@ namespace Yining
             if (recording == null)
                 return;
 
-            Microphone.End(null);
+            Microphone.End(device);
             UnityEngine.Object.Destroy(recording);
             recording = null;
         }
@@ -126,6 +141,21 @@ namespace Yining
             if (!clip.GetData(samples, 0))
                 throw new AgentException("無法讀取錄音");
 
+            float peak = 0f;
+            double sum = 0;
+            for (int frame = 0; frame < frames; frame++)
+            {
+                float mono = 0f;
+                for (int c = 0; c < clip.channels; c++) mono += samples[frame * clip.channels + c];
+                mono /= clip.channels;
+                peak = Mathf.Max(peak, Mathf.Abs(mono));
+                sum += mono * mono;
+            }
+            float rms = Mathf.Sqrt((float)(sum / frames));
+            float gain = peak > .005f && rms > .0008f ? Mathf.Clamp(.55f / peak, 1f, 6f) : 1f;
+            Debug.Log($"[WH/Mic] seconds={(double)frames/clip.frequency:F2} peak={peak:F5} rms={rms:F5} gain={gain:F1}");
+            if (frames < clip.frequency * .25f) throw new AgentException("錄音太短，請按住 V 說完整句子再鬆開");
+            if (peak < .0001f) throw new AgentException("麥克風沒有訊號，請檢查輸入裝置和靜音");
             int dataBytes = frames * sizeof(short);
             using var stream = new MemoryStream(44 + dataBytes);
             using var writer = new BinaryWriter(stream);
@@ -149,7 +179,7 @@ namespace Yining
                 for (int channel = 0; channel < clip.channels; channel++)
                     sample += samples[frame * clip.channels + channel];
 
-                sample = Mathf.Clamp(sample / clip.channels, -1f, 1f);
+                sample = Mathf.Clamp(sample * gain / clip.channels, -1f, 1f);
                 writer.Write((short)Mathf.RoundToInt(sample * short.MaxValue));
             }
 

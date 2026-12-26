@@ -55,10 +55,12 @@ namespace Yining
                     string color=i==2?"3F515B":"B7B3A9";
                     Box(OnMat(0,.0065f,side*(.565f+i*.027f)),V(1.872f,.001f,size),color,0,Finish.Cloth,V(0,-4,0));
                 }
-                for(int j=0;j<90;j++)
-                    Rod(OnMat(side*.936f,.006f,-.70f+j*.0156f),OnMat(side*(.964f+.009f*Mathf.Sin(j)),.001f,-.695f+j*.0156f),.0029f,
+                for(int j=0;j<60;j++)
+                    Rod(OnMat(side*.936f,.006f,-.70f+j*.0234f),OnMat(side*(.964f+.009f*Mathf.Sin(j)),.001f,-.695f+j*.0234f),.0029f,
                         "BAAC98",Finish.Cloth,5);
             }
+            // Recessed plinth closes the visible daylight gap below both drawers.
+            Box(V(.345f,.017f,-1.797f),V(.411f,.03f,.426f),"624536",.004f,Finish.Wood);
             // Duvet-height nightstand. Its lamp remains a separate, usable RoomItem.
             Box(V(.345f,.327f,-1.797f),V(.457f,.593f,.466f),"7E5947",.008f,Finish.Wood);
             Box(V(.345f,.641f,-1.792f),V(.482f,.035f,.493f),"AC8160",.008f,Finish.Wood);
@@ -114,23 +116,25 @@ namespace Yining
 
         void SmallThings()
         {
-            // Slippers point different ways, one partially tucked under the edge of the bed.
+            // Keep the bedside approach clear. The slippers rest on the floor
+            // at the foot of the frame, inside the existing WH_Bed exclusion.
             for(int i=0;i<2;i++)
             {
-                var p=V(.477f-.138f*i,.029f,-.675f+.082f*i);
-                var rot=V(0,13-19*i,0);
+                var p=V(.741f+.158f*i,.019f,-.180f-.021f*i);
+                var rot=V(0,7-12*i,0);
                 Ellipsoid(p,V(.11f,.031f,.26f),"4B4045",Finish.Cloth,rot);
                 Ellipsoid(p+V(0,.022f,-.033f),V(.111f,.069f,.17f),"BAA292",Finish.Cloth,rot);
                 Ellipsoid(p+V(0,.022f,.011f),V(.093f,.042f,.096f),"716675",Finish.Cloth,rot);
             }
-            // A cushion pulled aside for the visitor.
-            Box(V(.742f,.058f,1.109f),V(.474f,.078f,.479f),"485467",.035f,Finish.Cloth,V(0,14,0));
-            Ellipsoid(V(.742f,.089f,1.109f),V(.475f,.077f,.47f),"637387",Finish.Cloth,V(0,14,0),30);
+            // Tuck the floor cushion under the near lip, between the splayed legs.
+            // The rug top is at 15 mm. Keep the entrance route free of low props.
+            Box(V(.237f,.054f,.703f),V(.44f,.078f,.434f),"485467",.035f,Finish.Cloth,V(0,-11,0));
+            Ellipsoid(V(.237f,.085f,.703f),V(.444f,.077f,.426f),"637387",Finish.Cloth,V(0,-11,0),22);
             // Light switches and little thermostat on the entrance side.
             Box(V(-1.947f,1.26f,1.856f),V(.031f,.173f,.115f),Milk,.006f);
             for (int i=0;i<3;i++) Box(V(-1.93f,1.21f+.05f*i,1.856f),V(.019f,.04f,.089f),"CFD1C8",.004f);
             // Rolling suitcase tucked under the desk.
-            Box(V(-1.688f,.271f,-.567f),V(.278f,.52f,.358f),"465264",.045f,Finish.Metal);
+            Box(V(-1.688f,.2635f,-.567f),V(.278f,.52f,.358f),"465264",.045f,Finish.Metal);
             for (int j=0;j<7;j++)
                 Box(V(-1.547f,.26f,-.685f+.041f*j),V(.012f,.386f,.016f),"36415A",.005f,Finish.Metal);
         }

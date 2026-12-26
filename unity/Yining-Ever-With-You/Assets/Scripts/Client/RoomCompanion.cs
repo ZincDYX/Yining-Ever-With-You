@@ -105,8 +105,15 @@ namespace Yining
             if (player) player.Stand();
         }
 
+        internal void CancelSeat()
+        {
+            StopSocial();
+            sitting = false;
+        }
+
         public void ToggleFollow()
         {
+            if (client.LocalRoomTurn || client.HandlingItem) return;
             if (!enabled || client.Date?.phase != "playing" || client.State == DialogueState.Acting) return;
             bool start = !Following;
             StopSocial();
@@ -133,7 +140,7 @@ namespace Yining
 
         public void GoToBed()
         {
-            if (!enabled || Seated || client.State == DialogueState.Acting) return;
+            if (client.HandlingItem || !enabled || Seated || client.State == DialogueState.Acting) return;
             if (walking) nav.StopMoving();
             walking = manual = automatic = false;
             watch = null;
@@ -148,7 +155,7 @@ namespace Yining
 
         public void Intent(TurnPlan plan)
         {
-            if (!enabled || opening || manual || plan.actions.Length != 0) return;
+            if (client.HandlingItem || !enabled || opening || manual || plan.actions.Length != 0) return;
             if (plan.movement == "follow")
             {
                 StopSocial();
@@ -254,7 +261,7 @@ namespace Yining
         {
             if (!client || !player || !actor || client.Date?.phase != "playing") return;
             if (!player.PoseReady) { together = 0; return; }
-            if (client.State == DialogueState.Acting) return;
+            if (client.State == DialogueState.Acting || client.HandlingItem) return;
             if (opening && greetingUntil > 0)
             {
                 if (Time.unscaledTime < greetingUntil) return;

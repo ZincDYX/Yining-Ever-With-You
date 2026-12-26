@@ -86,6 +86,9 @@ namespace Yining
         public bool ReturnHome() => Begin(home, true, "WH2_home");
 
         // Only the local action executor may request motion during its Acting phase.
+        internal bool ReturnForRoom() => client && client.State == DialogueState.Acting &&
+            !IsMoving && Begin(home, true, "room_home", true);
+
         internal bool MoveForAction(Vector3 floorPoint)
         {
             if (!client || client.State != DialogueState.Acting || IsMoving) return false;

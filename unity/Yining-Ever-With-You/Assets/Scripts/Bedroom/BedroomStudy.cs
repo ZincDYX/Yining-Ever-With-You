@@ -43,9 +43,10 @@ namespace Yining
 
         void StudyChair()
         {
-            const float yaw = -13f;
+            // Pulled out 6 cm to meet the baked chair collider and seated camera.
+            const float yaw = -6f;
             var q = Quaternion.Euler(0, yaw, 0);
-            Vector3 At(float x, float y, float z) => new Vector3(-1.30f, 0, -1.70f) + q * new Vector3(x, y, z);
+            Vector3 At(float x, float y, float z) => new Vector3(-1.30f, 0, -1.64f) + q * new Vector3(x, y, z);
 
             foreach (int s in new[] { -1, 1 })
             {
@@ -121,7 +122,7 @@ namespace Yining
 
         void StudyLamp()
         {
-            Vector3 center = new(-.855f, .775f, -2.29f);
+            Vector3 center = new(-.855f, .772f, -2.29f);
             Rod(center, center + .027f * Vector3.up, .102f, "839789", Finish.Metal, 28);
             Rod(center + Vector3.up * .025f, center + Vector3.up * .033f, .083f, "B1B99D", Finish.Metal);
             Vector3 a = center + Vector3.up * .03f, b = new(-.765f, 1.018f, -2.32f);
@@ -187,14 +188,34 @@ namespace Yining
             // Matte pen display and pressure pen.
             Box(new(-1.38f, .78f, -1.957f), new(.34f, .016f, .213f), StudyInk, .007f, Finish.Plain, new(0, -5, 0));
             Box(new(-1.368f, .788f, -1.957f), new(.28f, .002f, .177f), "575464", 0, Finish.Plain, new(0, -5, 0));
-            Vector3 tip = new(-1.456f, .796f, -1.919f), tail = new(-1.31f, .796f, -2f);
+            // A rough thumbnail page, leaving the last panel empty. No story reveal.
+            var rot = Quaternion.Euler(0,-5,0);
+            Vector3 Tablet(float x, float z, float lift = 0) =>
+                V(-1.368f,.789f+lift,-1.957f) + rot*V(x,0,z);
+            void Mark(float x, float z, float w, float h, string ink, float y) =>
+                Box(Tablet(x,z,y),V(w,.0006f,h),ink,0,Finish.Paper,V(0,-5,0));
+            Mark(.016f,0,.174f,.155f,"F4E3C9",.0004f);
+            Mark(.016f,-.038f,.16f,.060f,"B5C8CA",.001f);
+            Mark(.017f,-.033f,.004f,.05f,"71849B",.0016f);
+            Mark(.016f,-.015f,.16f,.007f,"D68A68",.0018f);
+            Mark(.058f,.033f,.076f,.066f,"D7AC95",.001f);
+            Mark(-.026f,.033f,.073f,.066f,"9F8C7C",.001f);
+            Mark(-.026f,.033f,.069f,.062f,"F4E3C9",.0017f);
+            // Two small silhouettes under the window.
+            foreach (float dx in new[] {-.021f,.048f})
+            {
+                Rod(Tablet(dx,-.037f,.0015f),Tablet(dx,-.037f,.0026f),.010f,StudyInk,Finish.Paper,10);
+                Mark(dx,-.022f,.018f,.017f,StudyInk,.0025f);
+            }
+            // Leave the stylus in the tablet margin instead of covering the page.
+            Vector3 tip = Tablet(-.109f,.067f,.007f), tail = Tablet(-.104f,-.069f,.007f);
             Rod(tip, tail, .007f, StudyEnamel);
             Taper(tip, Vector3.LerpUnclamped(tip, tail, -.067f), .007f, .001f, StudyBrass, Finish.Metal);
         }
 
         void StudyTools()
         {
-            var cup = new Vector3(-1.9f, .772f, -2.38f);
+            var cup = new Vector3(-1.979f, .772f, -2.432f);
             Taper(cup, cup + .116f * Vector3.up, .047f, .058f, "B67062", Finish.Plain, 24);
             Rod(cup + .114f * Vector3.up, cup + .117f * Vector3.up, .054f, "74453A");
             string[] paints = { "68435B", "679996", "E19B61", "D67468", StudyOak, StudyInk, "8FA5AC" };
@@ -216,7 +237,8 @@ namespace Yining
             }
 
             // Over-ear headphones on a little brass stand.
-            var foot = new Vector3(-1.824f, .773f, -2.09f);
+            // Clear the novel's footprint and its upward pickup sweep.
+            var foot = new Vector3(-1.797f, .772f, -2.266f);
             Rod(foot, foot + .015f * Vector3.up, .092f, "8C7058", Finish.Wood, 20);
             Rod(foot, foot + .28f * Vector3.up, .009f, StudyBrass, Finish.Metal, 10);
             Box(foot + .278f * Vector3.up, new(.069f, .016f, .055f), StudyOak, .007f, Finish.Wood);
@@ -259,14 +281,14 @@ namespace Yining
                 Box(center + new Vector3(0, .04f, .164f), new(.078f, .031f, .004f), StudyEnamel, 0, Finish.Paper);
             }
 
-            StudyBooks(x - 0.309f, .444f, 12, .036f, .269f, 0);
+            StudyBooks(x - 0.309f, .444f, 10, .041f, .269f, 0);
             StudyBooks(x + 0.131f, .444f, 5, .034f, .25f, 1);
             StudyBooks(x - 0.299f, .781f, 6, .033f, .238f, 2);
             StudyPile(x + 0.125f, .781f, 5);
             StudyBooks(x - 0.299f, 1.118f, 8, .035f, .25f, 3);
             StudyCat(x + 0.156f, 1.118f);
             StudyBooks(x - 0.313f, 1.455f, 9, .032f, .252f, 4);
-            StudyBooks(x - 0.005f, 1.455f, 10, .03f, .217f, 0);
+            StudyBooks(x + .021f, 1.455f, 7, .038f, .217f, 0);
             StudyPile(x - 0.129f, 1.792f, 4);
             StudyBooks(x + 0.071f, 1.792f, 6, .036f, .263f, 1);
             StudyVine(new(x - 0.139f, 2.164f, -2.34f));
@@ -279,11 +301,12 @@ namespace Yining
             string cover = covers[series], label = labels[series];
             for (int i = 0; i < count; i++)
             {
-                float height = h + .002f * Mathf.Sin(i * 1.5f);
-                float front = -2.236f + .006f * Mathf.Cos(i * 2.9f);
+                float height = h + .005f * Mathf.Sin(i * 1.5f) - (i%5==3 ? .014f : 0f);
+                string spine = (i+series)%7==4 ? "7D839B" : (i+series)%6==1 ? "C38A5C" : cover;
+                float front = -2.243f + .012f * Mathf.Cos(i * 2.9f);
                 float mid = x + (i + .5f) * w;
                 Box(new(mid, floor + height * .5f, front - .089f),
-                    new(w - .0015f, height, .178f), cover, 0, Finish.Paper);
+                    new(w - .0015f, height, .178f), spine, 0, Finish.Paper);
                 Box(new(mid, floor + height - .0003f, front - .087f),
                     new(w - .006f, .001f, .158f), "F6E7C9", 0, Finish.Paper);
                 Box(new(mid, floor + .029f, front), new(w - .002f, .029f, .003f), label, 0, Finish.Paper);

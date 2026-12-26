@@ -39,6 +39,7 @@ Material:
     m_Floats:
     - _Cull: 2
     - _Cutoff: 0.5
+    - _WindowWarmth: 1.08
     m_Colors:
     - _BaseColor: {r: 1, g: 1, b: 1, a: 1}
   m_BuildTextureStacks: []
