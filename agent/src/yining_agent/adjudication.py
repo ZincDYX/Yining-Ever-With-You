@@ -27,6 +27,7 @@ class Observation(Data):
 
 
 class InputAudit(Observation):
+    promise_target: str = Field(default="", max_length=64)
     approved: list[StrictInt] = Field(max_length=5)
     subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
     retractions: list[StrictInt] = Field(default_factory=list, max_length=5)
@@ -51,11 +52,12 @@ class SpeechAudit(Data):
 
 INPUT = """
 你只審玩家本輪輸入和可寫入的資訊。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
-{"event":"none","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"retractions":[],"coverage":true,"mind":true,"action":false}
+{"event":"none","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"retractions":[],"coverage":true,"mind":true,"action":false}
 event 選 none/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
 只有玩家自己現在的承諾算 promise，承認失約用 breach，明確報告已完成用 fulfillment，提議現在開始做用 none，為有紀錄的傷害向以寧直接致歉用 apology。僅僅自責、承認問題或解釋責任不代表致歉。首次披露違約但沒有舊約定時仍記 breach，parent 留空。
 日常新資訊、詢問、重提、他人行為、假設、引語、同理或理解感受都不是承諾、違約或致歉。沒有新關係事件用 none。
 event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 agent=player/other/unclear，recipient=yining/other/unclear，quote 填能證明該行為的連續原文。無事件留空。
+promise_target 只在 event 為 promise 時按玩家原話獨立識別未來約定的物件。填 objects 的唯一 id 或 comic，無關、無法識別則留空。與當下的 action 授權分開。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
 approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。subjects 將字串索引映射到原文主體，多人各自的物件資料應歸於原文中的具體擁有者或製作者，帶上身分和名字。主體和值簡繁相同視為相符。
 retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。

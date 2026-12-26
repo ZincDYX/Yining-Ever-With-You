@@ -221,3 +221,24 @@ def test_speech_cannot_authorize_its_own_unrequested_action(execution):
         m._complete = audit
         trace, frames, _ = ask(c, m, "等一下再看。", spoken="我現在就做。")
         assert trace["error"] == "review_premature" and not frames[-1]["actions"]
+
+
+@pytest.mark.parametrize("future,reviewed,expected", [
+    ("book_02", "", "next_book_02"),
+    ("", "tea_black", "next_tea_black"),
+    ("comic", "comic", "next_comic"),
+    ("lamp_01", "water", "next_unresolved"),
+    ("not_in_catalog", "", "next_unresolved"),
+    ("", "", "next_unspecified"),
+])
+def test_future_subject_is_independent_of_present_target(future, reviewed, expected):
+    from yining_agent.psychology.service import needs_receipt
+
+    with app() as (c, m):
+        m.secondary = dict(promise_target=reviewed)
+        trace, frames, _ = ask(c, m, "下次一定一起看。", event="promise", target="book_01",
+                               update={"promise_target": future})
+        assert not frames[0]["actions"]
+        promise = next(MemoryRecord.model_validate(r) for r in memories(c) if r["value"] == "promise")
+        assert promise.key == trace["commitment"] == expected
+        assert needs_receipt(promise) == (expected != "next_unspecified")

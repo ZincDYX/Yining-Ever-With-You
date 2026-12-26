@@ -81,6 +81,18 @@ def events(rows, consent):
     return items
 
 
+def commitment_key(proposed, reviewed):
+    """An object bound to a future promise grants no present execution right."""
+    targets = {t for t in (proposed, reviewed) if t}
+    if not targets:
+        return "next_unspecified"
+    if len(targets) == 1:
+        target = targets.pop()
+        if is_scene_target(target):
+            return "next_" + target
+    return "next_unresolved"
+
+
 def parent_for(kind, selected, handles, candidates):
     targets = {"apology": ("unresolved",), "fulfillment": ("open",), "breach": ("open",)}
     if kind not in targets:

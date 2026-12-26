@@ -52,6 +52,7 @@ class Reading(Data):
     feeling: AffectFields
     reliability: StrictInt = Field(ge=-9, le=9)
     mind: tuple[str, str, str] = ("", "", "")
+    promise_target: str | None = Field(default=None, max_length=64)
     outcome: Literal["external_report", "pending", "unknown"] = "unknown"
     action: Literal["none", "look_at", "point_at", "inspect", "lamp_on", "lamp_off", "repeat",
                     "continue", "recommend"] = "none"
@@ -117,7 +118,7 @@ def decode(raw, trace):
                 continue
             if field == "facts" and bad_items and len(detail["loc"]) > 1:
                 continue
-            if field not in ("plan", "mind", "action", "target", "page", "select", "link", "outcome"):
+            if field not in ("plan", "mind", "action", "target", "page", "select", "link", "outcome", "promise_target"):
                 raise
             data.pop(field, None)
             if field in ("target", "action"):
@@ -137,7 +138,7 @@ READ = BOUNDARY + """
 {"new_facts":[],"appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
 "feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0,
 "action":"none","target":"","page":"none","plan":["none","","","",0],
-"who":"self","event":"none","link":"","confidence":0.97,"recall":false,"select":[],"period":"current","day":0,"mind":["","",""]}
+"who":"self","event":"none","promise_target":"","link":"","confidence":0.97,"recall":false,"select":[],"period":"current","day":0,"mind":["","",""]}
 照鍵順序只填必要資訊，格式緊湊。
 先讀 player。confidence 為對解讀的把握 (0 到 1)，明確陳述高於 0.95。不可挪用對未來是否成真的信心。
 若是玩家本人的承諾、失約或道歉，who 用 self，事件依本次言語行為分類。link 須為既有的 e 代號或空字串。
@@ -155,7 +156,7 @@ recall=true 表示要查玩家、親友或過去經歷，select 列出解答需�
 非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 現況、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。單純問以前提過的資訊不表示已換過版本，未改變仍選 current。
 event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/attraction/uncertainty/denial/clarification/recall/forgot/mistake。
 承認造成傷害與表達歉意是兩個行為。只承認剛發生的失約用 breach，不論有無已記錄約定；單純自責不是 apology。為已知傷害直接致歉才用 apology。履約或違約只連 open，致歉只連 unresolved。假設、同理、引述和重提往事不算新事件。最後三項只用於已介紹的房內物件。link 是針對的那件未完成約定或傷害之 e 編號，語意有歧義留空。
-promise 提到未來要一起操作的場景物件，target 填該物件 id，action 仍填 none。邀請現在執行只填 action，不算履約。
+promise_target 專指以後的約定。promise 涉及場景物件就填 objects 唯一 id 或 comic，否則留空。action 和 target 只指當下，單純承諾填 none 和空字串。邀請現在執行只填 action，不算履約。
 只在 fulfillment 增填 outcome。只有明白報告已做完的場景外事項填 external_report。打算做、正在做、請對方一起做都是 pending。其他 unknown。
 appraisal 八整數 0 到 9 為相關性、利弊（-9 至9）、確定度、責任程度（0 到 9，不可負數）、能否應對、強度、威脅、掩飾。
 feeling 八整數 -9 到9 是此刻喜悅、憤怒、悲傷、焦慮、平靜的變化，延續度（0到9）、靠近感、釋然。
@@ -374,8 +375,12 @@ def authorize(req, read, verdict, book, trace, consent, now):
         else:
             decision.event, decision.parent = kind, parent
             if kind == "promise":
-                target = read.target if agenda.is_scene_target(read.target) else "unspecified"
-                decision.commitment = "next_" + target
+                # Older readers overloaded target only for non-acting promises.
+                future = read.promise_target
+                if future is None and read.action == "none":
+                    future = read.target
+                decision.commitment = agenda.commitment_key(future, verdict.promise_target)
+                trace["commitment"] = decision.commitment
         if decision.event and decision.mind and consent and len(text) <= 96:
             decision.mind = decision.mind.model_copy(update={"excerpt": text})
     if verdict.action and read.action != "none" and read.confidence >= .85:

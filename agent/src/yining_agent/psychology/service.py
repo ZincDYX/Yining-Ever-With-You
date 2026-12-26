@@ -19,7 +19,7 @@ def is_scene_target(target):
 
 def needs_receipt(promise):
     """A concrete in-world commitment can be closed only by observed execution."""
-    return is_scene_target(promise.key.removeprefix("next_"))
+    return promise.key == "next_unresolved" or is_scene_target(promise.key.removeprefix("next_"))
 
 
 def _single(open_items, record, day):
