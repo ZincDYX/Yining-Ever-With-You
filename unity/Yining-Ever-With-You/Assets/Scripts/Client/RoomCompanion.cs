@@ -10,7 +10,7 @@ namespace Yining
     // move the actor. A request to accompany is never an object action receipt.
     public sealed class RoomCompanion : MonoBehaviour
     {
-        static readonly Vector3 BedHip = new(.912f, .673f, -.592f);
+        static readonly Vector3 BedHip = new(.882f, .673f, -.592f);
         static readonly Vector3 Dock = new(.318f, 0, -.598f);
         static readonly Vector3 WindowSide = new(.37f, 0, -1.86f);
         static readonly Vector3 Entry = new(-.96f, 0, 1.31f);

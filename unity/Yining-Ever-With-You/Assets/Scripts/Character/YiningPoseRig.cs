@@ -75,8 +75,8 @@ namespace Yining
             head.Turn(root, gaze.x * .54f + nod * .75f + .35f * breath, gaze.y * .47f, tilt * .67f);
             leftThigh.Turn(root, Mathf.Lerp(17 * stride, -84, sit), -3 * sit);
             rightThigh.Turn(root, Mathf.Lerp(-17 * stride, -82, sit), 2 * sit);
-            leftShin.Turn(root, Mathf.Lerp(29 * leftKnee, 94, sit));
-            rightShin.Turn(root, Mathf.Lerp(29 * rightKnee, 88, sit));
+            leftShin.Turn(root, Mathf.Lerp(29 * leftKnee, 76, sit));
+            rightShin.Turn(root, Mathf.Lerp(29 * rightKnee, 65, sit));
             leftFoot.Turn(root, Mathf.Lerp(-17 * stride - 19 * leftKnee, -7, sit));
             rightFoot.Turn(root, Mathf.Lerp(17 * stride - 19 * rightKnee, -3, sit));
         }
