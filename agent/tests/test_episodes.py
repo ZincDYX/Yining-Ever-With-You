@@ -55,7 +55,7 @@ class Stage(ChatProvider):
             return json.dumps(self.stance)
         else:
             assert system.startswith(episodes.BOUNDARY + adjudication.SPEECH)
-            audit = dict(roles="aligned", answers=self.line["refs"])
+            audit = dict(roles="aligned", answers=self.line["refs"], life=[])
             schema = adjudication.SpeechAudit
         if schema is adjudication.SpeechAudit and self.input.get("action") == "recommend":
             audit["request"] = getattr(self, "request", "recommend")
@@ -175,6 +175,19 @@ def test_an_apology_must_name_the_correct_open_issue():
         ask(c, m, text, event="apology", link=link)
         events = {x["value"]: x for x in memories(c) if x["kind"] == "relationship"}
         assert events["apology"]["related_event_ids"] == [events["breach"]["id"]]
+        with core.store.transaction() as db:
+            rows = core.store.list(db, "case")
+            for consent in (True, False):
+                later = directory(db, "case", rows, "你上次因為什麼道歉？", 2, consent, core.store.now())
+                apology = next(r for r in later.evidence.values() if r.get("event") == "apology")
+                if consent:
+                    assert len(apology["parents"]) == 1
+                    parent = apology["parents"][0]
+                    assert later.evidence[parent]["event"] == "breach"
+                    assert later.evidence[parent]["source"] == "我故意失約了。"
+                else:
+                    assert "parents" not in apology and not apology["source"]
+
         assert state(c)["relationship"]["trust"] == pytest.approx(before)
 
 

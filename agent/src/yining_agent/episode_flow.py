@@ -19,6 +19,7 @@ from .providers import ChatProvider, GenerationLimit, layers
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
 from . import source_scope
+from .stream_audit import DraftAudit
 from .turn_proposal import (PASSIVE, BoundTurn, Delivery, JointStream, PassiveCheck,
                             joint_view, passive_authority, passive_candidate)
 
@@ -327,8 +328,17 @@ async def audit(judge, message, view, schema, trace, timer):
                 raw = await request(judge, system, view, 420,
                                     retry_trace=trace if critical and not attempt else None,
                                     stage=timer.removesuffix("_ms"))
-                return schema.model_validate_json(raw)
+                return schema.model_validate_json(raw, context=view)
             except ValueError as exc:
+                # Report only known schema fields and validation categories,
+                # never values, unrecognised keys, message text or response data.
+                problems = exc.errors(include_input=False, include_context=False,
+                                      include_url=False) if isinstance(exc, ValidationError) else []
+                faults = trace.setdefault("audit_faults", [])
+                for problem in problems[:3]:
+                    loc = problem["loc"]
+                    field = loc[0] if loc and loc[0] in schema.model_fields else "_"
+                    faults.append(dict(schema=schema.__name__, field=field, kind=problem["type"]))
                 if attempt:
                     raise ValueError("invalid_judgment") from None
                 # Never echo model output or user text into system instructions.
@@ -337,6 +347,8 @@ async def audit(judge, message, view, schema, trace, timer):
                     fields = {err["loc"][0] for err in exc.errors(include_input=False, include_context=False)
                               if err["loc"] and err["loc"][0] in schema.model_fields}
                 hint = ", ".join(sorted(fields)) or "JSON"
+                if issubclass(schema, SpeechAudit):
+                    hint += "。必填 life 和 answers 字串陣列、roles、grounded、speech、request。無引用填 []，其他空欄省略"
                 system += f"\n請重新獨立核對。修正 {hint} 的格式與型別，只填允許的代號。"
                 trace["invalid_judgment"] = True
     finally:
@@ -728,19 +740,24 @@ async def run(dialogue, req, trace, confirmed):
                   objects=packet["scene"]["objects"], pointing=packet["scene"].get("pointing"),
                   player=packet["player"])
     base["previous"] = previous
-    return await decide_turn(core, judge, req, reader, book, packet, base, now, trace, confirmed,
-                             started + turn_budget(model))
+    try:
+        return await decide_turn(core, judge, req, reader, book, packet, base, now, trace, confirmed,
+                                 started + turn_budget(model))
+    finally:
+        trace["pipeline_ms"] = elapsed(started)
 
 
-async def inspect_delivery(core, judge, base, read, line, overlap, trace, *, passive=False):
-    ticket = ready_for_voice(core, line, read, overlap.ticket if overlap else None)
+def delivery_view(base, read, line, passive):
     projection = {name: getattr(line, name) for name in perspective.SPEECH_FIELDS}
     view = perspective.speech_review(base, projection)
     if passive:
         view.update(state=base["state"], feeling=read.feeling._asdict())
-        verdict = await audit(judge, adjudication.SPEECH + PASSIVE, view, PassiveCheck, trace, "speech_review_ms")
-    else:
-        verdict = await audit(judge, adjudication.SPEECH, view, SpeechAudit, trace, "speech_review_ms")
+    return view
+
+
+async def inspect_delivery(core, pipeline, base, read, line, overlap, *, passive):
+    ticket = ready_for_voice(core, line, read, overlap.ticket if overlap else None)
+    verdict = await pipeline.resolve(passive, delivery_view(base, read, line, passive))
     return line, verdict, ticket
 
 
@@ -767,8 +784,25 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
     lane = InputLane(model, judge, reader, book, req, packet["notes"], now)
     review = input_check(judge, reader, trace, overlap)
     joint = req.input.source in ("text", "asr") and not perspective.contact(packet["scene"])
+    observer = None
+    pipeline = None
     if joint:
-        review = JointStream(review, overlap)
+        def check_speech(passive, view):
+            instruction = adjudication.SPEECH + PASSIVE if passive else adjudication.SPEECH
+            schema = PassiveCheck if passive else SpeechAudit
+            return audit(judge, instruction, view, schema, trace, "speech_review_ms")
+
+        pipeline = DraftAudit(check_speech, trace)
+        room_question = semantic.room_topic(req, now, question=True)
+
+        def can_combine(observed, line, source):
+            return (not room_question and not (source and source.disclosures)
+                    and passive_candidate(observed, line, reader, base["previous"], trace))
+
+        def start_audit(line):
+            pipeline.offer(False, delivery_view(base, None, line, False))
+
+        review = JointStream(review, overlap, start_audit=start_audit, reset_audit=pipeline.reset, trace=trace)
     async with review:
         view = joint_view(reader, base) if joint else reader
         reading = asyncio.create_task(read_input(model, view, trace, review))
@@ -793,11 +827,9 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             override = None
             if draft:
                 trace["draft_ms"] = trace["interpret_ms"]
-                passive = (passive_candidate(read, draft, reader, base["previous"], trace)
-                           and not (source and source.disclosures)
-                           and not semantic.room_topic(req, now, question=True))
+                passive = not review.standalone and can_combine(read, draft, source)
                 voice = asyncio.create_task(inspect_delivery(
-                    core, judge, base, read, draft, overlap, trace, passive=passive))
+                    core, pipeline, base, read, draft, overlap, passive=passive))
                 if passive:
                     try:
                         _, critic, _ = await asyncio.wait_for(asyncio.shield(voice), 2.4)
@@ -889,7 +921,8 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
         if scope is None:
             scope = resolution.EvidenceScope.resolve(book, packet["player"], read, verdict, source)
         if read.recall and resolution.authored_answer(packet["scene"], read, verdict, line, scope):
-            trace["scene_source_verified"] = verdict.scene_id
+            if verdict.scene_id:
+                trace["scene_source_verified"] = verdict.scene_id
             read = read.model_copy(update={"recall": False, "select": []})
         line = scope.bind(line, verdict)
         issue = checked_references(line, read, book, packet, scope)
@@ -902,6 +935,9 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
         if not issue:
             eligible = {} if scope.clarify else scope.allowed
             issue, reason = adjudication.speech_review_result(verdict, line, read, eligible)
+            if verdict.life or line.history or reason.startswith("life_"):
+                trace["life_check"] = dict(cited=len(verdict.life_keys), declared=len(line.history),
+                                           accepted=not issue, reason=reason)
             # Preserve both attempts without storing the player's words,
             # rejected dialogue, names, record handles or model reasoning.
             trace.setdefault("review_attempts", []).append(dict(

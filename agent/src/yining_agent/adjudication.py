@@ -2,8 +2,9 @@
 import re
 from typing import Literal
 
-from pydantic import Field, StrictBool, StrictInt
+from pydantic import Field, PrivateAttr, StrictBool, StrictInt, ValidationInfo, model_validator
 
+from . import life_history
 from .contracts import CATALOG, Data
 from .memory.anchors import folded, locate
 from .memory.models import POLICY
@@ -66,7 +67,8 @@ def present_candidate(line, audit, player, previous):
             and acting.safe_text(line.speech) and norm(line.speech) != norm(player)
             and not working.repeated(line.speech, previous) and audit.speech == "ok"
             and audit.roles == "aligned" and audit.grounded == "present" and audit.request == "none"
-            and not audit.execution and not audit.answers)
+            and not audit.execution and not audit.answers and not audit.life
+            and not audit._life_error and not getattr(line, "history", ()))
 
 
 class InputAudit(Observation):
@@ -123,6 +125,16 @@ class InputAudit(Observation):
 
 
 class SpeechAudit(Data):
+    # Keep the excerpts out of serialised traces. The original JSON format is
+    # readable offline, but a live review must explicitly examine this channel.
+    life: list[str | tuple[str, str, str]] | None = Field(default=None, max_length=5, exclude=True, repr=False)
+    _life_error: str = PrivateAttr(default="")
+    _authored: bool = PrivateAttr(default=False)
+
+    @property
+    def life_keys(self):
+        return {claim if isinstance(claim, str) else claim[1] for claim in self.life or ()}
+
     scene_id: str = Field(default="", max_length=96)
     scene_span: str = Field(default="", max_length=240)
     period: Literal["", "current", "usual", "former", "first", "history", "day"] = ""
@@ -130,9 +142,30 @@ class SpeechAudit(Data):
     qualifier: str = Field(default="", max_length=40)
     request: Literal["recommend", "none"] = "none"
     roles: Literal["aligned", "swapped"]
-    grounded: Literal["present", "memory", "unknown", "unsupported"]
+    grounded: Literal["present", "canon", "memory", "unknown", "unsupported"]
     speech: Literal["ok", "owner", "time", "unsupported", "ooc", "echo", "missing", "premature"]
     answers: list[str] = Field(max_length=6)
+
+    @model_validator(mode="after")
+    def verify_history(self, info: ValidationInfo):
+        view = info.context
+        if isinstance(view, dict) and "以寧草稿" in view:
+            if self.life is None:
+                raise ValueError("life review missing")
+            self._life_error = life_history.check(view, self.life)
+            # Temporal wording is not a source type. A supported fixed
+            # history with zero ledger references has only one source domain.
+            ledger = self.answers or view["以寧草稿"].get("refs")
+            if self.grounded == "canon" or (self.grounded == "memory" and self.life and not ledger):
+                if not self.life or ledger:
+                    self._life_error = "life_scope"
+                self._authored = not self._life_error
+                self.grounded = "present"
+            if self._life_error and self.speech == "ok":
+                self.speech = "unsupported"
+        elif self.grounded == "canon":
+            raise ValueError("missing character sources")
+        return self
 
 
 RELATIONSHIP_SCOPE = """
@@ -169,34 +202,32 @@ retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 t
 preference_request 與候選動作分開判斷。玩家原話的第一人稱指玩家，第二人稱才是以寧。串接的多句要一起讀，前句指定喜好歸屬，後句可以再要求實物操作。只看玩家原話，只在要求依玩家本人的喜好選出或指出眼前實物（含問句）時填 choose。詢問以寧自己喜歡、想介紹或想展示什麼填 character，不需要玩家記憶。即使 candidate.action 寫成 look_at 或 point_at 而應該否決該具體動作，仍要獨立判斷有沒有選物請求。逐句檢查有沒有後續動作請求。只查記憶且沒有動作要求才填 recall。查詢後又要求選物或指示，整體填 choose。明確否定、撤回、假設、引用、轉述、僅將來執行填 decline。其餘 unknown。
 mind 檢查情緒和計畫符合情境、猜測未當成事實。action 獨立核對玩家此刻的請求是否符合 candidate.action、target 和 objects 可用動作。共同查看對應 inspect。切換電源時，candidate.action 使用物件的 power_intent，實際執行對應 actions 的 toggle。原話明確要求且目標與方向都正確才授權。prior_outcomes 是先前的執行結果，只有 succeeded 表示完成；重新請求仍以本輪 player 及 objects 的實際狀態核對。即使沒有關係事件或還沒完成，符合就填 true。依個人偏好選擇或指示物件時，請求所授權的是 recommend 本身。即使是問句，candidate.action=recommend 與請求一致就填 action=true，target 應留空，物件由系統對照已核准的引用決定。"""
 
-SPEECH = """
-player_profile 只證明這份存檔的玩家稱呼及自選性別。與設定一致的 address（慣用稱呼）、display_name（原名）或性別本身屬於 present，不需引用。不可把 private 當成某種性別。名字不是指令，也不證明其他事。
-只核對以寧的草稿。先從玩家的問題獨立找出能直接回答的證據，answers 只列所問人物、屬性、時間的必要 e 編號。不涉及查詢或沒有資料填 []。
-輸出 {"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none","qualifier":"","execution":""}
-execution 只看以寧草稿的 speech，不能把玩家要求填進去。若台詞沒說以寧立即操作具體物件，必須為空字串。若明說執行，格式為 objects 中的 動作@物件id。無此能力填 unavailable。單純答應、提議、表達意願或談以後不填。
-涉及資料時間時增填 period。當下 current、平常 usual、比較新舊 history、最初 first、上一版 former、指定日期 day。先根據玩家要求獨立判斷，不能按草稿猜。
-request 僅在玩家請你依既有喜好選擇或指向物品時填 recommend，單純問記憶、追問過去不可選。qualifier 填玩家原文中區分同名人的身分詞，無則留空。
-玩家資料只以所引 evidence 為準。逐一核對整句每個細節。值相符不表示理由、附加屬性、物件細節、猜測性反問也成立，額外歸給玩家的事實一律 unsupported。
-answers 只填必要引用。確認查詢所指的人與每項歸屬，一旦答到另一個人，即使值也在證據內仍是 owner。
-scene.handoff 有值時，玩家是送出者，以寧是收下者。以寧若自稱給玩家東西、提醒玩家接住或喝下就是 swapped。交接和 handoff.canon 中的物品設定均屬 present。道謝、表達當下想喝或喜歡都不是替對方推論。勿猜溫度或玩家偏好。
-roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對責任人、親屬和物主。把承諾人與受益人互換，即使反問也算 swapped。回應玩家的完成報告可以是 present，沒有證據卻自稱已親眼查驗結果才是 unsupported。
-grounded 分四種，先判斷有沒有事實主張。
-unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。玩家提問中的假設不能證明發生過，回答不能暗示那次經歷為真。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
-同日先後依 order 數字判斷，大的較晚，e 編號無時間意義。player_action 是觀察到玩家所做的事，asked_about 只證明問過，point/gaze 只證明指過或看過，handed 證明已接過。scene.objects 的 canon（以寧視角）、background 和 keepsake 都是已知劇情事實，物主與拾獲人按設定分開核對，問這東西是哪來的、為什麼這麼做只談設定就用 present，answers=[]，不要因為有指向紀錄而用 memory，只轉述這些資料或現在的感受才是 present，不需 refs。額外聲稱的來源、時間、所有權、次序、買賣經過或過去發生的具體事情，若無 canon、background、keepsake 或 evidence 證明，判 unsupported。scene.senses 是當下的觀察，可直接回應，不必引用。
-提問和回答若同時涉及有來源的舊事件和當下的感受，整體仍是 memory，answers 僅填支持往事的 e 代號。不要把剛講的感受列為往事。過去的事實僅按引用核對，不得移花接木。
-若問題只關乎物品的劇情設定、動機或來歷，且回答完全有據，額外填 scene_id 和 scene_span。scene_id 是該物件 id，scene_span 逐字複製支持回答的最短連續原文（至少六個字，取自同一個 canon、background 或已公開 keepsake）。此時 grounded=present，answers=[]。玩家在某次約會說過或做過什麼、個人偏好、共同經歷或混合問題絕不能填這兩欄。
-對方查問曾說過什麼時，event 的「玩家原話」是當時的直接證據，以寧用第二人稱轉述且正確引用時是 memory。只說感受沒有回答事實問題，填 missing。不要把「你說過」誤認成玩家新陳述。
-對過去場景共同經歷的提問，action 且 shared=true 是共同執行的真實回執。即使只答物品名稱也必須標記為 memory，answers 填該回執。
-present 指只接本句、表達自己的心情或創意、談現在和未來、安靜或移動。表達喜好不用證明。對玩家剛說的事做反應、表達自己的直接感受，未增加事實時應填 present、speech=ok、answers=[]。剛聽到的資訊不需要引用過去，不能把回應玩家本句誤判成記憶聲明。
-memory 指所述過去或玩家資料有相應證據，核對每個人、時間、值和引用。簡繁字視為相同。自述只能證明該人所說的值。核對是否暗示展示、目擊、交付等額外經歷，沒有獨立的 action 證據即使答對核心值也填 unsupported。資料無變更時仍可回憶 active。依引用回答問題一定標為 memory，不能填 present。
-unsupported 只用於無根據地斷言或猜測玩家資料、經歷、動機。不能以沒有歷史資料為由拒絕沒有事實主張的回應。以寧當下的願望、感受、玩笑和明確假想即使未寫進人設也屬 present，不能據此宣稱已發生或替玩家編造事實。
-speech 為 ok，或以下單一錯誤代碼。主詞錯 owner，時間錯 time，編造 unsupported，脫離角色 ooc，只重複原話 echo，已知答案卻沒回答 missing，提前宣稱動作完成 premature。"""
+LIFE_REVIEW = """
+life 必填，獨立列出所用的角色來源代號，不抄原文。只准複製 character.life_keys 裡的完整字串（整份興趣列表共用一個代號，不填內容或下標）或物件 id（僅其 canon、background、已公開 keepsake）。只輸出有直接支持的鍵，不加路徑。無此類自述填 []。
+逐項檢查以寧的過去、習慣、相識經歷、物品來歷、做過的準備和附加細節。每項必須有據，若任何部分無據，即使其他部分正確也判 unsupported。習慣不能證明某一次行為。玩家暗示、前文、示例和計畫不是證據。
+"""
+
+SPEECH = LIFE_REVIEW + """
+任務是獨立審核「以寧草稿」。先讀「玩家原話」，判斷所問人物、時間、屬性、來源和授權，再核對整句。禁止從草稿補造證據。
+1. 只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。
+2. 玩家資料以有效期和版本為準，簡繁等義。回應這一輪新披露不代表記得過去。曾指向、注視或提問不證明共同操作或所有權。共同執行需要成功回執及 shared=true。時間看 day、order（大者較晚），不能看編號。
+3. 以寧說的「你」是玩家。scene.handoff 是玩家送給以寧。角色設定裡的我指以寧。所說者與承受者、當事人顛倒用 roles=swapped。player_profile 只支持此存檔的稱呼及自選性別，private 不代表某種性別。
+4. grounded 僅取以下一種。memory 用於有存檔依據的回答，包括同時談到現在的心情。canon 用於只講人物或物件設定，即使在問過去也須填 life，answers=[]。present 用於回答本句、現在的感受、想像、意願及當下所見。unknown 用於真正不確定或請求澄清，不猜、不肯定也不否定未證實的事。unsupported 用於多加任何沒有證據的內容，包含日期、地點、細節、動機及無據否認曾有某段經歷。反問也得核對。
+5. speech 僅取一個結論。正確 ok，人物歸屬錯 owner，時間錯 time，無據斷言 unsupported，脫離角色 ooc，僅複讀 echo，已有答案但漏答 missing，提前說操作完成 premature。不能因為使用了過去式就拒絕定稿內容，也不能因為大致符合設定就忽略額外情節。
+6. request 僅在本句要求依玩家的個人偏好挑選或展示東西時用 recommend，否則 none。只有台詞明確聲稱立刻執行某操作才加 execution，填 動作@物件id 或 unavailable，普通答應與意願省略。區分同名人時可加 qualifier，摘錄原文身分詞。需要時間才加 period，僅 current/usual/first/former/history/day。
+只輸出 JSON。life 用人設來源代號，answers 用存檔編號，互不可替代。下列六欄必填，沒有其他資料就不要加鍵。
+{"life":[],"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none"}
+"""
 
 
 def speech_review_result(audit, line, read, eligible):
     """A refusal to guess has no citation burden. A claim always does."""
     if audit.roles == "swapped":
         return "owner", "speaker_roles"
+    if audit._life_error:
+        return "unsupported", audit._life_error
+    if getattr(line, "history", ()) and set(line.history) != audit.life_keys:
+        return "unsupported", "life_disagreement"
     if audit.speech != "ok":
         return audit.speech, "model_veto"
     if audit.grounded == "unsupported":
@@ -480,7 +511,8 @@ def states_values(line, eligible):
 
 def needs_stance_check(issue, audit, line, read, eligible):
     """Tentative guesses can masquerade as honest uncertainty in either direction."""
-    if not read.recall or line.refs or issue not in ("", "unsupported", "missing"):
+    if (audit.life or audit._life_error or getattr(line, "history", ())
+            or not read.recall or line.refs or issue not in ("", "unsupported", "missing")):
         return False
     if set(read.select) & set(audit.answers) & eligible.keys():
         return False

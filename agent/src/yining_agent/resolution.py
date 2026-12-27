@@ -11,10 +11,15 @@ from .memory.ledger import slot
 
 def authored_answer(scene, read, review, line, scope):
     """A discovery is not itself the source of the object's backstory."""
-    if (not review or not review.scene_id or not line or scope.required or scope.clarify
+    if (not review or not line or scope.required or scope.clarify
             or read.who != "question" or read.action != "none" or line.task or line.refs
             or review.answers or review.request != "none" or review.execution
             or review.speech != "ok" or review.roles != "aligned" or review.grounded != "present"):
+        return False
+    if getattr(review, "_authored", False):
+        return bool(review.life_keys and (not getattr(line, "history", None)
+                    or set(line.history) == review.life_keys))
+    if not review.scene_id:
         return False
     span = review.scene_span.strip()
     if len(span) < 6:

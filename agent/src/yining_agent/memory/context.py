@@ -140,6 +140,25 @@ def property_window(ordered, groups, query, limit=36):
     return list(anchors.values())[:limit]
 
 
+def related_sources(chosen, events, limit=8):
+    """Expand one hop within the already consented and verified event set."""
+    visible = {row.id: row for row, _ in events}
+    seen = {row.id for row in chosen}
+    extra = []
+    for child in chosen:
+        if child.id not in visible:
+            continue
+        for key in child.related_event_ids:
+            parent = visible.get(key)
+            if parent is None or key in seen or parent.day > child.day:
+                continue
+            extra.append(parent)
+            seen.add(key)
+            if len(extra) >= limit:
+                return extra
+    return extra
+
+
 def directory(db, profile, rows, query, day, consent, now):
     visible = [m for m in rows if m.status in ("active", "superseded")
                and m.valid_from <= now and (not m.expires_at or m.expires_at > now)
@@ -191,15 +210,24 @@ def directory(db, profile, rows, query, day, consent, now):
     ranked = weighted(query, pending, sources=info)
     chosen.extend([m for m in ranked if m not in anchors][:8 - sum(map(bool, anchors))])
     chosen.extend(weighted(query, [m for m, _ in events if m.id not in pending_ids], sources=info)[:8])
+    if consent:
+        chosen.extend(related_sources(chosen, events))
     # Handles are relevance-ranked. Supply chronological order independently
     # for questions such as "what happened last?" even on clock rollbacks.
     order = {row.id: i for i, row in enumerate(reversed(visible), start=1)
              if row.kind in ("episode", "relationship")}
     handles = {f"e{i}": r for i, r in enumerate(chosen)}
+    event_handles = {row.id: key for key, row in handles.items() if row.id in info}
     evidence = {}
     for handle, row in handles.items():
         if row.id in info:
             evidence[handle] = dict(info[row.id], order=order[row.id])
+            if consent:
+                parents = [event_handles[key] for key in row.related_event_ids
+                           if key in event_handles and key != row.id
+                           and order[key] < order[row.id]]
+                if parents:
+                    evidence[handle]["parents"] = list(dict.fromkeys(parents))
             continue
         data = dict(day=row.day or days.get((row.session_id, row.turn_id), 0), status=row.status)
         if row.expires_at:

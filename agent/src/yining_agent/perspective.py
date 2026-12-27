@@ -1,4 +1,5 @@
 """Preserve the speaker on each channel without changing anyone's quotation."""
+from . import life_history
 from .contracts import CATALOG
 from .memory.ledger import identity
 from .memory.proofs import source_units
@@ -124,7 +125,7 @@ def actor(packet):
     if room["senses"].get("focus") != "comic" and not room["senses"].get("page"):
         room.pop("comic", None)
     author = packet["character"]
-    result = dict(character={k: v for k, v in author.items() if v and k not in ("past", "anchor")},
+    result = dict(character=life_history.character(author),
                   scene=room, state=packet["state"], continuity=packet["continuity"],
                   evidence=views(packet["evidence"]), avoid_phrasing=packet["avoid_phrasing"],
                   earlier_player_quotes=packet["earlier"], dialogue=dialogue(packet["recent"]))
@@ -172,7 +173,7 @@ def speech_review(base, line):
     card = base["character"]
     scene = base["scene"]
     fields = ("day", "source", "senses", "pointing", "objects", "told", "comic", "handoff")
-    return dict(player_profile=base.get("player_profile", {}), character={k: card[k] for k in ("identity", "voice", "limits", "bio", "interests")},
+    return dict(player_profile=base.get("player_profile", {}), character=life_history.character(card, critic=True),
                 scene={k: scene[k] for k in fields if k in scene},
                 dialogue=dialogue(base["recent"][-2:]), evidence=views(base["evidence"]),
                 玩家原話=base["player"], 以寧草稿=line)

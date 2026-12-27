@@ -3,18 +3,22 @@
 The performance is a draft. Only InputLane can authorize writes or actions.
 An incomplete packet can still use the separate, constrained delivery path.
 """
+import asyncio
 import json
+from time import perf_counter
 from dataclasses import dataclass
 
-from pydantic import StrictBool
+from pydantic import Field, StrictBool
 
 from . import acting, adjudication, episodes, interpret, perspective, semantic, working
 from .story import norm
-from .review_stream import ReviewStream
+from .review_stream import ReviewStream, projection
+from .stream_audit import ClosedFields
 
 
 class Delivery(acting.Performance):
     task: str = ""
+    history: list[str] = Field(default_factory=list, max_length=5)
 
 
 class PassiveCheck(adjudication.SpeechAudit):
@@ -115,40 +119,65 @@ class JointStream(ReviewStream):
     No partial text can reach playback or mutate state.
     """
 
-    def __init__(self, review, overlap):
-        super().__init__(review.fields, review.check, aliases=review.aliases, observe=self._observe)
+    def __init__(self, review, overlap, *, start_audit=None, reset_audit=None, trace=None):
+        super().__init__(review.fields, review.check, aliases=review.aliases)
         self.overlap = overlap
+        self.start_audit = start_audit
+        self.reset_audit = reset_audit
+        self.trace = trace if trace is not None else {}
         self.line = None
+        self.standalone = False
 
     def _observe(self, data):
-        if not self.overlap:
-            return True
-        if not self.overlap.observe_reading(data):
-            return False
-        raw = data.get("delivery")
-        return isinstance(raw, dict) and self.overlap.observe_voice(raw)
+        if self.overlap and self.overlap.observe_reading(data):
+            raw = data.get("delivery")
+            if isinstance(raw, dict):
+                self.overlap.observe_voice(raw)
 
-    def _offer(self, text):
+    def _prefix(self, row):
+        self._observe(row)
+        raw = row.get("delivery")
+        if (not self.standalone and self.start_audit and isinstance(raw, dict)
+                and perspective.SPEECH_FIELDS <= raw.keys()):
+            # This check receives no partial emotion or action fields. Once
+            # started the independent input audit is mandatory for this turn.
+            draft = delivery({"tone": "gentle", "strength": .5, "gaze": "player", **raw})
+            if draft:
+                self.start_audit(draft)
+                self.standalone = True
+        if not {"who", "event", "confidence", "recall", "appraisal", "feeling", "reliability"} <= row.keys():
+            return
+        if not ("new_facts" in row or "facts" in row):
+            return
         try:
-            row = json.loads(text + "}")
-            if not isinstance(row, dict):
-                return
-            self._observe(row)
-            if (not row.get("new_facts") and not row.get("facts")
-                    and row.get("event", "none") == row.get("action", "none") == "none"):
-                return
-            if "plan" not in row or "page" not in row or "action" not in row or "target" not in row:
-                return
-            # Convert compact vectors to named, bounded axes before starting
-            # the independent audit. Do not speculate on optional plan fields.
             checked = episodes.decode(json.dumps(row), {})
-            super()._offer(checked.model_dump_json()[:-1])
         except ValueError:
             return
+        if self.task is None and (self.standalone or checked.facts or checked.event != "none" or checked.action != "none"):
+            # A later change to a defaulted field invalidates the speculative vote.
+            # resolve compares every field of the normalized audit projection.
+            self.early = projection(checked.model_dump(mode="json"), self.fields)
+            self.task = asyncio.create_task(self.check(self.early))
 
     async def consume(self, pieces):
         self.line = None
-        raw = await super().consume(pieces)
+        started = perf_counter()
+        fields = ClosedFields(self._prefix)
+        raw = ""
+        count = 0
+        async for part in pieces:
+            if not part:
+                continue
+            count += 1
+            if count == 1:
+                self.trace["first_content_ms"] = round((perf_counter() - started) * 1000, 2)
+            start = len(raw)
+            raw += part
+            # A complete response in one packet has no remaining generation
+            # to overlap. Keep its normal combined read-only audit available.
+            if count > 1 or not raw.rstrip().endswith("}"):
+                fields.feed(raw, start)
+        self.trace["stream_chunks"] = count
         data = json.loads(raw)
         if isinstance(data, dict):
             self.line = delivery(data.get("delivery"))
@@ -157,7 +186,9 @@ class JointStream(ReviewStream):
 
     async def discard_partial(self):
         await super().discard_partial()
+        if self.reset_audit:
+            await self.reset_audit()
         self.line = None
-        self.observe = self._observe
+        self.standalone = False
         if self.overlap:
             self.overlap.reset()

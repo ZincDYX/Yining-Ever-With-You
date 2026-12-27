@@ -30,7 +30,7 @@ def test_joint_passive_includes_blind_source_check_and_cannot_grant_side_effects
             calls.append(msg)
             if msg.startswith(episodes.BOUNDARY + adjudication.SPEECH):
                 return json.dumps(dict(roles="aligned", grounded="present", speech="ok",
-                                       answers=[], passive=True, coherent=True))
+                                       answers=[], life=[], passive=True, coherent=True))
             return await send(job)
 
         model._complete = complete
@@ -121,7 +121,7 @@ def test_incoherent_social_draft_is_regenerated_after_independent_input_check():
         async def review(job):
             if job["messages"][0]["content"].endswith(PASSIVE):
                 return json.dumps(dict(roles="aligned", grounded="present", speech="ok",
-                                       answers=[], passive=True, coherent=False))
+                                       answers=[], life=[], passive=True, coherent=False))
             return await send(job)
 
         model._complete = review
