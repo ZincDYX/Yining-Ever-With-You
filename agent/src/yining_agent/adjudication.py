@@ -151,6 +151,7 @@ class InputAudit(Observation):
 FACT_BINDINGS = """
 只核對本輪 player 直接肯定的、可長期保存的生活資料。properties 每項提供屬性和值，不提供候選人物。
 找出每個值是誰的哪一項資料。玩家可以直接陳述別人的資料。不准把其他人的資料推給玩家，頻率也不等於最喜愛。
+已發生的生活經歷可用活動或事物原詞作值，須同一分句明確陳述當事人與進展，屬性摘要不能增加原話沒有的細節。
 只核准屬性和值都正確的項目。主人必須逐字摘自原文，身分和名字要完整。每項填五個欄位：
 [資料索引整數, 主人原文, 值所在分句的 u 編號, 主人所在分句的 u 編號, 是否玩家本人的資料]。
 主詞和值在同一分句時兩個編號相同。後句若明確省去前句的主語，取緊鄰前句的同一主人。玩家自己做物件並選擇某項屬性時，須看屬性欄是否已含物件名。
@@ -315,6 +316,8 @@ promise_target 只在 event 為 promise 時按玩家原話獨立識別未來約�
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
 明確點名一件眼前實物、請求當下操作時，preference_request 是 unknown，action 核對當前指令；不能沿用任何舊輪的許可或否定。只有本句明確拒絕才視為拒絕。
 索引從 0 開始。approved 只填原話支持的 candidate.facts 的整數索引陣列。逐項核對屬性、值、歸屬、時效、否定與版本。即使有多人也逐條核對，不用整句的主角代替每條事實的主人。
+experience 核對當事人、生活經歷及結果。value 是同一分句中的主題原詞，attribute 是檢索摘要，不能添寫細節。僅核准能單獨理解的直接陳述，填寫 citations 和 subjects，本人親述須填 direct。假設、轉述引語、請求及未實現的計畫不核准。
+proposal 單獨核對玩家是否直接邀請以寧未來一起參與某項明確活動。未確認邀請可用問句，event=none，不能授權當下動作。只核准能獨立理解的原文，拒絕追問、個人計畫、轉述、假設、當下操作。核准時必填 approved 和 direct，citations 填實際邀請的分句，subjects 固定「我」代表玩家，即使省略主語。
 每個核准項提供 subjects（原文中具體主人）與 citations（source_units 中同時含有原主人和完整值的 u 編號）。例格式 {"approved":[0,1],"subjects":{"0":"我","1":"同事"},"citations":{"0":"u0","1":"u1"},"direct":[0]}。索引與 u 編號彼此獨立。禁止用另一子句的值配對。direct 只列玩家親自直接陳述自己事實的索引。轉述、引語中的我、假設、替別人做事均不算。
 唯一例外是同一句逗號後省略了相同的主詞。逐項獨立確認兩個分句確實是同一人、前句明寫主人、緊接的後句只有該人的動作或屬性。此時 citations 仍填含值的後句編號，另填 antecedents（該事實索引對應前句編號），兩者都只填 source_units 中的 u 字串，禁止填另一項事實的索引。subjects 填前句主人，玩家本人也要列入 direct。不要把主人和另一人的值拼接。換人、指代不明、轉述、否定、假設、引用一律不核准。不要同時填 spans。值前置而主人在後時才用 spans 填連續原文。
 temporary 依原話獨立核對時效，只有明確短期選擇才以從 0 開始的索引字串為鍵，值逐字複製同時包含時效限定與選擇值的連續原句。長期偏好或更正不填。
@@ -333,6 +336,8 @@ life 必填，獨立列出所用的角色來源代號，不抄原文。只准複
 
 SPEECH = LIFE_REVIEW + """
 任務是獨立審核「以寧草稿」。先讀「玩家原話」，判斷所問人物、時間、屬性、來源和授權，再核對整句。禁止從草稿補造證據。
+dialogue 中有明確說話人。本次約會中接續先前的聊天時，可用「玩家」原話核對玩家剛說過的話，屬 present。這只證明說過，不證明發生過，不能用來回答跨約會回憶、佐證以寧的生活史、物品操作或覆蓋有效的存檔。以寧自己的台詞不能作證。
+每個分句獨立核對行為方向。先判斷哪一方的行為影響了另一方，再看以寧台詞中各動詞的主體和對象是否一致。即使最後一句正確，只要中間有主客體倒置也填 swapped。
 1. 回應玩家剛陳述的事或答應眼前的邀請，grounded=present，不用 answers 或 life。提到東西的名字不代表講它的來歷。current_facts 如有資料，是本輪已核對的原話。對玩家自己的長期習慣作出回應，不是以寧自述，personal 不填 history 或 invented。不能把一方的習慣算給另一方。玩家只說了物件名稱或設計，不能補充它實際的外觀、感官經歷或所有權。資料主體是物件時，只能回答記錄裡該物件的屬性。
 answers 只能填本次 evidence 裡存在的編號。evidence 為空時 answers=[]。角色資料與物品的來源只填 life，單一事實選最直接的代號。角色資料能回答一部分、其餘坦言不確定時，grounded=canon，不把不確定本身當無據斷言。
 只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。state 只支持此刻的主觀感受，不能證明事情發生。parents 是已核實的事件關聯，可用原事件的原話解釋後續指代。acknowledged 只表示已有回應，不代表情緒復原、和好或原話失效。
@@ -342,12 +347,14 @@ answers 只能填本次 evidence 裡存在的編號。evidence 為空時 answers
 5. speech 僅取一個結論。正確 ok，人物歸屬錯 owner，時間錯 time，無據斷言 unsupported，脫離角色 ooc，僅複讀 echo，已有答案但漏答 missing，提前說操作完成 premature。不能因為使用了過去式就拒絕定稿內容，也不能因為大致符合設定就忽略額外情節。
 6. request 僅在本句要求依玩家的個人偏好挑選或展示東西時用 recommend，否則 none。只有台詞明確聲稱立刻執行某操作才加 execution，填 動作@物件id 或 unavailable，普通答應與意願省略。區分同名人時可加 qualifier，摘錄原文身分詞。需要時間才加 period，僅 current/usual/first/former/history/day。
 先逐項辨認玩家要問什麼。漏答任何一項，即使已答的事實完全正確也必須判 missing。心情和回憶分開檢查。共同操作與聽玩家陳述的關係事件，只看存檔或本輪原話。以寧就此表達主觀感受用 personal=current、life=[]，不算自述生活史。只有行為或狀態實際發生才能說發生過，不以當下心情臆造今天的經歷。
+experience=true 的事只能按 source 原話核對當事人、進展與時間。玩家曾告知的經歷不證明以寧親歷，也不等於 Unity 已操作。
+proposal=true 可作為玩家曾提出邀請的記憶證據。只按 source 核對活動，沒有其他證據就說答應、承諾、完成或現在應執行，判 unsupported。
 只輸出 JSON。life 用人設來源代號，answers 用存檔編號，互不可替代。下列七欄必填，沒有其他資料就不要加鍵。
 {"personal":"none","life":[],"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none"}
 """
 
 
-def speech_review_result(audit, line, read, eligible, *, parent=""):
+def speech_review_result(audit, line, read, eligible, *, parent="", initiative=False):
     """A refusal to guess has no citation burden. A claim always does."""
     if audit.roles == "swapped":
         return "owner", "speaker_roles"
@@ -376,6 +383,14 @@ def speech_review_result(audit, line, read, eligible, *, parent=""):
         if (read.recall or getattr(read, "action", "") == "recommend" or audit.request == "recommend") and not states_values(line, eligible):
             return "unsupported", "literal_not_supported"
     elif read.recall or line.refs:
+        # There is no player question selecting a record on an autonomous
+        # turn. A present-tense follow-up may still cite a reported topic.
+        # Both actor and independent reviewer must select exactly that report.
+        if (initiative and not read.recall and not read.select and line.refs
+                and set(audit.answers) == set(line.refs) and audit.grounded == "present"
+                and not audit.execution and not audit.life and audit.request == "none"
+                and all(reported_topic(eligible.get(key, {}), line.speech) for key in line.refs)):
+            return "", ""
         # A reaction can cite the event to which it responds. Do not
         # reinterpret a verified link as a claim of a separate experience.
         if (parent and line.refs == [parent] and eligible.get(parent, {}).get("event")
@@ -400,6 +415,13 @@ def speech_review_result(audit, line, read, eligible, *, parent=""):
 
 def speech_issue(audit, line, read, eligible):
     return speech_review_result(audit, line, read, eligible)[0]
+
+
+def reported_topic(record, speech):
+    if not (record.get("experience") or record.get("proposal")):
+        return False
+    topic = record.get("topic", "")
+    return bool(topic and locate(topic, record.get("source", "")) and locate(topic, speech))
 
 
 def explicit_answer(record, speech):

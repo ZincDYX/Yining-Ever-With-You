@@ -64,6 +64,35 @@ def source_units(text):
     return {f"u{i}": part for i, part in enumerate(s for s in units if s)}
 
 
+def outside_event(part, event_quote):
+    """A shorter quotation reserves its containing source unit and vice versa."""
+    if not event_quote:
+        return True
+    part = folded(part.strip())
+    units = source_units(folded(event_quote))
+    return bool(part and units) and all(part not in unit and unit not in part for unit in units.values())
+
+
+def experience_excerpt(index, claims, proof, verdict, text):
+    """Only preserve a self-contained, independently cited report.
+
+    A reviewer can authorize a property across clauses with an antecedent.
+    That would make a stored excerpt ambiguous without storing extra speech.
+    A second fact in the same clause could also survive deletion of its row.
+    """
+    ref = proof.citation
+    if (not proof.verified or not ref or str(index) in verdict.antecedents
+            or index not in verdict.approved or (proof.owner == "我" and index not in verdict.direct)):
+        return ""
+    clause = source_units(text).get(ref, "")
+    if not clause or len(clause) > 120 or text.count(clause) != 1:
+        return ""
+    if any(i != index and (verdict.citations.get(str(i)) == ref or locate(other.value, clause))
+           for i, other in enumerate(claims)):
+        return ""
+    return clause
+
+
 def needs_sentence_proof(claims, text):
     """Select a review format, never a write. Require independent whole-source approval."""
     if (len(claims) != 1 or len(text) > 160 or re.search(r'[「」『』“”":：]', text)
@@ -110,6 +139,15 @@ def _indexed(index, item, candidates, verdict, text):
     # Citations are local to the same turn and the same fact index.
     if not clause or verdict.whole_source or key in verdict.spans:
         return Support("", False, "invalid_citation")
+    if item.domain == "proposal":
+        # The speaker of a direct invitation is the player, including when
+        # an explicit pronoun is omitted. Never infer this from the topic.
+        literal = locate(item.value, clause)
+        if (item.subject == verdict.subjects.get(key) == "我" and index in verdict.direct
+                and index in verdict.approved and key not in verdict.antecedents and literal
+                and folded(clause).count(folded(literal)) == 1):
+            return Support("我", True, citation=ref)
+        return Support("", False, "unconfirmed_invitation")
     owner_clause = clause
     if key in getattr(verdict, "antecedents", {}):
         prior = verdict.antecedents[key]

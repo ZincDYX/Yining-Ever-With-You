@@ -55,6 +55,36 @@ def test_bad_anchor_does_not_silently_shrink_the_reviewed_question_set():
         )), context=dict(player="那本书呢？还想看吗？"))
 
 
+@pytest.mark.parametrize("parts,premise,expected", [
+    ([("memory", "我的计划")], "", "other"),
+    ([("feeling", "你的想法"), ("memory", "我的计划")], "", "other"),
+    ([("memory", "我的计划")], "你小时候", "biography"),
+    ([("memory", "我的计划"), ("setting", "你小时候")], "", "biography"),
+    ([("memory", "不存在")], "", "biography"),
+])
+def test_question_parts_resolve_topic_only_with_full_coverage(parts, premise, expected):
+    vote = SourceScope(owner="unclear", presentation="unspecified", questions=parts,
+                       question="biography", premise=premise)
+    assert vote.grounded("我问的是你的想法和我的计划，还是你小时候？").question == expected
+
+
+def test_follow_up_can_see_confirmed_dialogue_without_reusing_its_authority(monkeypatch):
+    turns = [dict(player="已经离开近期窗口", yining="不会提供。"),
+             dict(player="把茶给我。", yining="好啊。", cut=True),
+             dict(player="我有点难过。", yining="我也有点。", outcomes=["not a source"])]
+
+    async def inspect(judge, prompt, view, schema, *args):
+        assert view["topic"] == [["玩家", "我有点难过。"], ["以寧", "我也有点。"]]
+        assert all("难过" not in part for part in view["source_units"].values())
+        return schema(owner="player", owner_words="我", presentation="unspecified",
+                      questions=[("feeling", "你呢")], disclosures=["u8"])
+
+    monkeypatch.setattr(episode_flow, "audit", inspect)
+    result = asyncio.run(episode_flow.read_source(None, "你呢？", {}, turns))
+    assert result.questions == [("feeling", "你呢")]
+    assert result.disclosures == [] and result.owner == "unclear"
+
+
 @pytest.mark.parametrize("recovered", [False, True])
 def test_failed_question_read_has_one_restricted_retry_without_action_permission(monkeypatch, recovered):
     calls = []

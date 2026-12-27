@@ -82,6 +82,41 @@ def project(tasks, day, objects=()):
             for key, t in tasks.items()}
 
 
+def attention(book):
+    """Point into the same eligible records as the speaker and critic. No new facts."""
+    cues = dict(unresolved=[], commitments=[], life=[], shared=[])
+    for key in book.eligible("current", 0):
+        row = book.evidence[key]
+        if row.get("event") and row.get("status") in ("unresolved", "open"):
+            cues["unresolved" if row["status"] == "unresolved" else "commitments"].append(key)
+        elif row.get("action") and row.get("shared"):
+            cues["shared"].append(key)
+        elif row.get("proposal"):
+            cues.setdefault("invitations", []).append(key)
+        elif row.get("experience") or row.get("value") and row.get("subject"):
+            cues["life"].append(key)
+    # Choose by recency within each channel, not by the number of observations
+    # in the room. A list of handles never licenses an invented source quote.
+    def recent(key):
+        item = book.evidence[key]
+        return item.get("day", 0), item.get("order", 0)
+
+    return {kind: sorted(keys, key=recent, reverse=True)[:3] for kind, keys in cues.items() if keys}
+
+
+def initiative(mind, goals, opportunities):
+    """Give the performer a reviewed intention, never the raw reader proposal."""
+    if not mind or mind.progress == "none":
+        return {}
+    if mind.progress == "propose":
+        return dict(progress="propose", intent=mind.initiative, due=mind.deadline,
+                    opportunity=mind.opportunity, requires=mind.plan_execution)
+    key = next((k for k, goal in goals.items() if goal.source == mind.task_ref), None)
+    if not key or mind.progress == "pursue" and not opportunities[key]["available"]:
+        return {}
+    return dict(progress=mind.progress, task=key)
+
+
 def events(rows, consent):
     """One provenance projection for writer, interpreter and judge, including old saves."""
     impressions = {(r.session_id, r.turn_id): r.perspective for r in rows if r.perspective}

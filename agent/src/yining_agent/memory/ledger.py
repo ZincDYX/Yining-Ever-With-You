@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from .anchors import folded
-from .facts import identity, owner_candidates, owner_key
+from .facts import EXPERIENCE, PROPOSAL, identity, owner_candidates, owner_key
 from .models import Binding, MemoryRecord, POLICY
 from .statements import normalize
 from .store import _id, _write
@@ -18,6 +18,8 @@ class Assertion:
     operation: str
     previous: str = ""
     category: str = ""
+    excerpt: str = ""
+    proposal: bool = False
 
 
 def slot(record):
@@ -27,6 +29,8 @@ def slot(record):
 def timeline_key(record):
     # Older saves assigned different random slots to a temporary value and
     # its baseline. Use their exact typed coordinates without rewriting saves.
+    if record.source_kind in (EXPERIENCE, PROPOSAL) and record.binding:
+        return record.source_kind, record.binding.entity, slot(record)
     if record.kind == "note" and record.binding:
         return record.binding.entity, folded(normalize(record.binding.attribute))
     return slot(record)
@@ -53,7 +57,27 @@ def apply(store, db, req, fact, consent):
     active = [m for m in rows if m.status == "active" and bool(m.expires_at) == temporary]
     prior = next((m for m in active if m.id == fact.previous), None)
     # A closed vocabulary is useful for consent-free, canonical preferences only.
-    if fact.category:
+    if fact.proposal and (not fact.excerpt or fact.subject != "我" or fact.operation != "add"):
+        return "CLARIFY"
+    if fact.excerpt:
+        # Each observation has its own timeline. Sharing a subject and a
+        # topic cannot merge two visits or retire an ordinary property.
+        if (fact.category or temporary or not consent or fact.excerpt not in req.input.text
+                or fact.literal not in fact.excerpt or not fact.proposal and fact.subject not in fact.excerpt):
+            return "CLARIFY"
+        source_kind = PROPOSAL if fact.proposal else EXPERIENCE
+        occurrences = [m for m in active if m.source_kind == source_kind and m.binding
+                       and m.binding.entity == entity]
+        if fact.operation == "add":
+            if any(m.content == fact.excerpt and m.day == req.date_number for m in occurrences):
+                return "NO_OP"
+            matches, key = [], "event_" + _id()
+        elif (fact.operation == "correct" and prior in occurrences
+              and folded(normalize(prior.binding.literal)) == folded(normalize(fact.literal))):
+            matches, key = [prior], slot(prior)
+        else:
+            return "CLARIFY"
+    elif fact.category:
         if subject != "我" or fact.literal not in POLICY.values.get(fact.category, []):
             return "CLARIFY"
         key = fact.category
@@ -74,13 +98,15 @@ def apply(store, db, req, fact, consent):
     if len(matches) > 1:
         return "CLARIFY"
     old = matches[0] if matches else None
-    if old and not temporary and (old.binding.literal if old.binding else old.value) == fact.literal:
+    if old and fact.excerpt and old.content == fact.excerpt:
+        return "NO_OP"
+    if old and not fact.excerpt and not temporary and (old.binding.literal if old.binding else old.value) == fact.literal:
         return "NO_OP"
     if old and fact.operation == "add":
         return "CLARIFY"
     if fact.operation == "correct" and not old:
         return "CLARIFY"
-    attribute = old.binding.attribute if old and old.binding else fact.attribute
+    attribute = old.binding.attribute if old and old.binding and not fact.excerpt else fact.attribute
     revision = "ADD"
     if old:
         correction = fact.operation == "correct"
@@ -97,10 +123,11 @@ def apply(store, db, req, fact, consent):
     # and source coordinates so editing a sibling cannot leak the old value.
     record = MemoryRecord(id=_id(), profile_id=profile, session_id=req.session_id, turn_id=req.turn_id,
                           kind="preference" if fact.category else "note", key=key, value=fact.literal,
-                          content=f"{fact.subject} · {attribute} · {fact.literal}",
+                          content=fact.excerpt or f"{fact.subject} · {attribute} · {fact.literal}",
                           binding=binding, day=req.date_number, created_at=now, updated_at=now,
                           source_ref=req.turn_id, valid_from=now, importance=.8, confidence=.95,
-                          source_kind="attributed_user_statement", supersedes_id=old.id if old else None,
+                          source_kind=source_kind if fact.excerpt else "attributed_user_statement",
+                          supersedes_id=old.id if old else None,
                           expires_at=now + timedelta(seconds=store.policy.temporary_seconds) if temporary else None)
     _write(db, record, revision, req.session_id, req.turn_id)
     return revision
@@ -125,6 +152,7 @@ def valid_ids(groups, period, day=0):
         older = [m for m in versions if m.status == "superseded"]
         if period == "day":
             result = [m for m in versions if m.day and m.day <= day and not m.expires_at
+                      and (m.source_kind not in (EXPERIENCE, PROPOSAL) or m.day == day)
                       and (m.binding and (m.binding.until is None or m.binding.until > day)
                            or not m.binding and m.status == "active")]
         elif period == "first":

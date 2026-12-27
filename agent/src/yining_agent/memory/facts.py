@@ -12,7 +12,14 @@ class Claim(NamedTuple):
     value: str
     operation: Literal["add", "update", "correct", "temporary"]
     previous: str
-    domain: Literal["drink", "music", "book", "attribute"] = "attribute"
+    domain: Literal["drink", "music", "book", "attribute", "experience", "proposal"] = "attribute"
+
+
+# Use the existing v2 note envelope: a semantic index in the binding, a
+# literal topic in entry.value, and one player-authored source in content.
+# An event reported in conversation is never a Unity execution receipt.
+EXPERIENCE = "reported_experience"
+PROPOSAL = "proposed_activity"
 
 
 def identity(text):
@@ -42,10 +49,21 @@ def unique_owner(rows, span):
     return next(iter(matches)) if len(matches) == 1 else None
 
 
+def report_of(subject, topic, excerpt, proposal=False):
+    """Both immediate repairs and later recall must use the same source."""
+    if proposal:
+        return dict(subject=subject, proposal=True, topic=topic, source=excerpt)
+    return dict(subject=subject, experience=True, topic=topic, source=excerpt)
+
+
 def property_of(record):
     """One read path for old preference records, edited values and attributed notes."""
     if record.binding:
         b = record.binding
+        if record.source_kind in (EXPERIENCE, PROPOSAL):
+            # The label was proposed for retrieval. It is not evidence and
+            # must never substantiate the model's own paraphrase.
+            return report_of(b.subject, b.literal, record.content, record.source_kind == PROPOSAL)
         return dict(subject=b.subject, attribute=record.entry.attribute, value=record.entry.value, until=b.until)
     if record.kind == "preference":
         return dict(subject="我", attribute=record.entry.attribute, value=record.entry.value, until=None)

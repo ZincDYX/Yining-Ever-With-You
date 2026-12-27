@@ -219,6 +219,7 @@ def test_independent_disclosure_flag_can_only_ask_for_reextraction():
         model.source_vote = dict(owner="unclear", presentation="unspecified", disclosures=["u0"])
         trace, _, _ = ask(client, model, "今天做了一件新東西。")
         assert trace["source_gap"] and trace["coverage_retry"] and not trace["fact_results"]
+        assert trace["overlapped_extraction"]
 
 
 @pytest.mark.parametrize("recall", [False, True])

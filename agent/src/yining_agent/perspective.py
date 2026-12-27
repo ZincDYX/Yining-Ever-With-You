@@ -1,6 +1,7 @@
 """Preserve the speaker on each channel without changing anyone's quotation."""
 from . import life_history
 from .contracts import CATALOG
+from .memory.facts import report_of
 from .memory.ledger import identity
 from .memory.proofs import source_units
 
@@ -22,6 +23,10 @@ def views(evidence):
         item = dict(data)
         item.pop("owner", None)
         if "subject" in item:
+            if item.get("proposal"):
+                item["basis"] = "玩家當時發出的邀請原話。只證明提議，不證明答應、承諾、已完成或當下授權。"
+            if item.get("experience"):
+                item["basis"] = "玩家陳述的生活事件。source 是玩家原話，day 是告知日；不代表以寧在場。"
             if "value" in item and "action" not in item:
                 item["basis"] = "自述屬性，只證明值，不證明展示、目擊或交付"
                 if "valid_for" in item:
@@ -138,7 +143,24 @@ def focus_disclosure(correction, recent):
                  "不說動作，不作承諾，不用反問句。口語短句，refs=[]。")
 
 
-def response_context(base, read, decision):
+def social_context(base):
+    """A second attempt at conversation must not import new assertions.
+
+    Use a positive list. Removing only evidence leaves a second copy of
+    authored lore in the actor card and repair objective.
+    """
+    return dict(
+        player=base["player"], player_profile=base.get("player_profile", {}),
+        previous=base["previous"], avoid_phrasing=[],
+        character={k: v for k, v in base["character"].items() if k in ("voice", "address")},
+        state=base["state"], decision={"emotion": base["decision"]["emotion"]},
+        scene=dict(source=base["scene"]["source"], senses={}, objects=[]),
+        evidence={}, recent=[], earlier=[], continuity={}, delivery=[],
+        objective=dict(present_only=True),
+        revision="接住對方此刻的心情。只表達你現在的感受或意願，不把對方的猜想說成自己的習慣或經歷。")
+
+
+def response_context(base, read, decision, source=None):
     """Limit a fresh performance about a disclosure to verified current facts.
 
     A reappraisal may discard a draft. Recreating it from the original scene
@@ -149,14 +171,20 @@ def response_context(base, read, decision):
             or read.select or base["scene"]["source"] not in ("asr", "text")):
         return base
     event = decision.event and read.who == "self" and read.event == decision.event
+    if (source and source.question == "other" and not source.questions and not source.disclosures
+            and source.presentation != "show" and not source.premise and not decision.event
+            and not decision.accepted and not decision.parent and not decision.links
+            and not read.facts and read.event == "none" and not base["scene"].get("pointing")):
+        return social_context(base)
     if not event and (decision.event or read.event != "none" or not decision.accepted):
         return base
-    facts = [dict(subject=owner_name(f.subject), attribute=f.attribute, value=f.literal,
+    facts = [report_of(owner_name(f.subject), f.literal, f.excerpt, f.proposal) if f.excerpt else
+             dict(subject=owner_name(f.subject), attribute=f.attribute, value=f.literal,
                   operation=f.operation) for f in decision.accepted]
     voice = {k: v for k, v in base["character"].items() if k in ("voice", "address")}
     context = dict(base, character=voice, current_facts=facts, scene=dict(
         source=base["scene"]["source"], senses={}, objects=[]),
-        earlier=[], recent=[], continuity={}, evidence={}, delivery=[])
+        earlier=[], recent=[], continuity={}, evidence={}, delivery=[], avoid_phrasing=[])
     if event:
         # A relationship disclosure can have an addressee without being a
         # question about their life. Do not reintroduce a previous premise.
@@ -286,6 +314,8 @@ def speech_review(base, line):
     fields = ("day", "source", "senses", "pointing", "objects", "told", "comic", "handoff")
     return dict(player_profile=base.get("player_profile", {}), character=life_history.character(card, critic=True),
                 scene={k: scene[k] for k in fields if k in scene},
-                dialogue=dialogue(base["recent"][-2:]), evidence=views(base["evidence"]),
+                # WorkingSet already bounds this to 12 turns / 2700 units.
+                # Keep the same role-labelled dialogue the performer saw.
+                dialogue=dialogue(base["recent"]), evidence=views(base["evidence"]),
                 state=base.get("state", {}), current_facts=base.get("current_facts", []),
                 玩家原話=base["player"], 以寧草稿=line)

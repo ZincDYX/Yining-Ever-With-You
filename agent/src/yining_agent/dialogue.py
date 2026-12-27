@@ -277,6 +277,7 @@ class Dialogue:
         from . import episode_flow
         confirmed = episode_flow.Confirmed()
         use_episodes = self.uses_episodes() and req.world.senses is not None
+        unattended = use_episodes and req.input.source == "ambient" and not req.world.senses.handed
         task = asyncio.create_task(episode_flow.run(self, req, trace, confirmed) if use_episodes
                                    else self.draft(req, trace))
         core.pending[key] = task
@@ -291,14 +292,16 @@ class Dialogue:
             trace["error"] = error_code(exc)
             label = "fallback:" + trace["error"]
             proposal = say("這次沒能確認回答的內容，請再試一次。")
-            decision, candidates = confirmed.decision or semantic.Decision(), []
+            decision = semantic.Decision() if unattended else confirmed.decision or semantic.Decision()
+            candidates = []
         finally:
             core.pending.pop(key, None)
         with core.store.transaction() as db:
             check_pending(db, req)
             before = (core.psy.updater.initial(core.store.now()) if core.mode == "NoMemory"
                       else core.psy.state(db, req.profile_id))
-            if trace.get("isolated") or trace.get("response_only") or (trace["error"] and not confirmed.decision):
+            if (trace.get("isolated") or trace.get("response_only")
+                    or trace["error"] and (unattended or not confirmed.decision)):
                 op, state, expression = "NO_OP", before, core.psy.express(before)
             else:
                 dependencies = confirmed.evidence or candidates
@@ -322,6 +325,12 @@ class Dialogue:
                 # A rejected performance still commits independently verified input.
                 self.working.forget(req.profile_id)
             plan = present(req, proposal, expression, label)
+            if trace["error"] and unattended:
+                # No player input to retry. Keep the fallback provider and trace
+                # for diagnostics, without performing or remembering the draft.
+                trace["initiative_failure"] = True
+                plan.speech_before = ""
+                plan.initiative = "wait"
             if trace.get("confirmed_input") and trace.get("phase") == "input_only":
                 plan.confirmed_input = True
                 # Keep only the confirmed player's side in this session. A

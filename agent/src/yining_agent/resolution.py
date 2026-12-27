@@ -239,6 +239,18 @@ class EvidenceScope:
                 return line
         return line.model_copy(update={"refs": list(dict.fromkeys(review.answers))})
 
+    def can_unlink(self, read, source, line, vote):
+        """Only a stationary, non-factual reaction may be rechecked without references."""
+        if (not source or source.question != "other" or source.questions or source.premise
+                or source.presentation == "show" or read.recall or read.select or read.action != "none"):
+            return False
+        if (self.required or self.clarify or not line.refs or not set(line.refs) <= self.allowed.keys()
+                or line.history or line.task or line.move != "speak"
+                or line.movement != "stay" or line.gaze not in ("player", "away")):
+            return False
+        return (vote.grounded == "present" and vote.roles == "aligned" and vote.speech == "ok"
+                and not vote.answers and not vote.life and not vote.execution and vote.request == "none")
+
     def repair(self, selected):
         # Never broaden a failed identity match into a different person's facts.
         if self.clarify:

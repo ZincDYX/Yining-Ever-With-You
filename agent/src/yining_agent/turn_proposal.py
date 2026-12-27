@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from pydantic import Field, StrictBool, field_validator
 
-from . import acting, adjudication, episodes, interpret, perspective, semantic, working
+from . import acting, adjudication, episodes, interpret, perspective, reactions, semantic, working
 from .story import norm
 from .review_stream import ReviewStream, projection
 from .stream_audit import ClosedFields
@@ -122,7 +122,7 @@ class BoundTurn:
                    read.feeling._asdict() if mind and read.feeling else {},
                    f"{action.type}@{action.target_id}" if action else "",
                    tuple(read.select), bool(trace.get("incomplete_input")
-                   or any(c != "confirmed" for c in trace["claims"])), mind.goal if mind else "")
+                   or any(c not in ("confirmed", "relationship") for c in trace["claims"])), mind.goal if mind else "")
 
     def view(self):
         return dict(event=self.event, emotion=self.feeling, requested=self.action, selected=self.selected,
@@ -152,6 +152,8 @@ class JointStream(ReviewStream):
                 self.overlap.observe_voice(raw)
 
     def _prefix(self, row):
+        if "listen" in row:
+            reactions.offer(row["listen"], self.trace)
         self._observe(row)
         raw = row.get("delivery")
         if (not self.standalone and self.start_audit and isinstance(raw, dict)
@@ -199,6 +201,7 @@ class JointStream(ReviewStream):
         self.trace["stream_chunks"] = count
         data = json.loads(raw)
         if isinstance(data, dict):
+            reactions.offer(data.get("listen"), self.trace)
             self.line = delivery(data.get("delivery"))
             self._observe(data)
         return raw

@@ -31,7 +31,9 @@ FACTS_ONLY = """
 本次是補讀，僅輸出 {"who":"self","confidence":0.97,"new_facts":[]}，依 player 逐字核對主詞和值。
 先讀 source_units。對每個值，先在值所在分句查找直接被描述的人或物件名詞，不能只按整段發言人判斷。
 物件本身有名字或屬性時，取該分句中的物件名詞作 subject；若無直接證據，不能因前句提過某人就把物件的資料歸給那個人。
-只補齊本次原文的事實，保留正確的其他事實。不要填寫事件、行動、心理、計畫或台詞。"""
+具體生活經歷用 domain=experience。subject 取當事人，value 取同分句活動或事物的原詞，attribute 概括主題與進展。不要用改寫的句子作 value。
+直接邀以寧將來參與具體共同活動用 domain=proposal，subject 固定我，value 摘原文活動，attribute=共同活動提議，operation=add。不代表已確認或已執行。
+只補齊本次原文的事實，保留正確的其他事實。不要填寫關係事件、行動、心理、計畫或台詞。"""
 
 
 def supplement(read, raw):

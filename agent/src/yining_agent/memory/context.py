@@ -6,7 +6,7 @@ from math import log
 
 from .. import agenda, attribution
 from .anchors import folded
-from .facts import identity, owner_key, property_of
+from .facts import EXPERIENCE, PROPOSAL, identity, owner_key, property_of
 from .ledger import at, timelines, valid_ids
 from .retrieval import _tokens
 from .statements import normalize
@@ -19,6 +19,8 @@ def weighted(query, rows, *, sources=None):
     # A single input can describe several owners. Its full quotation belongs
     # to provenance, not to the search document of every sibling fact.
     def document(row):
+        if row.source_kind in (EXPERIENCE, PROPOSAL) and row.binding:
+            return row.content + " " + row.binding.attribute
         if row.binding:
             return row.content
         if sources is not None:
@@ -244,7 +246,8 @@ def directory(db, profile, rows, query, day, consent, now):
         claim = property_of(row)
         if claim:
             subject = claim["subject"]
-            data["valid_for"] = [period for period, ids in windows.items() if row.id in ids]
+            if not claim.get("experience") and not claim.get("proposal"):
+                data["valid_for"] = [period for period, ids in windows.items() if row.id in ids]
             data.update(claim, owner="玩家本人" if identity(subject) == "我" else identity(subject))
         else:
             data["source"] = attribution.described(row)

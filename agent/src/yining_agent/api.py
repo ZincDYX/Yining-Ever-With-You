@@ -268,7 +268,10 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     async def turn(body: TurnRequest, request: Request, core: Coordinator = Depends(game)) -> TurnPlan:
         if (request.headers.get("accept") == "application/x-ndjson" and getattr(selected, "output", "") == "live"
                 and mode in ("FullSystem", "NoMemory") and body.world.senses is not None and body.input.source in ("text", "asr")):
-            from .live import delivery
+            if request.headers.get("x-yining-reaction") == "1" and getattr(selected, "episodes", False):
+                from .reactions import delivery
+            else:
+                from .live import delivery
             plan, frames = await delivery(core, body)
             if frames is not None:
                 return StreamingResponse(frames, media_type="application/x-ndjson",

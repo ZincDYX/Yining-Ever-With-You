@@ -22,6 +22,39 @@ def _cue(text):
     return blake2s(_compact(text[:360]).encode(), digest_size=16).hexdigest()
 
 
+def _observed(req):
+    senses = getattr(getattr(req, "world", None), "senses", None)
+    if not senses:
+        return {}
+    return {name: getattr(senses, name) for name in ("seat", "focus", "held", "partner_held", "page")}
+
+
+def initiative_feedback(rows, req):
+    """Distinguish an unanswered approach from an interruption or a new observation.
+
+    Only the dialogue window contains words, and only confirmed receipts prove
+    delivery. A scheduled movement below is a decision, not a completed act.
+    """
+    current = _observed(req)
+    prior = rows[-1]["observed"] if rows else {}
+    changed = [k for k in current if k in prior and current[k] != prior[k]]
+    choices, feedback, later = [], {}, []
+    for row in reversed(rows):
+        if row["source"] != "ambient" or row["handoff"]:
+            channel = "handoff" if row["handoff"] else row["source"]
+            if channel not in later:
+                later.append(channel)
+            continue
+        if len(choices) < 3:
+            choices.append(row["choice"])
+        if not feedback and row["proposed"]:
+            status = "pending" if row["pending"] else "interrupted" if row["cut"] else "delivered"
+            feedback = dict(move=row["choice"]["move"], delivery=status, later_inputs=later[::-1])
+        if feedback and len(choices) == 3:
+            break
+    return dict(recent_choices=choices[::-1], last_spoken=feedback, changed=changed)
+
+
 def index_delivery(db, receipt, revision, player):
     """Index the existing plan only. No additional copy of the dialogue."""
     profile = receipt.profile_id
@@ -111,8 +144,13 @@ class WorkingSet:
             if semantic.PRIVATE.search(text) or semantic.INSTRUCTION.search(text):
                 return
             rows = self._entries(req)
+            senses = getattr(getattr(req, "world", None), "senses", None)
+            choice = dict(move=getattr(plan, "initiative", "speak"), movement=getattr(plan, "movement", "stay"))
+            if getattr(plan, "gaze", None):
+                choice["gaze"] = plan.gaze.target_id or plan.gaze.kind
             rows.append(dict(id=req.turn_id, player=text[:360], proposed=plan.speech_before,
                              said="", pending=bool(plan.speech_before), cut=False,
+                             observed=_observed(req), handoff=bool(senses and senses.handed), choice=choice,
                              tone=getattr(getattr(plan, "speech_style", None), "tone", ""),
                              thought=decision.mind, source=req.input.source))
             key = (req.session_id, req.date_number, ACTIVE.get()[0].revision)
@@ -230,7 +268,10 @@ class WorkingSet:
                     highlights.append(row["player"][:86])
             active = next((r["thought"] for r in reversed(rows) if r["thought"]), None)
             tones = [r["tone"] for r in rows if r["said"] and r["tone"] and not r["cut"]]
-            return dict(recent=turns[::-1], earlier=highlights[::-1], delivery=tones[-3:]), active
+            window = dict(recent=turns[::-1], earlier=highlights[::-1], delivery=tones[-3:])
+            if req.input.source == "ambient":
+                window["feedback"] = initiative_feedback(rows, req)
+            return window, active
 
 
 def reflection(db, store, req, decision, consent):
@@ -238,10 +279,18 @@ def reflection(db, store, req, decision, consent):
     mind = decision.mind
     if not mind:
         return
+    if (getattr(req.input, "source", None) == "ambient" and req.world.senses
+            and not req.world.senses.handed and not mind.beside
+            and not mind.intensity and not decision.event and mind.progress == "none"
+            and mind.page_choice == "none"):
+        # A poll without a change belongs in the session feedback, not in
+        # the limited window of persisted appraisals for the next visit.
+        return
     if not consent:
         mind = mind.model_copy(update=dict(belief="", goal="", open_question="", excerpt="",
                                            initiative="", opportunity="", task_ref="", plan_execution="", progress="none"))
-    if not mind.feeling and not decision.event and not mind.intensity and mind.page_choice == "none" and not mind.goal and not mind.belief:
+    if (not mind.feeling and not decision.event and not mind.intensity and mind.page_choice == "none"
+            and not mind.goal and not mind.belief and mind.progress == "none"):
         return
     now = store.now()
     parents = store.turn_records(db, req.profile_id, req.session_id, req.turn_id)

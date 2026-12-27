@@ -10,7 +10,8 @@ from .memory.proofs import source_units
 
 
 PROMPT = """
-你正在讀玩家對沈以寧說的一句話，這是一對一的對話，第二人稱通常指沈以寧本人，引述時才按引述裡的角色判斷。只閱讀 player，不猜答案。只輸出下列 JSON。
+你正在讀玩家對沈以寧說的一句話，這是一對一的對話，第二人稱通常指沈以寧本人，引述時才按引述裡的角色判斷。只判斷 player，不猜答案。只輸出下列 JSON。
+topic 如有只用於理解追問在談哪個話題。延續當下關係或感受的追問屬 other，不是個人傳記。topic 絕不可用於填入引文、歸屬、授權、問題的前提或新事實，全部只從 player 取。
 {"owner":"unclear","owner_words":"","presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":"","questions":[]}
 question 與 owner 分開。若問以寧自己的過去、個人習慣或人物經歷（含問題中預設的經歷）填 biography；問眼前物件的來歷或準備經過填 prop。玩家自身、兩人互動、現在感受、想像及其他都填 other。
 premise 僅用於 biography。若問法預先假設了以寧的某件往事，填這段前提的連續原文，否則留空。
@@ -21,8 +22,8 @@ third_party = 必須有獨立的第三個人作為所有者，明確寫出此人
 presentation 單獨判斷玩家是否授權當場操作。request_display 表示有，包含問句形式的邀請、一起操作、指出實物或挑選後展示。
 單純邀請一起查看某件物品時，聽者不是資料所有者，owner 填 unclear，question 填 other。若另外詢問來歷或經歷，一定要在 questions 逐項列出口頭問題。
 explicit_veto 僅限明說不要動手、撤回、否定或只要口頭回答，必須在 veto_words 抄出拒絕或限制的原文。它優先於前文。其餘一律 unspecified 且 veto_words 留空。
-disclosures 列出直接陳述可持續保存的具體資料的分句編號，包括多人各自的事情、作品、習慣、物品或屬性與更正。
-只列實際含有屬性值的分句，不列鋪墊、條件、原因或補述。用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受、關係事件、致歉都填 []。沒有要問的事必須填 questions=[]，不用 null。
+disclosures 列出直接陳述可持續保存的具體資料的分句編號，包括多人各自的生活經歷、已發生的進展、作品、習慣、物品或屬性與更正。雙方的關係事件另有紀錄，不把同一事件再拆成普通個人資料。
+只列實際含有屬性值或具體經歷的分句，不列鋪墊、條件、原因或補述。用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受、關係事件、致歉都填 []。沒有要問的事必須填 questions=[]，不用 null。
 """ + answer_parts.EXTRACT
 
 
@@ -138,6 +139,14 @@ class SourceScope(QuestionScope):
             question = "biography"
         premise = locate(self.premise, text) if question == "biography" else ""
         questions = answer_parts.grounded(self.questions, text)
+        # A topic label sometimes names the person being spoken to. Prefer
+        # the individually anchored obligations when *all* are conversational
+        # and no premise is asserted. A cited life claim still triggers its own
+        # independent check, regardless of this question-routing hint.
+        if (question == "biography" and not self.premise and questions
+                and len(questions) == len(self.questions)
+                and all(kind in ("memory", "feeling") for kind, _ in questions)):
+            question = "other"
         items = [name for item in self.items if (name := locate(item.strip(), text)) and 2 <= len(name) <= 40]
         return self.model_copy(update=dict(owner=owner, question=question, premise=premise, items=items,
                                            questions=questions, disclosures=[
