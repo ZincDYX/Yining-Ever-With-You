@@ -1,8 +1,8 @@
 """Independent input and utterance reviews. Neither can override the other's verdict."""
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, PrivateAttr, StrictBool, StrictInt, ValidationInfo, field_validator, model_validator
+from pydantic import BeforeValidator, Field, PrivateAttr, StrictBool, StrictInt, ValidationInfo, field_validator, model_validator
 
 from . import life_history, perspective
 from .contracts import CATALOG, Data
@@ -79,14 +79,26 @@ def present_candidate(line, audit, player, previous):
             and not audit._life_error and not getattr(line, "history", ()))
 
 
+def unit_reference(ref):
+    """Convert a single wire index, never infer a match or discard a bad key."""
+    if isinstance(ref, list) and len(ref) == 1:
+        ref = ref[0]
+    if type(ref) is int and 0 <= ref <= 999:
+        return f"u{ref}"
+    return ref if isinstance(ref, str) and re.fullmatch(r"u[0-9]{1,3}", ref) else ""
+
+
+UnitReference = Annotated[str, BeforeValidator(unit_reference)]
+
+
 class InputAudit(Observation):
     room_question: str = Field(default="", max_length=80)
     promise_window: PromiseWindow = "unknown"
     promise_target: str = Field(default="", max_length=64)
     approved: list[StrictInt] = Field(max_length=5)
     spans: dict[str, str] = Field(default_factory=dict, max_length=5)
-    citations: dict[str, str] = Field(default_factory=dict, max_length=5)
-    antecedents: dict[str, str] = Field(default_factory=dict, max_length=5)
+    citations: dict[str, UnitReference] = Field(default_factory=dict, max_length=5)
+    antecedents: dict[str, UnitReference] = Field(default_factory=dict, max_length=5)
     direct: list[StrictInt] = Field(default_factory=list, max_length=5)
     whole_source: StrictBool = False
     subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
@@ -136,6 +148,41 @@ class InputAudit(Observation):
         return not self.coverage and bool(locate(self.omission, text))
 
 
+FACT_BINDINGS = """
+只核對本輪 player 直接肯定的、可長期保存的生活資料。properties 每項提供屬性和值，不提供候選人物。
+找出每個值是誰的哪一項資料。玩家可以直接陳述別人的資料。不准把其他人的資料推給玩家，頻率也不等於最喜愛。
+只核准屬性和值都正確的項目。主人必須逐字摘自原文，身分和名字要完整。每項填五個欄位：
+[資料索引整數, 主人原文, 值所在分句的 u 編號, 主人所在分句的 u 編號, 是否玩家本人的資料]。
+主詞和值在同一分句時兩個編號相同。後句若明確省去前句的主語，取緊鄰前句的同一主人。玩家自己做物件並選擇某項屬性時，須看屬性欄是否已含物件名。
+否定、指代不明、代他人選擇、轉述發言、暫時選擇、更正、假設、關係事件和問題都不要收。只輸出 JSON 物件，rows 為二維陣列。無法證實用 {"rows":[]}。
+"""
+
+
+class FactBindings(Data):
+    """A second attribution pass can only propose evidence for additions."""
+    rows: list[tuple[StrictInt, str, UnitReference, UnitReference, StrictBool]] = Field(max_length=5)
+
+    def bind(self, claims, text):
+        from .memory.proofs import support
+
+        vote = InputAudit(approved=[], coverage=True, mind=False, action=False, event="none")
+        for i, owner, unit, origin, personal in self.rows:
+            if not 0 <= i < len(claims) or sum(r[0] == i for r in self.rows) != 1:
+                continue
+            if (claims[i].operation != "add" or not origin or not unit
+                    or (owner == "我") != personal or folded(owner) != folded(claims[i].subject)):
+                continue
+            vote.subjects[str(i)] = owner
+            vote.citations[str(i)] = unit
+            if origin != unit:
+                vote.antecedents[str(i)] = origin
+            if personal:
+                vote.direct.append(i)
+            vote.approved.append(i)
+        valid = [i for i in vote.approved if support(i, claims[i], claims, vote, text).verified]
+        return vote.model_copy(update=dict(approved=valid))
+
+
 CLAUSE_OWNERS = """
 核對 properties 中每項「屬性、值」歸屬於誰，鍵是資料編號。原話中主詞與資料主人必須相同，且後句省略前句的主詞。
 links 每項填 [值分句編號,主人分句編號,主人原文]。另以 direct 列出玩家直接肯定陳述、屬於玩家本人的資料編號（整數）。
@@ -144,7 +191,7 @@ links 每項填 [值分句編號,主人分句編號,主人原文]。另以 direc
 
 
 class ClauseOwners(Data):
-    links: dict[str, tuple[str, str, str]] = Field(max_length=5)
+    links: dict[str, tuple[UnitReference, UnitReference, str]] = Field(max_length=5)
     direct: list[StrictInt] = Field(default_factory=list, max_length=5)
 
     def corroborate(self, verdict, claims, pending, text):
@@ -269,7 +316,7 @@ parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，a
 明確點名一件眼前實物、請求當下操作時，preference_request 是 unknown，action 核對當前指令；不能沿用任何舊輪的許可或否定。只有本句明確拒絕才視為拒絕。
 索引從 0 開始。approved 只填原話支持的 candidate.facts 的整數索引陣列。逐項核對屬性、值、歸屬、時效、否定與版本。即使有多人也逐條核對，不用整句的主角代替每條事實的主人。
 每個核准項提供 subjects（原文中具體主人）與 citations（source_units 中同時含有原主人和完整值的 u 編號）。例格式 {"approved":[0,1],"subjects":{"0":"我","1":"同事"},"citations":{"0":"u0","1":"u1"},"direct":[0]}。索引與 u 編號彼此獨立。禁止用另一子句的值配對。direct 只列玩家親自直接陳述自己事實的索引。轉述、引語中的我、假設、替別人做事均不算。
-唯一例外是同一句逗號後省略了相同的主詞。逐項獨立確認兩個分句確實是同一人、前句明寫主人、緊接的後句只有該人的動作或屬性。此時 citations 仍填含值的後句編號，另填 antecedents（該事實索引對應前句編號），subjects 填前句主人，玩家本人也要列入 direct。不要把主人和另一人的值拼接。換人、指代不明、轉述、否定、假設、引用一律不核准。不要同時填 spans。值前置而主人在後時才用 spans 填連續原文。
+唯一例外是同一句逗號後省略了相同的主詞。逐項獨立確認兩個分句確實是同一人、前句明寫主人、緊接的後句只有該人的動作或屬性。此時 citations 仍填含值的後句編號，另填 antecedents（該事實索引對應前句編號），兩者都只填 source_units 中的 u 字串，禁止填另一項事實的索引。subjects 填前句主人，玩家本人也要列入 direct。不要把主人和另一人的值拼接。換人、指代不明、轉述、否定、假設、引用一律不核准。不要同時填 spans。值前置而主人在後時才用 spans 填連續原文。
 temporary 依原話獨立核對時效，只有明確短期選擇才以從 0 開始的索引字串為鍵，值逐字複製同時包含時效限定與選擇值的連續原句。長期偏好或更正不填。
 retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
 不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。

@@ -117,3 +117,64 @@ def test_domain_does_not_grant_a_player_slot_for_another_person(domain, attribut
         rows = memories(client)
         assert len([r for r in rows if r["kind"] == "preference"]) == 1
         assert [r["value"] for r in rows if r["kind"] == "note"] == ([other] if notes else [])
+
+
+@pytest.mark.parametrize("text, valid", [
+    ("我刚做好一个木盒，把外壳漆成灰蓝色。", True),
+    ("我剛做好一把傘，給傘面挑了灰藍色。", True),
+    ("我刚做好一个木盒。把外壳漆成灰蓝色。", False),
+    ("我做了花盆，表姐把外壳漆成灰蓝色。", False),
+    ("我做了花盆，给她选了灰蓝色。", False),
+])
+def test_evidence_for_one_retained_value_uses_the_same_subject_rules(text, valid):
+    from yining_agent.memory.proofs import needs_sentence_proof, split_claims
+    facts = [Claim("我", "外观颜色", "灰蓝色", "add", "")]
+    assert bool(split_claims(facts, text)) == valid
+    assert needs_sentence_proof(facts, text) == valid
+
+
+@pytest.mark.parametrize("prior,valid", [(0, True), ("u0", True), (True, False), (None, False),
+                                        (["u0"], True), (["u0", "u1"], False), ("u0,u1", False), (8, False)])
+def test_malformed_unit_reference_does_not_reject_an_independent_fact(prior, valid):
+    facts = [Claim("我", "材料", "帆布", "add", ""), Claim("我", "提手颜色", "栗色", "add", "")]
+    text = "我买了帆布，把提手染成栗色。"
+    verdict = paired(antecedents={"1": prior}, citations={"0": "u0", "1": 1})
+    assert support(0, facts[0], facts, verdict, text).verified
+    assert support(1, facts[1], facts, verdict, text).verified == valid
+
+
+@pytest.mark.parametrize("unit,origin", [("u1", "u0"), (1, 0), (["u1"], [0])])
+def test_independent_recheck_is_limited_to_witnessed_additions(unit, origin):
+    from yining_agent.adjudication import FactBindings
+    text = "我制好了茶具，把壺蓋塗成銀色。"
+    items = [Claim("我", "壺蓋顏色", "銀色", "add", "")]
+    row = (0, "我", unit, origin, True)
+    review = FactBindings(rows=[row])
+    checked = review.bind(items, text)
+    assert checked.approved == [0] and checked.antecedents == {"0": "u0"}
+    assert not checked.mind and not checked.action and checked.event == "none"
+    assert not review.bind([items[0]._replace(operation="update")], text).approved
+    assert not review.bind(items, text.replace("銀色", "粉色")).approved
+    assert not review.bind(items, text.replace("把", "阿文把")).approved
+    assert not FactBindings(rows=[row, row]).bind(items, text).approved
+
+
+def test_recheck_cannot_lend_another_person_the_first_speakers_value():
+    from yining_agent.adjudication import FactBindings
+    text = "同學阿雪喜歡詩集，我喜歡小說。"
+    facts = [Claim("同學阿雪", "看書", "詩集", "add", ""), Claim("我", "看書", "小說", "add", "")]
+    first = (0, "同學阿雪", "u0", "u0", False)
+    second = (1, "我", "u1", "u1", True)
+    assert FactBindings(rows=[first, second]).bind(facts, text).approved == [0, 1]
+    assert not FactBindings(rows=[(1, "我", "u0", "u0", True)]).bind(facts, text).approved
+    assert not FactBindings(rows=[(0, "我", "u0", "u0", True)]).bind(facts, text).approved
+
+
+@pytest.mark.parametrize("ref, accepted", [(0, "u0"), ([0], "u0"), ("u0", "u0"),
+                                          (False, ""), (-1, ""), ([0, 1], ""), (None, "")])
+def test_all_input_review_paths_share_one_unit_type(ref, accepted):
+    from yining_agent.adjudication import ClauseOwners, FactBindings
+    main = paired(antecedents={"1": ref})
+    links = ClauseOwners(links={"1": [1, ref, "我"]})
+    check = FactBindings(rows=[(1, "我", 1, ref, True)])
+    assert main.antecedents["1"] == links.links["1"][1] == check.rows[0][3] == accepted

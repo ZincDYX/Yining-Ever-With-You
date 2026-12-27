@@ -25,8 +25,8 @@ def _continuation(source, owner, literal):
         for left, right in zip(parts, parts[1:]):
             if left.strip("「」『』《》“”\"") == literal and bound_to(owner, right):
                 return True
-            if (owner == "我" and bound_to(owner, left) and literal in right
-                    and _PREDICATE.match(folded(right)) and not re.search("[我你妳他她]", right)):
+            if (owner == "我" and literal in right
+                    and _adjacent_owner({"u0": left, "u1": right}, "u0", "u1", owner, source)):
                 return True
     return False
 
@@ -145,9 +145,16 @@ def _indexed(index, item, candidates, verdict, text):
 
 def split_claims(claims, text):
     """Select cross-clause ambiguities for review, never for storage."""
-    if len(claims) < 2 or len({c.subject for c in claims}) != 1:
+    if not claims or len({c.subject for c in claims}) != 1:
         return {}
     units = source_units(text)
+    # An utterance can describe an object in a first clause but yield only
+    # one durable property. Its subject still needs the same evidence.
+    if len(claims) == 1:
+        fact = claims[0]
+        if not any(locate(fact.value, units[k]) and _adjacent_owner(units, prev, k, fact.subject, text)
+                   for prev, k in zip(units, list(units)[1:])):
+            return {}
     return {str(i): claim.value for i, claim in enumerate(claims) if claim.operation == "add"
             and any(locate(claim.value, part) and not locate(claim.subject, part)
                     for part in units.values())}

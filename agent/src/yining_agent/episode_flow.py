@@ -392,7 +392,7 @@ async def audit(judge, message, view, schema, trace, timer):
         trace["verify_ms"] = sum(trace.get(key, 0) for key in (
             "social_review_ms", "input_review_ms", "speech_review_ms", "relation_review_ms",
             "stance_review_ms", "intent_review_ms", "feeling_review_ms", "present_review_ms", "life_review_ms",
-            "life_draft_ms", "parent_review_ms"))
+            "life_draft_ms", "parent_review_ms", "binding_review_ms", "clause_review_ms"))
 
 
 def input_check(judge, packet, trace, overlap=None):
@@ -707,11 +707,23 @@ class InputLane:
                 # of additional facts gives the reviewer nothing to approve.
                 trace["coverage_failure"] = "no_gain"
                 return
-        async with input_check(self.judge, packet, trace) as retry:
-            checked = await self.review_claims(revised, retry, trace, source, deadline)
-        if packet.get("verify_sentence") and not checked.whole_source:
-            trace["coverage_failure"] = "unverified_sentence"
-            return
+        if (source and source.disclosures and revised.facts and not revised.recall
+                and revised.event == "none" and revised.who in ("self", "other")
+                and all(c.operation == "add" and not c.previous for c in revised.facts)):
+            # A second full turn vote mixes appraisal, movement and references.
+            # Re-derive only the disputed binding, without suggesting owners.
+            evidence = dict(player=packet["player"], source_units=packet["source_units"],
+                            properties={str(i): dict(attribute=c.attribute, value=c.value)
+                                        for i, c in enumerate(revised.facts)})
+            vote = await audit(self.judge, adjudication.FACT_BINDINGS, evidence, adjudication.FactBindings,
+                               trace, "binding_review_ms")
+            checked = vote.bind(revised.facts, packet["player"])
+        else:
+            async with input_check(self.judge, packet, trace) as retry:
+                checked = await self.review_claims(revised, retry, trace, source, deadline)
+            if packet.get("verify_sentence") and not checked.whole_source:
+                trace["coverage_failure"] = "unverified_sentence"
+                return
         if checked.has_omission(packet["player"]):
             trace["coverage_failure"] = "omission"
             return
