@@ -1618,6 +1618,16 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
         if attempt:
             raise ValueError("review_" + issue)
         trace["repairs"] = 1
+        if ambient and not handoff and "feedback" in base["continuity"]:
+            # This is a fresh choice, not a response to a new player turn.
+            # Foreground repair may clear dialogue or narrow to a room prop;
+            # doing that here would also disable the initiative reviewer.
+            correction = dict(base, evidence=scope.allowed,
+                              objective=dict(reconsider=True, reason=issue),
+                              revision=episodes.RECONSIDER_INITIATIVE)
+            trace["initiative_reconsidered"] = True
+            line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket)
+            continue
         correction = dict(base, evidence=scope.allowed,
                           objective=dict(period=read.period, day=read.day, event=decision.event,
                                          emotion=base["decision"]["emotion"], chosen=read.select, reason=issue),

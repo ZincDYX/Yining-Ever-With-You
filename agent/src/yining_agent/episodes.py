@@ -330,6 +330,7 @@ INITIATIVE = BOUNDARY + PERFORMANCE + """
 continuity.attention 只指向可用的 evidence。重逢時未解的事可以影響你願不願靠近、要不要看對方。也可關心對方的近況、接續共同經歷或回到先前談的興趣。不要逐條盤點或逼人解釋。以寧自己的過去只能依設定。
 continuity.feedback.recent_choices 是你最近的選擇，不代表動作已完成。changed 是上次後改變的感知欄位。根據 scene.senses 和玩家後續實際反應決定下一步，留意距離、對方正在做的事和有沒有邀你加入。
 last_spoken 是上次主動搭話的播放情況。pending 不搶話。interrupted 或 later_inputs 仍空時，留出回應空間，不換句話追問、不反覆靠近、不評價沉默。玩家表達想安靜時尊重界線。對方有回應後，理解其意願再選擇怎麼繼續，別複述上一輪。
+later_inputs 只代表有動靜。從 dialogue 判斷你上次在等什麼回應，對方真的回答了嗎？若對方沒接這個話題，不要再次索取同一資訊。新措辭、另一種問法也算重複。
 這是一個決定行為的請求。每個欄位都必須填入 JSON，先決定 move 和 movement，再決定是否需要說話。
 move 可用 wait 安靜陪伴、watch 看向感興趣的地方或跟隨、offer 主動邀請、speak 主動搭話。
 movement 可用 follow 跟隨、approach 走到注視的物件、bed 回床、stay 留在原地。
@@ -339,9 +340,16 @@ watch 或 wait 時 speech 必須為空字串，refs 為空陣列。offer 或 spe
 其餘鍵 tone 取 gentle/fond/soft/bright/questioning/relieved/clinging/still/serious，face 取 neutral/happy/angry/sad/relaxed/surprised，
 gesture 取 none/nod/head_tilt/look_away，strength 為 0 到 1 的數字。"""
 
+RECONSIDER_INITIATIVE = """
+這是同一次觀察，玩家沒有說新的話。重新決定當下適合做什麼，不必把被否決的搭話換成另一個話題。
+先看 dialogue 中最後一次玩家表達的意願、你剛給的回應和 feedback。保留未撤回的界線。可以只用眼神或安靜等待。
+想開口時只談現在確實有依據的事，不補物品來歷、人物經歷或猜測對方想法。
+"""
+
 INITIATIVE_REVIEW = """
 本輪是角色主動行為，玩家沒有發問。wait 或 watch 且無台詞是有效選擇，不判漏答。
 結合 dialogue、initiative_review.feedback 及 scene 核對：無據宣稱對方同意或拒絕、擅自補寫動機或聲稱計畫已實現，均為 unsupported。若玩家要求安靜後仍被催問，判 ooc。重複未獲回應的邀請或問題判 echo。沉默本身不證明玩家有任何特定意願。
+以實際想得到的答案比對前幾輪你的發言。即使換了問法或中間有人講了別的事，仍在追問同一件事且對方未邀你追問，判 echo。玩家希望留白時另開話題也判 ooc。
 若有 task，檢查說出的內容是否符合計畫。計畫只能支持當下意願，不能證明任何往事。引用舊事仍逐項核對 evidence。
 """
 

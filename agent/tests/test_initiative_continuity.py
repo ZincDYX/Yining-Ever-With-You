@@ -99,6 +99,40 @@ def test_unavailable_plan_does_not_advance_on_an_unrelated_delivery():
         assert m.actor_input["continuity"]["opportunities"]["g0"]["attempts"] == 0
 
 
+@pytest.mark.parametrize("request_text,move", [
+    ("陪我坐著，讓我緩一下。", "wait"),
+    ("我還想自己看看剛才那頁。", "watch"),
+    ("剛才聊到一半的事，妳想接著說嗎？", "speak"),
+])
+def test_reconsideration_retains_dialogue_and_the_independent_reviewer(request_text, move):
+    import json
+    from yining_agent import episodes
+
+    with app() as (client, model):
+        ask(client, model, request_text, spoken="我聽見了。", receipt=True)
+        original = model._complete
+        checks = []
+
+        async def audit(job):
+            output = await original(job)
+            if episodes.INITIATIVE_REVIEW in job["messages"][0]["content"]:
+                checks.append(json.loads(job["messages"][-1]["content"]))
+                if len(checks) == 1:
+                    model.line.update(speech="我想接著談。" if move == "speak" else "", move=move)
+                    return json.dumps(dict(json.loads(output), speech="unsupported"))
+            return output
+
+        model._complete = audit
+        trace, frames, _ = observe(client, model, move="offer", spoken="我們明明約好了。")
+        assert trace["initiative_reconsidered"] and not trace["error"]
+        assert len(checks) == 2
+        assert checks[0]["initiative_review"] == checks[1]["initiative_review"]
+        assert checks[0]["dialogue"] == checks[1]["dialogue"] == model.actor_input["dialogue"]
+        assert ["玩家", request_text] in checks[1]["dialogue"]
+        assert frames[-1]["initiative"] == move and not frames[-1]["actions"]
+        assert "明明約好" not in str(frames[-1])
+
+
 def test_failed_background_review_stays_silent_without_hiding_the_failure():
     with app() as (c, m):
         trace, frames, _ = observe(c, m, move="speak", spoken="你答應過我了。", verdict="unsupported",
