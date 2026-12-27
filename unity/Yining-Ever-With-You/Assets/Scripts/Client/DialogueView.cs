@@ -23,7 +23,8 @@ namespace Yining
         bool endingPrompt;
         internal bool InFinale { get; private set; }
         public bool OnCover => dateScreen && dateScreen.gameObject.activeSelf;
-        public bool CanAttend => Ready && !BlocksMovement && !drawer.gameObject.activeSelf && !client.Busy && input.text.Length == 0 &&
+        public bool CanAttend => Ready && !BlocksMovement && !drawer.gameObject.activeSelf &&
+            (!client.Busy || client.Observing) && input.text.Length == 0 &&
             client.State != DialogueState.Review && (!debug || !debug.gameObject.activeSelf);
         InputField input, edit;
         WindowsNameInput chatEditor, correctionEditor;
@@ -451,6 +452,7 @@ namespace Yining
 
         public void AskEnd()
         {
+            client.InterruptObservation();
             if (client.Busy || Modal || client.Date?.phase != "playing") return;
             SaveActions(false);
             endingPrompt = true;
@@ -730,6 +732,7 @@ namespace Yining
 
         public void ToggleMemory()
         {
+            client.InterruptObservation();
             if (OnCover || client.Busy || pause.gameObject.activeSelf) return;
             if (debug) debug.gameObject.SetActive(false);
             HideDrawer();
@@ -842,10 +845,11 @@ namespace Yining
             chat.gameObject.SetActive(!Modal);
             backdrop.gameObject.SetActive(!hardware && (memory.gameObject.activeSelf || pause.gameObject.activeSelf));
             UpdateAwareness();
+            bool observing = client.Observing;
             string state = client.State switch
             {
                 DialogueState.Listening => "聆聽中", DialogueState.Recognizing => "辨識中",
-                DialogueState.Review => "請確認", DialogueState.Thinking => "思考中",
+                DialogueState.Review => "請確認", DialogueState.Thinking when !observing => "思考中",
                 DialogueState.Speaking => "說話中", DialogueState.Acting => "互動中",
                 DialogueState.Recovery => "可重試", _ => "待機"
             };
@@ -863,10 +867,10 @@ namespace Yining
                 Submit();
             previousReview = review;
             bool replay = client.CanReplayVoice;
-            stop.gameObject.SetActive(client.Busy || review || replay);
+            stop.gameObject.SetActive((client.Busy && !observing) || review || replay);
             stopText.text = replay ? "重播" : review ? "取消" : "打斷";
             message.anchoredPosition = new Vector2(stop.gameObject.activeSelf ? 35 : 94, 0);
-            speechBox.gameObject.SetActive(review || client.Busy || (!failed && client.Subtitle != ""));
+            speechBox.gameObject.SetActive(review || (client.Busy && !observing) || (!failed && client.Subtitle != ""));
             if (hardware && Modal != latched) SetPanelPose();
             reticle.enabled = cursor.enabled;
             reticle.Paint(Motif.Aim, Paper, hardware ? (hovered ? 1 : 0) : controls.Attention);
@@ -877,7 +881,7 @@ namespace Yining
                 DialogueState.Listening => hardware ? "正在聽，說完鬆開握把。" : client.MicStatus,
                 DialogueState.Recognizing => "正在辨識剛才的話…",
                 DialogueState.Review => "看看下方的文字。沒問題就送出，也可以重錄。",
-                DialogueState.Thinking => "…",
+                DialogueState.Thinking when !observing => "…",
                 _ => client.Subtitle
             };
             string heard = review ? client.Transcript : client.PartialTranscript;
@@ -885,7 +889,7 @@ namespace Yining
             if (!string.IsNullOrEmpty(heard) && heard != seen) input.text = heard;
             seen = heard;
             input.interactable = (!client.Busy || client.Ambient) && !Modal;
-            send.interactable = !client.Busy && !Modal && !string.IsNullOrWhiteSpace(input.text);
+            send.interactable = (!client.Busy || observing) && !Modal && !string.IsNullOrWhiteSpace(input.text);
             listen.interactable = !Modal && (!client.Busy || client.Ambient || client.State == DialogueState.Speaking || client.State == DialogueState.Listening);
             listenText.text = client.State == DialogueState.Listening ? "結束" :
                 client.State == DialogueState.Review ? "重錄" : hardware ? "說話" : "說話   V";
@@ -899,7 +903,7 @@ namespace Yining
                 target.text = valid ? "送出確認：" + item.Label : "物品已失效，僅送文字";
             else if (valid) target.text = "已指向   " + item.Label;
             var date = client.Date;
-            finish.interactable = date?.phase == "playing" && !client.Busy && !Modal;
+            finish.interactable = date?.phase == "playing" && (!client.Busy || observing) && !Modal;
             dayLabel.transform.parent.gameObject.SetActive(date != null);
             if (date != null) dayLabel.text = $"第 {date.day:00} 次約會";
             if (!hardware)

@@ -26,6 +26,10 @@ namespace Yining
         float deliveryStart, deliveryLength, releaseAt, coldStart;
         AudioSource speech;
         bool anticipating;
+        bool previewing;
+        internal bool PreviewRendered { get; private set; }
+        Channel previewChannel;
+        float previewWeight;
         SkinnedMeshRenderer face;
         int highlight = -1, upperLid = -1, brow = -1;
         public string Delivery { get; private set; }
@@ -190,6 +194,38 @@ namespace Yining
 
         public bool Supports(string preset) => preset != null && channels.ContainsKey(preset);
 
+        // Keep the last committed goals untouched. Rejection, interruption
+        // and successful hand-off all blend from the current rendered values.
+        internal bool Preview(ExpressionPlan cue)
+        {
+            if (cue == null || cue.preset is not ("neutral" or "angry" or "happy" or "sad" or "relaxed" or "surprised")
+                || !(cue.weight >= 0 && cue.weight <= 1) ||
+                !(cue.transition_seconds >= 0 && cue.transition_seconds <= 3)) return false;
+            Channel selected = null;
+            if (cue.preset != "neutral" && !channels.TryGetValue(cue.preset, out selected)) return false;
+            previewChannel = selected;
+            previewWeight = cue.weight;
+            previewing = true;
+            PreviewRendered = false;
+            BeginBlend(Mathf.Clamp(cue.transition_seconds, .18f, .75f));
+            return true;
+        }
+
+        internal void ReleasePreview()
+        {
+            if (!previewing) return;
+            previewing = false;
+            PreviewRendered = false;
+            BeginBlend(.35f);
+        }
+
+        void BeginBlend(float seconds)
+        {
+            elapsed = 0;
+            duration = seconds;
+            foreach (var channel in channels.Values) channel.Start = channel.Value;
+        }
+
         /// <summary>Read the weight after VRM expression overrides, from the last processed frame.</summary>
         public float GetWeight(string preset)
         {
@@ -211,11 +247,11 @@ namespace Yining
             anticipating = false;
             SetEyeDetails(0);
             speech = null;
-            elapsed = 0;
-            duration = transitionSeconds > 0 ? Mathf.Max(.38f, transitionSeconds) : 0;
+            previewing = false;
+            PreviewRendered = false;
+            BeginBlend(transitionSeconds > 0 ? Mathf.Max(.38f, transitionSeconds) : 0);
             foreach (var channel in channels.Values)
             {
-                channel.Start = channel.Value;
                 channel.Goal = selected == channel ? Mathf.Clamp01(weight) : 0;
             }
             return true;
@@ -245,7 +281,8 @@ namespace Yining
                 else
                 {
                     float prior = channel.Value;
-                    channel.Value = Mathf.Lerp(channel.Start, channel.Goal, t);
+                    float goal = previewing ? (channel == previewChannel ? previewWeight : 0) : channel.Goal;
+                    channel.Value = Mathf.Lerp(channel.Start, goal, t);
                     if (strength > 0)
                         channel.Value = Mathf.Lerp(channel.Value, Accent(key.Preset, turn, channel.Value), strength);
                     if (duration > 0 && (t < 1 || strength > 0 || Mathf.Abs(channel.Value - prior) > .05f))
@@ -253,6 +290,7 @@ namespace Yining
                 }
                 mixer.SetWeight(key, channel.Value);
             }
+            PreviewRendered = previewing;
         }
 
         void OnDisable()
@@ -267,6 +305,8 @@ namespace Yining
             SetEyeDetails(0);
             speech = null;
             mixer = null;
+            previewing = false;
+            PreviewRendered = false;
         }
     }
 }

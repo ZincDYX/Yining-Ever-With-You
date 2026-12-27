@@ -13,7 +13,10 @@ namespace Yining
         ComicPanel inkPanel, paperCopy;
         string lastEdition;
         float activeAt, nextThought, gazeStarted, oldDistance, motion, sampled;
-        int page, flips, revisits, lastDay;
+        int page, flips, revisits, lastDay, quietChecks;
+        float lastCheck;
+        string consideredFocus;
+        int consideredPage;
         string focus = "", lastFocus = "";
         bool probe;
         Text bedButton, chairButton, followButton;
@@ -66,9 +69,9 @@ namespace Yining
 
         void ResetAttention()
         {
-            activeAt = gazeStarted = Time.unscaledTime;
-            nextThought = activeAt + 15;
             focus = lastFocus = "";
+            gazeStarted = Time.unscaledTime;
+            DeferInitiative(gazeStarted);
             flips = revisits = 0;
         }
 
@@ -120,13 +123,48 @@ namespace Yining
             return senses;
         }
 
+        void DeferInitiative(float now)
+        {
+            activeAt = now;
+            nextThought = now + 8;
+            quietChecks = 0;
+            consideredFocus = focus;
+            consideredPage = page;
+        }
+
+        // Schedule opportunities to observe. Only the model decides whether
+        // to speak, move, watch, or leave the player in silence.
+        bool PollInitiative(float now)
+        {
+            if (client.Busy || client.State != DialogueState.Idle || client.CanReplayVoice) return false;
+            bool changed = page != consideredPage || (focus.Length != 0 && focus != consideredFocus);
+            bool settled = changed && now - gazeStarted >= 2 && now - activeAt >= 5 && now - lastCheck >= 8;
+            if (now < nextThought && !settled) return false;
+            if (!client.Consider()) return false;
+            lastCheck = now;
+            consideredFocus = focus;
+            consideredPage = page;
+            if (settled) quietChecks = 0;
+            nextThought = now + (++quietChecks == 1 ? 25 : 45);
+            return true;
+        }
+
+        // A course script reserves an uninterrupted quiet interval explicitly.
+        // The probe normally suppresses polling to keep unrelated turns isolated.
+        internal bool ObserveQuietInterval(bool begin)
+        {
+            if (!probe) return false;
+            if (begin) DeferInitiative(Time.unscaledTime);
+            return PollInitiative(Time.unscaledTime);
+        }
+
         void UpdateAwareness()
         {
             float now = Time.unscaledTime;
             if (client.Date?.phase != "playing" || (!Application.isFocused && !probe) || Modal)
             {
-                activeAt = gazeStarted = now;
-                nextThought = now + 15;
+                if (!probe) DeferInitiative(now);
+                gazeStarted = now;
                 return;
             }
             bedButton.text = controls.Seat == "bed" ? "站起來   E" : "坐床邊   B";
@@ -173,15 +211,18 @@ namespace Yining
                     gazeStarted = now;
                 }
             }
-            if (client.Ambient && TextFocused) client.CancelTurn();
-            if (probe || !controls.PoseReady || client.Busy || !CanAttend || client.State != DialogueState.Idle)
+            if (probe) return;
+            if (client.Ambient)
             {
-                activeAt = now;
-                nextThought = now + 15;
+                if (TextFocused || input.text.Length > 0) client.CancelTurn();
+                // Observing in the background is not a new player input.
+                if (quietChecks == 0 || client.State == DialogueState.Speaking)
+                    nextThought = Mathf.Max(nextThought, now + 8);
                 return;
             }
-            // Sampling cadence only. There is no scripted "after N seconds say X".
-            if (now >= nextThought && client.Consider()) nextThought = now + 25;
+            if (!controls.PoseReady || !CanAttend || client.State != DialogueState.Idle)
+                DeferInitiative(now);
+            else PollInitiative(now);
         }
     }
 }

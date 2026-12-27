@@ -24,6 +24,9 @@ namespace Yining
         Transform anchor;
         bool reaching, walking, useRight;
         float armWeight;
+        bool attending;
+        float attentionBlend, attentionRoll;
+        internal float AppliedAttentionDegrees { get; private set; }
         int state;
         float deadline;
         string current;
@@ -36,6 +39,15 @@ namespace Yining
         public bool IsReaching { get; private set; }
         public Transform LeftHand => rig?.Left.Hand;
         public Transform RightHand => rig?.Right.Hand;
+
+        // An orienting movement toward the speaker. The camera bearing sets
+        // the inclination, not the words, so this never signals agreement.
+        internal void Attend(bool active)
+        {
+            attending = active;
+            AppliedAttentionDegrees = 0;
+            if (active) attentionRoll = -Mathf.Clamp(gaze.BodyAngles.y / 18f, -1f, 1f) * 3.5f;
+        }
 
         void Awake()
         {
@@ -170,8 +182,15 @@ namespace Yining
             if (rig == null) return;
             Vector2 angles = gaze.isActiveAndEnabled ? gaze.BodyAngles : Vector2.zero;
             var offset = expression && !walking && !anchor ? expression.HeadOffset : Vector2.zero;
-            rig.Pose(angles, breath, stride, leftKnee, rightKnee,
-                Mathf.Clamp(nod + offset.x, -17, 17), Mathf.Clamp(tilt + offset.y, -18, 18));
+            bool available = !walking && !anchor && !IsGesturing;
+            attentionBlend = Mathf.MoveTowards(attentionBlend, attending && available ? 1 : 0,
+                Time.unscaledDeltaTime / (attending ? .28f : .38f));
+            float amount = available ? Mathf.SmoothStep(0, 1, attentionBlend) : 0;
+            var baseline = new Vector2(Mathf.Clamp(nod + offset.x, -17, 17), Mathf.Clamp(tilt + offset.y, -18, 18));
+            var pose = new Vector2(Mathf.Clamp(baseline.x - 3.2f * amount, -17, 17),
+                                   Mathf.Clamp(baseline.y + attentionRoll * amount, -18, 18));
+            rig.Pose(angles, breath, stride, leftKnee, rightKnee, pose.x, pose.y);
+            AppliedAttentionDegrees = attending ? (pose - baseline).magnitude : 0;
             var arm = useRight ? rig.Right : rig.Left;
             if (!anchor || !anchor.gameObject.activeInHierarchy || !arm.CanTarget(anchor.position, reaching)) ClearPoint();
             armWeight = Mathf.MoveTowards(armWeight, anchor ? 1 : 0, Time.deltaTime * 4);
@@ -189,6 +208,8 @@ namespace Yining
         {
             CancelGesture();
             armWeight = 0;
+            Attend(false);
+            attentionBlend = 0;
         }
     }
 }

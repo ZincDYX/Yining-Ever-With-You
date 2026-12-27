@@ -139,6 +139,13 @@ namespace Yining
             actor.LookAtPlayer();
         }
 
+        // A model-initiated approach can outlive the HTTP request. Relinquish
+        // just that observation when the player speaks or chooses another item.
+        internal void ReleaseWatch()
+        {
+            if (watch) StopSocial();
+        }
+
         void StopSocial()
         {
             if (walking) nav.StopMoving();

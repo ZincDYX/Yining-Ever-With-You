@@ -136,6 +136,16 @@ namespace Yining
         public string kind, target_id;
     }
 
+    // A reaction is an ephemeral, non-verbal cue. It has no line, action,
+    // memory or navigation fields and never creates a presentation receipt.
+    [Serializable]
+    public sealed class ReactionCue
+    {
+        public string turn_id;
+        public ExpressionPlan expression;
+        public GazePlan gaze;
+    }
+
     [Serializable]
     public class SpeechStyle
     {

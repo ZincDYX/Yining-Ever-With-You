@@ -748,6 +748,7 @@ namespace Yining
             var actor = FullVoice ? client.Character : null;
             var lips = actor ? actor.GetComponent<YiningLipSyncController>() : null;
             var face = actor ? actor.GetComponent<YiningExpressionController>() : null;
+            var gestures = actor ? actor.GetComponent<YiningGestureController>() : null;
             var voiceSamples = FullVoice ? new float[512] : null;
             int index = 0;
             foreach (var raw in lines)
@@ -810,17 +811,39 @@ namespace Yining
                     Debug.Log($"COURSE_ASR partialChars={partialLength} finalChars={text.Length}");
                 }
                 bool lamp = client.LampOn;
-                var info = new CourseTurn { index = ++index, lampBefore = lamp,
-                    source = fromClip ? "asr" : "text", transcript = fromClip ? text : "" };
+                bool quiet = text == "!idle";
+                var info = new CourseTurn { index = quiet ? index : ++index, lampBefore = lamp,
+                    source = quiet ? "ambient" : fromClip ? "asr" : "text", transcript = fromClip ? text : "" };
                 double start = Time.realtimeSinceStartupAsDouble;
-                Require(fromClip ? client.SubmitReviewed(text, client.World.VoiceLockedTarget) :
-                    client.Submit(text), "submit");
-                info.blocked = !client.Submit(text);
+                if (quiet)
+                {
+                    var ui = FindAnyObjectByType<DialogueView>();
+                    Require(ui && ui.Ready, "missing awareness");
+                    bool began = ui.ObserveQuietInterval(true);
+                    while (!began && Time.realtimeSinceStartupAsDouble - start < 12)
+                    {
+                        yield return null;
+                        began = ui.ObserveQuietInterval(false);
+                    }
+                    Require(began, "no initiative observation");
+                    info.startedSeconds = (float)(Time.realtimeSinceStartupAsDouble - start);
+                }
+                else
+                {
+                    Require(fromClip ? client.SubmitReviewed(text, client.World.VoiceLockedTarget) :
+                        client.Submit(text), "submit");
+                    info.blocked = !client.Submit(text);
+                }
                 GameObject removed = null;
                 while (client.Busy)
                 {
                     float elapsed = (float)(Time.realtimeSinceStartupAsDouble - start);
-                    if (info.firstSubtitleSeconds < 0 && client.Subtitle.Length > 0)
+                    if (info.firstAttentionSeconds < 0 && gestures && gestures.AppliedAttentionDegrees > .4f)
+                        info.firstAttentionSeconds = elapsed;
+                    if (info.firstReactionSeconds < 0 && face && face.PreviewRendered && client.Reaction != null)
+                        info.firstReactionSeconds = elapsed;
+                    if (info.firstSubtitleSeconds < 0 && client.Subtitle.Length > 0 &&
+                        (!quiet || client.State == DialogueState.Speaking))
                         info.firstSubtitleSeconds = elapsed;
                     if (actor && actor.Voice && actor.Voice.isPlaying && actor.Voice.timeSamples > 0)
                     {
@@ -858,6 +881,21 @@ namespace Yining
                 info.target = client.LastTargetId;
                 info.status = client.LastActionStatus;
                 info.subtitleOnly = client.SubtitleOnly;
+                info.interrupted = client.Interrupted;
+                info.reactionPreset = client.Reaction?.expression?.preset;
+                info.reactionGaze = client.Reaction?.gaze?.kind;
+                if (quiet)
+                {
+                    info.initiative = client.LastInitiative;
+                    info.gaze = client.InitiativeGaze;
+                    info.gesture = client.InitiativeGesture;
+                    info.movement = client.InitiativeMovement;
+                    if (info.firstSubtitleSeconds < 0) info.text = "";
+                    if (client.Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
+                        info.error = client.Provider;
+                    Debug.Log("COURSE_IDLE " + JsonUtility.ToJson(info));
+                    continue;
+                }
                 if (info.firstSubtitleSeconds < 0 && !string.IsNullOrEmpty(info.text))
                     info.firstSubtitleSeconds = info.seconds;
                 Debug.Log("COURSE_TURN " + JsonUtility.ToJson(info));
@@ -876,7 +914,9 @@ namespace Yining
         {
             public int index, voicedFrames, expressiveFrames;
             public float seconds, firstPlaybackSeconds = -1, firstSubtitleSeconds = -1, firstSignalSeconds = -1;
-            public bool blocked, removed, lampBefore, lampAfter, subtitleOnly;
+            public float firstAttentionSeconds = -1, firstReactionSeconds = -1, startedSeconds;
+            public bool blocked, removed, lampBefore, lampAfter, subtitleOnly, interrupted;
+            public string reactionPreset, reactionGaze, initiative, gaze, gesture, movement;
             public string turn, state, text, error, target, status, source, transcript;
         }
 

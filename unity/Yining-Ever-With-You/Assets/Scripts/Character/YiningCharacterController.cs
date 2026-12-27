@@ -78,6 +78,27 @@ namespace Yining
         public void BindPlayer(Transform head) => gaze.BindPlayer(head);
         public void LookAt(Transform target) => gaze.LookAt(target);
         public void LookAtPlayer() => gaze.LookAtPlayer();
+        internal void AttendPlayer()
+        {
+            gaze.LookAtPlayer();
+            gestures.Attend(true);
+        }
+
+        internal bool ShowReaction(ReactionCue cue)
+        {
+            if (cue?.gaze?.kind is not ("player" or "away") || !string.IsNullOrEmpty(cue.gaze.target_id)
+                || !expression.Preview(cue.expression)) return false;
+            gestures.Attend(false);
+            if (cue.gaze.kind == "away") gaze.LookAway();
+            else gaze.LookAtPlayer();
+            return true;
+        }
+
+        internal void EndAttention()
+        {
+            gestures.Attend(false);
+            expression.ReleasePreview();
+        }
         public void LookAway() => gaze.LookAway();
         public void ClearTarget() => gaze.ClearTarget();
         public bool IsLookingAt(Transform target) => gaze.IsLookingAt(target);

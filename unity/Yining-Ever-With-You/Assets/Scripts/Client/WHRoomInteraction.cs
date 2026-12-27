@@ -1007,6 +1007,7 @@ namespace Yining
                 else if (awaitingHand && grab && !ui.BlocksMovement) acceptEdge = true;
                 return;
             }
+            if (input && ui && !ui.BlocksMovement) client.InterruptObservation();
             // Focusing the text field, ASR review and reply playback must not reset a held item.
             if (Valid && !Free && !walking && (Carrying || (item && Owner == Holder.Player && !reaching)))
             {

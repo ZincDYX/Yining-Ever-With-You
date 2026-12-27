@@ -28,6 +28,9 @@ namespace Yining
         bool replaying;
         string sessionId;
         bool inFlight, editing, awaitingResult;
+        bool awaitingObservation;
+        Task releasingObservation = Task.CompletedTask;
+        float glanceUntil;
         double listenStart;
         public bool Ambient { get; private set; }
         public bool Interrupted { get; private set; }
@@ -40,6 +43,7 @@ namespace Yining
 
         public DialogueState State { get; private set; }
         public bool Busy => inFlight || editing || State == DialogueState.Listening;
+        internal bool Observing => Ambient && awaitingObservation && State == DialogueState.Thinking;
         public string Subtitle { get; private set; } = "歡迎來我家。要一起看看桌上的東西嗎？";
         public string PartialTranscript => (State == DialogueState.Listening || State == DialogueState.Recognizing)
             && asr is IRecognitionPreview preview ? preview.Interim : "";
@@ -130,6 +134,7 @@ namespace Yining
         void ClearView()
         {
             Interrupted = false;
+            glanceUntil = 0;
             failedVoice = default;
             world?.ClearVoiceContext();
             sessionId = Guid.NewGuid().ToString("N");
@@ -176,6 +181,9 @@ namespace Yining
                 world.BeginVoiceSelection();
                 listenStart = Time.realtimeSinceStartupAsDouble;
                 State = DialogueState.Listening;
+                Room?.ReleaseWatch();
+                glanceUntil = 0;
+                if (character && !HandlingItem) character.AttendPlayer();
                 return true;
             }
             catch (Exception ex)
@@ -187,6 +195,11 @@ namespace Yining
 
         void Update()
         {
+            if (glanceUntil > 0 && Time.unscaledTime >= glanceUntil)
+            {
+                glanceUntil = 0;
+                if (!Busy && !HandlingItem && character) character.LookAtPlayer();
+            }
             int page = Date?.phase == "playing" && Application.isFocused ? VisiblePage?.Invoke() ?? 0 : 0;
             if (page != lastPage) { pageSeconds = 0; lastPage = page; }
             if (page >= 1 && page <= 3)
@@ -257,6 +270,7 @@ namespace Yining
             Error = "";
             try
             {
+                await releasingObservation;
                 Date = command == "" ? await bridge.ReadDate(profile, lifetime.Token) :
                     await bridge.ChangeDate(new DateCommand { profile_id = profile, session_id = sessionId,
                         display_name = displayName, gender = gender, address_style = addressStyle,
@@ -305,12 +319,17 @@ namespace Yining
 
         public bool Attend(string id, bool pointed)
         {
+            InterruptObservation();
             if (Busy || State == DialogueState.Review || Date?.phase != "playing") return false;
             SelectTarget(id);
             return world.Selected == id && SendInput("看看這個", pointed ? "point" : "gaze");
         }
 
         public string LastInitiative { get; private set; } = "";
+        internal string InitiativeGaze { get; private set; }
+        internal string InitiativeGesture { get; private set; }
+        internal string InitiativeMovement { get; private set; }
+        internal ReactionCue Reaction { get; private set; }
 
         internal bool ReactToHandoff(string id)
         {
@@ -319,11 +338,21 @@ namespace Yining
             return SendInput("…", "ambient", handed: id);
         }
 
-        internal bool UseProp(RoomItem item, Ray aim) => whItems && whItems.Interact(item, aim);
+        internal bool UseProp(RoomItem item, Ray aim)
+        {
+            if (item || PlayerCarrying) InterruptObservation();
+            return whItems && whItems.Interact(item, aim);
+        }
+
+        internal void InterruptObservation()
+        {
+            if (Observing) CancelTurn();
+        }
 
         public bool Consider()
         {
-            if (Busy || State != DialogueState.Idle || Date?.phase != "playing" || Sense == null)
+            if (Busy || TravelLocked || CanReplayVoice || State != DialogueState.Idle ||
+                Date?.phase != "playing" || Sense == null)
                 return false;
             return SendInput("…", "ambient");
         }
@@ -337,6 +366,8 @@ namespace Yining
 
         bool SendInput(string text, string source, string displayedTarget = "", bool arrival = false, string handed = "")
         {
+            bool observation = source == "ambient" && !arrival && string.IsNullOrEmpty(handed);
+            if (!observation) InterruptObservation();
             if (Busy || !isActiveAndEnabled || (Date != null && Date.phase != "playing")) return false;
             if (string.IsNullOrWhiteSpace(text))
             {
@@ -376,8 +407,16 @@ namespace Yining
             Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = Provider = "";
             SubtitleOnly = false;
             LastInitiative = "";
+            InitiativeGaze = InitiativeGesture = InitiativeMovement = "";
+            Reaction = null;
             LastMemoryRefs = Array.Empty<string>();
             Ambient = source == "ambient";
+            awaitingObservation = observation;
+            if (!observation)
+            {
+                glanceUntil = 0;
+                Room?.ReleaseWatch();
+            }
             if (!Ambient) Subtitle = "";
             Interrupted = false;
             State = DialogueState.Thinking;
@@ -415,7 +454,14 @@ namespace Yining
                     turn = null;
                     inFlight = false;
                     Ambient = false;
-                    if (character) character.LookAtPlayer();
+                    awaitingObservation = false;
+                    if (character && State != DialogueState.Listening)
+                    {
+                        character.EndAttention();
+                        if (LastInitiative == "watch" && !source.IsCancellationRequested)
+                            glanceUntil = Time.unscaledTime + 4;
+                        else character.LookAtPlayer();
+                    }
                 }
             }
         }
@@ -436,6 +482,8 @@ namespace Yining
             Provider = plan.provider;
             if (Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
             {
+                // An unsolicited check must never ask the player to retry it.
+                if (Ambient) return false;
                 // The service committed verified input but rejected its own
                 // performance. Do not speak the draft or repeat the write.
                 if (plan.confirmed_input)
@@ -456,6 +504,7 @@ namespace Yining
 
         void DirectReply(TurnPlan plan)
         {
+            character.EndAttention();
             if (plan.expression != null && (string.IsNullOrEmpty(plan.speech_before) || plan.speech_style?.tone == "still"))
                 character.SetExpression(plan.expression.preset, plan.expression.weight, plan.expression.transition_seconds);
             RoomItem target = world.Find(plan.gaze?.target_id);
@@ -677,6 +726,16 @@ namespace Yining
             string opening = "";
             int delivered = 0;
             bool acknowledge = false, complete = false;
+            bool spokenInput = request.input.source is "text" or "asr";
+            if (spokenInput) character.AttendPlayer();
+
+            void React(ReactionCue cue)
+            {
+                if (!this || !character || token.IsCancellationRequested || Reaction != null ||
+                    cue?.turn_id != request.turn_id || LastTurnId != request.turn_id ||
+                    State != DialogueState.Thinking || HandlingItem) return;
+                if (character.ShowReaction(cue)) Reaction = cue;
+            }
 
             async Task PresentOpening(TurnPlan first)
             {
@@ -693,10 +752,15 @@ namespace Yining
 
             try
             {
+                // A player can take control of the UI immediately. Only the next
+                // HTTP call must wait for the old per-save turn lock to clear.
+                await releasingObservation;
+                token.ThrowIfCancellationRequested();
                 plan = request.world.senses != null && !Ambient && !subtitles
-                    ? await bridge.SpokenTurn(request, PresentOpening, token)
+                    ? await bridge.SpokenTurn(request, PresentOpening, token, spokenInput ? (Action<ReactionCue>)React : null)
                     : await bridge.Turn(request, token);
                 if (!ValidateReply(request, plan, token)) return;
+                awaitingObservation = false;
                 if (opening.Length == 0)
                 {
                     if (plan.actions.Length > 0 && Room)
@@ -705,6 +769,9 @@ namespace Yining
                     if (Ambient)
                     {
                         LastInitiative = plan.initiative;
+                        InitiativeGaze = plan.gaze?.kind;
+                        InitiativeGesture = plan.gesture;
+                        InitiativeMovement = plan.movement;
                         if (plan.initiative == "wait")
                         {
                             if (Date != null) Date = await bridge.ReadDate(profile, token);
@@ -986,15 +1053,27 @@ namespace Yining
 
         public void CancelTurn()
         {
+            bool detach = Observing;
             world?.ClearVoiceContext();
             bool cancelAgent = inFlight && !replaying && !whLocalTurn && LastTurnId != whTurnId && !awaitingResult &&
                 turn?.IsCancellationRequested == false && State != DialogueState.Recognizing && LastTurnId != "";
             if (State == DialogueState.Speaking) Interrupted = true;
             turn?.Cancel();
+            if (detach)
+            {
+                // Only a not-yet-presented background observation has no
+                // speech, gesture, action, or receipt to unwind. Its cancelled
+                // Run is no longer the owner and cannot reset the next turn.
+                turn = null;
+                inFlight = Ambient = awaitingObservation = false;
+            }
             speech?.Stop();
             asr?.CancelListening();
             if (character)
             {
+                Room?.ReleaseWatch();
+                glanceUntil = 0;
+                character.EndAttention();
                 character.ReleaseDelivery();
                 if (!HandlingItem)
                 {
@@ -1005,7 +1084,11 @@ namespace Yining
             }
             Transcript = "";
             State = DialogueState.Idle;
-            if (cancelAgent) _ = NotifyCancellation(LastTurnId);
+            if (cancelAgent)
+            {
+                var release = NotifyCancellation(LastTurnId);
+                if (detach) releasingObservation = release;
+            }
         }
 
         async Task NotifyCancellation(string id)

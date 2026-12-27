@@ -116,10 +116,16 @@ namespace Yining
             _ => 15
         };
 
-        // A plain JSON reply remains a single plan. A streamed reply carries
-        // one approved opening, then the same plan with an optional suffix.
+        [Serializable] sealed class StreamFrame
+        {
+            public string type = "";
+            public TurnPlan plan = null;
+        }
+
+        // Clients advertising reaction support may also receive a single
+        // final plan, including a silent action, after the optional cue.
         public Task<TurnPlan> SpokenTurn(TurnRequest body, Func<TurnPlan, Task> opening,
-                                         CancellationToken token)
+                                         CancellationToken token, Action<ReactionCue> react = null)
         {
             bool started = false;
             Task Present(TurnPlan plan)
@@ -129,15 +135,16 @@ namespace Yining
             }
             // Recover as a single committed plan. Never include local playback
             // in the network retry deadline or replay an already heard prefix.
-            return RecoverTransport(ct => RequestSpokenTurn(body, Present, ct), token, () => started,
+            return RecoverTransport(ct => RequestSpokenTurn(body, Present, ct, react), token, () => started,
                 ct => Send<TurnPlan>("POST", "/v1/turns", body, ct));
         }
 
         async Task<TurnPlan> RequestSpokenTurn(TurnRequest body, Func<TurnPlan, Task> opening,
-                                                CancellationToken token)
+                                                CancellationToken token, Action<ReactionCue> react)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/turns");
             request.Headers.Accept.ParseAdd("application/x-ndjson");
+            if (react != null) request.Headers.Add("X-Yining-Reaction", "1");
             request.Content = new StringContent(JsonUtility.ToJson(body), Encoding.UTF8, "application/json");
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(await RequestBudget(body)));
@@ -149,7 +156,7 @@ namespace Yining
             using var abort = timeout.Token.Register(response.Dispose);
             try
             {
-                return await ReadSpokenReply(response, opening, timeout);
+                return await ReadSpokenReply(response, opening, timeout, react);
             }
             catch (Exception) when (timeout.IsCancellationRequested)
             {
@@ -159,7 +166,7 @@ namespace Yining
         }
 
         static async Task<TurnPlan> ReadSpokenReply(HttpResponseMessage response, Func<TurnPlan, Task> opening,
-                                                    CancellationTokenSource timeout)
+                                                    CancellationTokenSource timeout, Action<ReactionCue> react)
         {
             var token = timeout.Token;
             if (response.Content.Headers.ContentType?.MediaType != "application/x-ndjson")
@@ -171,7 +178,18 @@ namespace Yining
             }
             using var stream = await response.Content.ReadAsStreamAsync();
             using var input = new StreamReader(stream, new UTF8Encoding(false, true));
-            var first = await ReadPlan(input, token);
+            string line = await ReadFrame(input, token);
+            var frame = JsonUtility.FromJson<StreamFrame>(line);
+            if (frame?.type == "reaction" && react != null)
+            {
+                react(JsonUtility.FromJson<ReactionCue>(line));
+                line = await ReadFrame(input, token);
+                frame = JsonUtility.FromJson<StreamFrame>(line);
+            }
+            if (frame?.type == "final" && react != null)
+                return frame.plan ?? throw new AgentException("缺少最終回應");
+            if (!string.IsNullOrEmpty(frame?.type)) throw new AgentException("不支援的回應格式");
+            var first = DecodePlan(line);
             if (first.actions == null || first.actions.Length != 0 || first.initiative != "speak" ||
                 string.IsNullOrWhiteSpace(first.speech_before))
                 throw new AgentException("無效的首句");
@@ -181,20 +199,23 @@ namespace Yining
             await opening(first);
             token.ThrowIfCancellationRequested();
             timeout.CancelAfter(TimeSpan.FromSeconds(10));
-            var final = await ReadPlan(input, token);
+            var final = DecodePlan(await ReadFrame(input, token));
             ValidateExtension(first, final);
             return final;
         }
 
-        static async Task<TurnPlan> ReadPlan(StreamReader input, CancellationToken token)
+        static async Task<string> ReadFrame(StreamReader input, CancellationToken token)
         {
             var line = await input.ReadLineAsync();
             token.ThrowIfCancellationRequested();
             if (line == null) throw new EndOfStreamException("Missing response frame");
             if (string.IsNullOrEmpty(line) || line.Length > 65536)
                 throw new AgentException("回應不完整");
-            return JsonUtility.FromJson<TurnPlan>(line) ?? throw new AgentException("Agent 回傳空資料");
+            return line;
         }
+
+        static TurnPlan DecodePlan(string line) =>
+            JsonUtility.FromJson<TurnPlan>(line) ?? throw new AgentException("Agent 回傳空資料");
 
         static void ValidateExtension(TurnPlan first, TurnPlan final)
         {
