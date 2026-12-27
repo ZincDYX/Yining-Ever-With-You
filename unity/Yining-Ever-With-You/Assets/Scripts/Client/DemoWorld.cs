@@ -33,7 +33,7 @@ namespace Yining
         bool facePlayerAfterAction;
         internal RoomCompanion Companion { get; set; }
         internal WHRoomInteraction Hands { get; set; }
-        Vector3 ActorPosition => Companion && Companion.enabled ? Companion.Position : character.transform.position;
+        internal Vector3 ActorPosition => Companion && Companion.enabled ? Companion.Position : character.transform.position;
 
         void Update()
         {

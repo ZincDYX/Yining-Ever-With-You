@@ -69,7 +69,10 @@ namespace Yining
 
         void ResetAttention()
         {
+            lastDay = client.Date?.day ?? 0;
             focus = lastFocus = "";
+            motion = oldDistance = 0;
+            sampled = lastCheck = 0;
             gazeStarted = Time.unscaledTime;
             DeferInitiative(gazeStarted);
             flips = revisits = 0;
@@ -109,11 +112,31 @@ namespace Yining
             nextPage.interactable = page < 3;
         }
 
+        void SampleFocus(float now)
+        {
+            // A controller ray/voice selection has its own locked target.
+            // This reports only current head/camera focus, never an old XR pose.
+            string id = "";
+            if (!Modal && controls.PoseReady)
+            {
+                var ray = view.ViewportPointToRay(new Vector3(.5f, .5f, 0));
+                id = Reading ? "comic" : client.World.Pick(ray)?.Id ?? "";
+            }
+            if (id == focus) return;
+            if (focus.Length > 0) lastFocus = focus;
+            if (id == lastFocus && id.Length > 0) revisits = Mathf.Min(999, revisits + 1);
+            focus = id;
+            gazeStarted = now;
+        }
+
         Senses Measure()
         {
+            // Arrival may be submitted before the first LateUpdate of a visit.
+            if (lastDay != (client.Date?.day ?? 0)) ResetAttention();
+            SampleFocus(Time.unscaledTime);
             var senses = new Senses
             {
-                focus = Reading ? "comic" : focus, page = page, flips = flips,
+                focus = focus, page = page, flips = flips,
                 dwell = focus.Length == 0 ? 0 : Mathf.Clamp(Time.unscaledTime - gazeStarted, 0, 3600),
                 revisits = revisits, idle = Mathf.Clamp(Time.unscaledTime - activeAt, 0, 3600),
                 motion = Mathf.Clamp(motion, -100, 100), distance = Mathf.Clamp(oldDistance, 0, 100),
@@ -181,11 +204,7 @@ namespace Yining
                 lastEdition = client.Date.edition;
                 if (paperCopy) paperCopy.Draw(lastEdition == "original" ? 1 : 2, lastEdition);
             }
-            if (lastDay != client.Date.day)
-            {
-                lastDay = client.Date.day;
-                ResetAttention();
-            }
+            if (lastDay != client.Date.day) ResetAttention();
             var keys = Keyboard.current;
             if (keys != null && !TextFocused)
             {
@@ -196,30 +215,20 @@ namespace Yining
             if (now >= sampled)
             {
                 sampled = now + .25f;
-                var snapshot = client.World.Capture();
-                var p = snapshot.character_position;
-                float distance = Vector3.Distance(view.transform.position, new Vector3(p[0], p[1], p[2]));
+                float distance = Vector3.Distance(view.transform.position, client.World.ActorPosition);
                 motion = oldDistance > 0 ? distance - oldDistance : 0;
                 oldDistance = distance;
-                var ray = view.ViewportPointToRay(new Vector3(.5f, .5f, 0));
-                string id = Reading ? "comic" : client.World.Pick(ray)?.Id ?? "";
-                if (id != focus)
-                {
-                    if (focus.Length > 0) lastFocus = focus;
-                    if (id == lastFocus && id.Length > 0) revisits = Mathf.Min(999, revisits + 1);
-                    focus = id;
-                    gazeStarted = now;
-                }
+                SampleFocus(now);
             }
-            if (probe) return;
             if (client.Ambient)
             {
-                if (TextFocused || input.text.Length > 0) client.CancelTurn();
+                if (!probe && (TextFocused || input.text.Length > 0)) client.CancelTurn();
                 // Observing in the background is not a new player input.
                 if (quietChecks == 0 || client.State == DialogueState.Speaking)
                     nextThought = Mathf.Max(nextThought, now + 8);
                 return;
             }
+            if (probe) return;
             if (!controls.PoseReady || !CanAttend || client.State != DialogueState.Idle)
                 DeferInitiative(now);
             else PollInitiative(now);

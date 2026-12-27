@@ -750,6 +750,8 @@ namespace Yining
             var face = actor ? actor.GetComponent<YiningExpressionController>() : null;
             var gestures = actor ? actor.GetComponent<YiningGestureController>() : null;
             var voiceSamples = FullVoice ? new float[512] : null;
+            var camera = Camera.main;
+            var expressionNames = new[] { "happy", "sad", "angry", "surprised", "relaxed" };
             int index = 0;
             foreach (var raw in lines)
             {
@@ -810,34 +812,82 @@ namespace Yining
                     text = client.Transcript;
                     Debug.Log($"COURSE_ASR partialChars={partialLength} finalChars={text.Length}");
                 }
-                bool lamp = client.LampOn;
-                bool quiet = text == "!idle";
-                var info = new CourseTurn { index = quiet ? index : ++index, lampBefore = lamp,
-                    source = quiet ? "ambient" : fromClip ? "asr" : "text", transcript = fromClip ? text : "" };
                 double start = Time.realtimeSinceStartupAsDouble;
-                if (quiet)
+                bool once = text == "!idle";
+                if (once || text.StartsWith("!quiet ", StringComparison.Ordinal))
                 {
+                    // !idle waits for one opportunity. !quiet N reserves N
+                    // uninterrupted seconds and never resets the backoff inside
+                    // that interval. No model decision or movement is scripted.
+                    int length = 12;
+                    if (!once) Require(int.TryParse(text.Substring(7), out length) &&
+                        length is >= 1 and <= 240, "quiet duration");
                     var ui = FindAnyObjectByType<DialogueView>();
                     Require(ui && ui.Ready, "missing awareness");
-                    bool began = ui.ObserveQuietInterval(true);
-                    while (!began && Time.realtimeSinceStartupAsDouble - start < 12)
+                    bool begin = true;
+                    int observations = 0;
+                    while (Time.realtimeSinceStartupAsDouble - start < length)
                     {
+                        bool began = ui.ObserveQuietInterval(begin);
+                        begin = false;
+                        if (began)
+                        {
+                            var idle = new CourseTurn { index = index, lampBefore = client.LampOn, source = "ambient",
+                                startedSeconds = (float)(Time.realtimeSinceStartupAsDouble - start) };
+                            yield return Observe(idle, start, false);
+                            observations++;
+                            if (once) break;
+                        }
                         yield return null;
-                        began = ui.ObserveQuietInterval(false);
                     }
-                    Require(began, "no initiative observation");
-                    info.startedSeconds = (float)(Time.realtimeSinceStartupAsDouble - start);
+                    if (once) Require(observations == 1, "no initiative observation");
+                    else Debug.Log($"COURSE_QUIET seconds={length} observations={observations}");
+                    continue;
                 }
-                else
-                {
-                    Require(fromClip ? client.SubmitReviewed(text, client.World.VoiceLockedTarget) :
-                        client.Submit(text), "submit");
-                    info.blocked = !client.Submit(text);
-                }
+                var info = new CourseTurn { index = ++index, lampBefore = client.LampOn,
+                    source = fromClip ? "asr" : "text", transcript = fromClip ? text : "" };
+                Require(fromClip ? client.SubmitReviewed(text, client.World.VoiceLockedTarget) :
+                    client.Submit(text), "submit");
+                info.blocked = !client.Submit(text);
+                yield return Observe(info, start, revoke);
+                if (index == 1 || info.status != "" || info.error != "")
+                    Capture("step-" + index);
+                yield return new WaitForSecondsRealtime(.4f);
+            }
+            var end = client.Calendar("end");
+            while (!end.IsCompleted) yield return null;
+            Require(end.Result, "end date");
+            Debug.Log($"COURSE_END day={client.Date.day} count={index}");
+
+            IEnumerator Observe(CourseTurn info, double start, bool revoke)
+            {
+                bool quiet = info.source == "ambient";
+                var head = actor ? actor.Head : null;
+                var initial = head ? head.rotation : Quaternion.identity;
+                var baseline = face ? Array.ConvertAll<string, float>(expressionNames, face.GetWeight) : null;
                 GameObject removed = null;
                 while (client.Busy)
                 {
                     float elapsed = (float)(Time.realtimeSinceStartupAsDouble - start);
+                    // Record the actual head bone and VRM output separately from
+                    // the control inputs. In-frame does not imply no occlusion.
+                    if (head && camera)
+                    {
+                        Vector3 p = camera.WorldToViewportPoint(head.position);
+                        if (p.z > camera.nearClipPlane && p.x > 0 && p.x < 1 && p.y > 0 && p.y < 1)
+                        {
+                            info.headInFrame = true;
+                            if (info.firstHeadMotionSeconds < 0 && Quaternion.Angle(head.rotation, initial) > 1f)
+                                info.firstHeadMotionSeconds = elapsed;
+                            if (face && info.firstFaceChangeSeconds < 0)
+                                for (int i = 0; i < expressionNames.Length; i++)
+                                    if (Mathf.Abs(face.GetWeight(expressionNames[i]) - baseline[i]) > .05f)
+                                    {
+                                        info.firstFaceChangeSeconds = elapsed;
+                                        break;
+                                    }
+                        }
+                    }
                     if (info.firstAttentionSeconds < 0 && gestures && gestures.AppliedAttentionDegrees > .4f)
                         info.firstAttentionSeconds = elapsed;
                     if (info.firstReactionSeconds < 0 && face && face.PreviewRendered && client.Reaction != null)
@@ -894,19 +944,12 @@ namespace Yining
                     if (client.Provider?.StartsWith("fallback:", StringComparison.Ordinal) == true)
                         info.error = client.Provider;
                     Debug.Log("COURSE_IDLE " + JsonUtility.ToJson(info));
-                    continue;
+                    yield break;
                 }
                 if (info.firstSubtitleSeconds < 0 && !string.IsNullOrEmpty(info.text))
                     info.firstSubtitleSeconds = info.seconds;
                 Debug.Log("COURSE_TURN " + JsonUtility.ToJson(info));
-                if (index == 1 || info.status != "" || info.error != "")
-                    Capture("step-" + index);
-                yield return new WaitForSecondsRealtime(.4f);
             }
-            var end = client.Calendar("end");
-            while (!end.IsCompleted) yield return null;
-            Require(end.Result, "end date");
-            Debug.Log($"COURSE_END day={client.Date.day} count={index}");
         }
 
         [Serializable]
@@ -915,6 +958,8 @@ namespace Yining
             public int index, voicedFrames, expressiveFrames;
             public float seconds, firstPlaybackSeconds = -1, firstSubtitleSeconds = -1, firstSignalSeconds = -1;
             public float firstAttentionSeconds = -1, firstReactionSeconds = -1, startedSeconds;
+            public float firstHeadMotionSeconds = -1, firstFaceChangeSeconds = -1;
+            public bool headInFrame;
             public bool blocked, removed, lampBefore, lampAfter, subtitleOnly, interrupted;
             public string reactionPreset, reactionGaze, initiative, gaze, gesture, movement;
             public string turn, state, text, error, target, status, source, transcript;

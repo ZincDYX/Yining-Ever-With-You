@@ -748,6 +748,7 @@ namespace Yining
         {
             ResetMind();
             CloseManuscript();
+            ResetAttention();
             items = Array.Empty<MemoryItem>();
             Show(0);
             input.text = "";

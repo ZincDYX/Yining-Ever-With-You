@@ -505,7 +505,7 @@ namespace Yining
         void DirectReply(TurnPlan plan)
         {
             character.EndAttention();
-            if (plan.expression != null && (string.IsNullOrEmpty(plan.speech_before) || plan.speech_style?.tone == "still"))
+            if (plan.expression != null && string.IsNullOrEmpty(plan.speech_before))
                 character.SetExpression(plan.expression.preset, plan.expression.weight, plan.expression.transition_seconds);
             RoomItem target = world.Find(plan.gaze?.target_id);
             if (plan.gaze?.target_id == "comic" && Manuscript) character.LookAt(Manuscript);
@@ -789,8 +789,17 @@ namespace Yining
                 }
                 else if (string.IsNullOrEmpty(plan.speech_before))
                 {
-                    if (plan.gesture != "none" && character.PlayGesture(plan.gesture))
-                        await Task.Delay(1150, token);
+                    if (plan.gesture != "none" && character.PlayGesture(plan.gesture) && plan.actions.Length > 0)
+                    {
+                        // Only an action that needs the same bones must wait.
+                        // An unvoiced glance can finish while the player speaks.
+                        var gesture = character.GetComponent<YiningGestureController>();
+                        while (gesture && gesture.isActiveAndEnabled && gesture.IsGesturing)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            await Task.Yield();
+                        }
+                    }
                 }
                 else
                 {
@@ -940,12 +949,16 @@ namespace Yining
         {
             bool gesturePlayed = false, started = false, ended = false;
 
+            // Blend from the listening cue straight to the approved expression.
+            // Waiting for the synthesizer here would flash the previous face.
+            // Mouth movement, vocal accents and gestures still follow the audio.
+            if (face != null && !token.IsCancellationRequested)
+                character.SetExpression(face.preset, face.weight, face.transition_seconds);
+
             void PlayReplyGesture()
             {
                 if (gesturePlayed || token.IsCancellationRequested) return;
                 gesturePlayed = true;
-                if (face != null && style?.tone != "still")
-                    character.SetExpression(face.preset, face.weight, face.transition_seconds);
                 if (!string.IsNullOrWhiteSpace(text))
                     character.BeginDelivery(style?.tone ?? "gentle", text.Length, started);
                 if (!string.IsNullOrEmpty(gesture) && gesture != "none") character.PlayGesture(gesture);

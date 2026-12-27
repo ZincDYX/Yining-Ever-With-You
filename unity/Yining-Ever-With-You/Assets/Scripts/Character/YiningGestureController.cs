@@ -182,7 +182,9 @@ namespace Yining
             if (rig == null) return;
             Vector2 angles = gaze.isActiveAndEnabled ? gaze.BodyAngles : Vector2.zero;
             var offset = expression && !walking && !anchor ? expression.HeadOffset : Vector2.zero;
-            bool available = !walking && !anchor && !IsGesturing;
+            // An arm clip can still be finishing when the player starts a
+            // new turn. Only head clips and physical constraints own the neck.
+            bool available = !walking && !anchor && current is not ("Nod" or "HeadTilt");
             attentionBlend = Mathf.MoveTowards(attentionBlend, attending && available ? 1 : 0,
                 Time.unscaledDeltaTime / (attending ? .28f : .38f));
             float amount = available ? Mathf.SmoothStep(0, 1, attentionBlend) : 0;

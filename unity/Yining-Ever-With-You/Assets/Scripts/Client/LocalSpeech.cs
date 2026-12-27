@@ -24,6 +24,7 @@ namespace Yining
         readonly string localeOverride;
         public bool SlowCpu { get; } = Array.IndexOf(Environment.GetCommandLineArgs(), "--qing-cpu") >= 0;
         readonly bool qing = Array.IndexOf(Environment.GetCommandLineArgs(), "--qing") >= 0;
+        readonly bool probe = Array.IndexOf(Environment.GetCommandLineArgs(), "--yining-probe") >= 0;
 
         public LocalSpeech(string endpoint = null, string localeOverride = "zh-CN")
         {
@@ -91,8 +92,10 @@ namespace Yining
                 };
                 if (streaming || localeOverride != null)
                     message.Headers.Add("X-Yining-Frames", "1");
+                var clock = probe ? System.Diagnostics.Stopwatch.StartNew() : null;
                 using var response = await http.SendAsync(
                     message, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+                long headersMs = clock?.ElapsedMilliseconds ?? 0;
                 // A stalled frame or WAV body is outside HttpClient's headers
                 // timeout. Close the stream even on Mono reads that ignore cancellation.
                 using var abort = cts.Token.Register(response.Dispose);
@@ -119,7 +122,8 @@ namespace Yining
                     buffer = new SpeechBuffer();
                     download = ReceivePcmAsync(response, buffer, cts.Token);
 
-                    // Buffer about 200 ms before starting playback.
+                    // This is 200 ms of waveform, not a 200 ms sleep. If the
+                    // first packet already has enough samples, play immediately.
                     while (buffer.BufferedSamples < SpeechBuffer.SampleRate / 5 &&
                            !download.IsCompleted)
                     {
@@ -146,6 +150,7 @@ namespace Yining
                 if (!voice || voice.isPlaying)
                     throw new AgentException("音源忙碌");
 
+                long readyMs = clock?.ElapsedMilliseconds ?? 0;
                 playing = voice;
                 voice.clip = clip;
                 voice.loop = false;
@@ -156,6 +161,9 @@ namespace Yining
 
                 if (!voice.isPlaying)
                     throw new AgentException("無法播放語音");
+                if (clock != null)
+                    Debug.Log($"COURSE_AUDIO turn={request.TurnId} streaming={streaming} headersMs={headersMs} " +
+                              $"bufferMs={readyMs - headersMs} playMs={clock.ElapsedMilliseconds - readyMs}");
 
                 var lips = voice.GetComponent<YiningLipSyncController>();
                 if (lips) lips.SetAudioLength(clip, buffer == null ? clip.samples : 0);
