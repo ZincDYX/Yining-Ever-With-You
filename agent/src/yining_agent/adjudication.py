@@ -330,14 +330,23 @@ quote 逐字複製完整 player（含全部標點、前後句及限定條件，�
 class FeelingDraft(Data):
     event_ref: str = Field(max_length=16)
     speech: str = Field(max_length=80)
-    kind: Literal["feeling", "reported_event"] = "feeling"
+    kind: Literal["feeling", "reported_event", "both"] = "feeling"
+    feeling: str = Field(default="", max_length=80)
+
+    def valid_parts(self):
+        if not self.speech.strip() or len(self.speech + self.feeling) > 80:
+            return False
+        if self.kind != "both":
+            return not self.feeling
+        return bool(self.feeling.strip()) and norm(self.speech) != norm(self.feeling)
 
 
 FEELING_DRAFT = """
-你是沈以寧。只處理玩家明確詢問一件未解的事。只輸出 {"kind":"feeling","event_ref":"對應的事件編號","speech":"一句自然口語"}。
+你是沈以寧。只處理玩家明確詢問一件未解的事。只輸出 {"kind":"feeling","event_ref":"對應的事件編號","speech":"一句自然口語","feeling":""}。
 若只問你現在的感受，kind=feeling，只說一種主觀感受，不複述經過，不推測別人。
 若只要求回想玩家曾說過的內容，kind=reported_event，只轉述該事件的「玩家原話」，主語換成「你」，不補前因、後果、動機或新細節。
-若詢問其他話題、混合問題、要求動作、臆測或不能唯一對應已有事件，event_ref 和 speech 留空。不能提議或反問。
+同時問這件事的經過和你現在的心情，kind=both，speech 僅轉述上述原話，feeling 僅談你此刻符合 state 的感受。各自帶標點，接在一起讀，總共不超過八十字。其餘 kind 的 feeling 一律留空。
+涉及其他話題、不同事件、要求動作、臆測或不能唯一對應已有事件，event_ref、speech 和 feeling 留空。不能提議或反問。
 """
 
 
@@ -386,6 +395,21 @@ consistent：speech 的感受和 state 是否相容？不確定填 false。
 event_ref：從 pending 的鍵選出 player 唯一指涉的未解事件。無法判斷填空字串。
 quote：完整逐字複製 speech，保留標點。
 只輸出 {"asks_current_feeling":false,"only_current_feeling":false,"consistent":false,"event_ref":"","quote":""}。
+"""
+
+
+class EventReview(Data):
+    complete: StrictBool
+    report: ReportReview
+    feeling: FeelingReview
+
+
+EVENT_REVIEW = """
+獨立核對玩家問題及兩段台詞。先找出問題唯一涉及的未解事件，不要依台詞選事件。兩段各自填寫事件編號。
+complete 僅在 player 同時問該事件的經過和以寧現在的心情、沒有其他要求、兩段恰好完整作答時為 true。多事件、要求操作、因果猜測或混淆當事人一律 false。
+report 只查 speech。asks_report 核對問題有沒有要求回想玩家曾說的事，supported 核對每個細節都有同一筆玩家原話支持且無臆測，actor_is_player 核對主語。source 抄該筆完整玩家原話，quote 抄完整 speech。
+feeling 只查 feeling。asks_current_feeling 核對問題是否還詢問以寧當下感受，only_current_feeling 核對是否只談以寧的主觀感受，不添加事實、承諾或推斷。consistent 核對感受是否符合 state。quote 抄完整 feeling。
+只輸出 {"complete":false,"report":{"asks_report":false,"supported":false,"actor_is_player":false,"event_ref":"","source":"","quote":""},"feeling":{"asks_current_feeling":false,"only_current_feeling":false,"consistent":false,"event_ref":"","quote":""}}。布林值嚴格使用 true 或 false。不確定填 false。
 """
 
 

@@ -306,13 +306,15 @@ def input_only(decision):
     return replace(decision, mind=mind, direction=None, links=(), preview=None, action=None)
 
 
-def receipt_performance(req, decision, trace):
+def receipt_performance(req, decision, trace, choice=None):
     """Discard speculative speech. Only the executor can describe the outcome."""
     safe = input_only(decision)
-    safe.action = decision.action
+    chosen = [choice.evidence] if choice else []
+    safe.links = tuple(record.id for record in chosen)
+    safe.action = choice.action if choice else decision.action
     trace.update(receipt_only=True, presented="speak", movement="stay")
-    plan = Proposal(speech_before="…", actions=[safe.action], memory_refs=[])
-    return validate(req, plan, []), safe, []
+    plan = Proposal(speech_before="…", actions=[safe.action], memory_refs=list(safe.links))
+    return validate(req, plan, chosen), safe, chosen
 
 
 async def audit(judge, message, view, schema, trace, timer):
@@ -606,42 +608,9 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
 
 
 async def reviewed_event(model, judge, packet, line, eligible, trace):
-    pending = {k: v for k, v in eligible.items() if v.get("event") and v.get("status") == "unresolved"}
-    if not pending:
-        return None
-    view = dict(player=packet["player"], state=packet["state"], pending=perspective.views(pending))
-    trace["feeling_route"] = "redraft"
-    try:
-        # Never approve a disputed utterance by relaxing its original
-        # verdict. Discard it and expose only confirmed emotional context.
-        response = await asyncio.wait_for(request(
-            model, episodes.BOUNDARY + adjudication.FEELING_DRAFT, view, 145), timeout=3.)
-        draft = adjudication.FeelingDraft.model_validate_json(response)
-        if (draft.event_ref not in pending or not draft.speech.strip() or not acting.safe_text(draft.speech)
-                or norm(draft.speech) == norm(packet["player"])):
-            return None
-        line = line.model_copy(update=dict(speech=draft.speech, refs=[draft.event_ref], gesture="none"))
-        if draft.kind == "reported_event":
-            # An event label cannot substitute for the player's own testimony.
-            if not pending[draft.event_ref].get("source"):
-                return None
-            check = await asyncio.wait_for(audit(
-                judge, adjudication.REPORT_REVIEW, dict(view, speech=line.speech), adjudication.ReportReview,
-                trace, "feeling_review_ms"), timeout=3.)
-            trace["report_verified"] = check.confirms(line, pending)
-            return line.model_copy(update=dict(movement="stay", gaze="player")) if trace["report_verified"] else None
-        vote = await asyncio.wait_for(audit(
-            judge, adjudication.FEELING_REVIEW, dict(view, speech=line.speech), adjudication.FeelingReview,
-            trace, "feeling_review_ms"), timeout=3.)
-        trace["feeling_review"] = dict(asks_current_feeling=vote.asks_current_feeling,
-                                       only_current_feeling=vote.only_current_feeling,
-                                       subject_match=vote.event_ref == draft.event_ref,
-                                       verbatim=vote.quote == line.speech, consistent=vote.consistent)
-        valid = vote.confirms(line, pending)
-    except RECOVERY_ERRORS:
-        valid = False
-    trace["feeling_verified"] = valid
-    return line.model_copy(update=dict(movement="stay", gaze="player")) if valid else None
+    from . import event_recovery
+    return await event_recovery.reviewed_event(model, judge, packet, line, eligible, trace,
+                                               request=request, audit=audit)
 
 
 async def isolated_admission(core, judge, req, packet, correction, book, read, decision, scope, trace, old):
@@ -988,6 +957,13 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
             trace["execution_check"] = "conflict" if action else "no_action"
             issue = "premature"
         trace["speech_issue"] = issue
+        # A failed utterance is never a grant of authority. Only an already
+        # agreed choice can proceed, and only the receipt can say what happened.
+        if not attempt and issue in ("unsupported", "missing", "premature") and line and not line.task:
+            choice = resolution.ChoiceReceipt.prove(req, read, verdict, decision, scope, source, book, trace)
+            if choice:
+                trace["action_check"] = "independent_choice"
+                return receipt_performance(req, decision, trace, choice)
         if (issue == "premature" and trace["action_authorized"]
                 and resolution.requires_receipt(req, read, verdict, line, decision)):
             # Ignore the whole performance, including its voice preview and

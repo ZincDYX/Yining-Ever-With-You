@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 
 from . import recall
+from .contracts import Intent
+from .memory import MemoryRecord
 from .memory.anchors import folded, locate
 from .memory.facts import owner_key
 from .memory.ledger import slot
@@ -34,7 +36,7 @@ def present_exchange(read, review, line, decision, permission):
 
 def named_point(req, read, permission):
     """Resolve literal identity only. A candidate carries no permission to act."""
-    from .contracts import CATALOG, Intent
+    from .contracts import CATALOG
     from .planning import allowed
     from .semantic import direct_request
     text = req.input.text
@@ -137,6 +139,45 @@ class EvidenceScope:
         # question may cover additional people or attributes.
         keys = set(selected) | self.required
         return {k: v for k, v in self.allowed.items() if not keys or k in keys}
+
+
+@dataclass(frozen=True)
+class ChoiceReceipt:
+    """A selection proven without treating the actor's words as evidence."""
+    action: Intent
+    evidence: MemoryRecord
+
+    @classmethod
+    def prove(cls, req, read, review, decision, scope, source, book, trace):
+        from .semantic import direct_request
+
+        if not (source and source.owner == "player" and source.presentation == "show"
+                and req.input.source in ("text", "asr") and direct_request(req.input.text)
+                and trace.get("action_authorized") and trace.get("preference_request") == "choose"
+                and read.action in ("recommend", "point_at") and read.recall
+                and read.who in ("self", "question") and read.confidence >= .85
+                and read.event == "none" and not read.facts and not decision.accepted
+                and read.period in ("current", "usual") and review and review.request == "recommend"
+                and review.roles == "aligned" and review.period in ("", "current", "usual")
+                and review.speech not in ("owner", "time", "ooc")):
+            return None
+        # The intersection can hide an additional, disputed selection.
+        if (scope.clarify or len(scope.required) != 1
+                or set(read.select) != scope.required or set(review.answers) != scope.required):
+            return None
+        record = book.handles[read.select[0]]
+        if (record.status != "active" or record.entry.subject_id != "player"
+                or record.entry.category != "preference"):
+            return None
+        point = recall.unique_point(req, [record])
+        if (not point or read.target and read.target != point.target_id
+                or decision.action and decision.action != point):
+            return None
+        if read.action == "point_at" and decision.action != point:
+            return None
+        if read.action == "recommend" and decision.reason != "recommend":
+            return None
+        return cls(point, record)
 
 
 def align_action(req, read, review, decision, chosen, trace):
