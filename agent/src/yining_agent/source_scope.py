@@ -11,16 +11,18 @@ from .memory.proofs import source_units
 
 PROMPT = """
 你正在讀玩家對沈以寧說的一句話，這是一對一的對話，第二人稱通常指沈以寧本人，引述時才按引述裡的角色判斷。只閱讀 player，不猜答案。只輸出下列 JSON。
-{"owner":"unclear","owner_words":"","presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":""}
+{"owner":"unclear","owner_words":"","presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":"","questions":[]}
 question 與 owner 分開。若問以寧自己的過去、個人習慣或人物經歷（含問題中預設的經歷）填 biography；問眼前物件的來歷或準備經過填 prop。玩家自身、兩人互動、現在感受、想像及其他都填 other。
 premise 僅用於 biography。若問法預先假設了以寧的某件往事，填這段前提的連續原文，否則留空。
 owner 只判斷被詢問或用來挑選物品的資料歸屬。owner_words 抄出所有者的最短原文，不是聽者或代為操作的人。
+當玩家詢問自己物件上的屬性時，另填 items 字串陣列，逐項摘出被問的無生命物件名詞原文，不含所有者與屬性。不要填人、代詞、稱謂、他人的物件或僅用於選物的候選物。其餘省略。
 player = 說話的玩家本人，第一人稱所有物、第一人稱的偏好或經歷。character = 正在被問的沈以寧本人，包括她過去做過什麼，即使有不合理前提也不准代她否認。
 third_party = 必須有獨立的第三個人作為所有者，明確寫出此人的名字、稱謂或第三人稱代詞。mixed = 同時詢問多名所有者。其餘 unclear。只問此刻的心情用 unclear。不要把 question 的 other 填進 owner。
 presentation 單獨判斷玩家是否授權當場操作。request_display 表示有，包含問句形式的邀請、一起操作、指出實物或挑選後展示。
+單純邀請一起查看某件物品時，聽者不是資料所有者，owner 填 unclear，question 填 other。若另外詢問來歷或經歷，一定要在 questions 逐項列出口頭問題。
 explicit_veto 僅限明說不要動手、撤回、否定或只要口頭回答，必須在 veto_words 抄出拒絕或限制的原文。它優先於前文。其餘一律 unspecified 且 veto_words 留空。
 disclosures 列出直接陳述可持續保存的具體資料的分句編號，包括多人各自的事情、作品、習慣、物品或屬性與更正。
-只用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受或戀愛事件不算資料。沒有就填 []。
+只列實際含有屬性值的分句，不列鋪墊、條件、原因或補述。用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受、關係事件、致歉都填 []。沒有要問的事必須填 questions=[]，不用 null。
 """ + answer_parts.EXTRACT
 
 
@@ -41,8 +43,16 @@ class QuestionScope(Data):
         # Neither alias grants a fact, a gesture or a citation.
         if not isinstance(parts, list):
             return parts
-        return [["setting", part[1]] if isinstance(part, (list, tuple)) and len(part) == 2
-                and part[0] in ("biography", "prop") else part for part in parts]
+        def normalize(part):
+            if not isinstance(part, (list, tuple)) or len(part) != 2:
+                return part
+            kind, span = part
+            if kind in ("biography", "prop"):
+                kind = "setting"
+            # Only exact zero-based unit IDs are meaningful. Validate
+            # against the current input in check_questions below.
+            return [kind, f"u{span}" if type(span) is int else span]
+        return [normalize(part) for part in parts]
 
     @field_validator("questions")
     @classmethod
@@ -62,9 +72,25 @@ class SourceScope(QuestionScope):
     owner: Literal["player", "character", "other", "mixed", "unclear"]
     premise: str = Field(default="", max_length=600)
     owner_words: str = Field(default="", max_length=64)
+    items: list[str] = Field(default_factory=list, max_length=6)
     presentation: Literal["show", "voice", "unspecified"]
     disclosures: list[str] = Field(default_factory=list, max_length=8)
     questions: list[answer_parts.Part] = Field(default_factory=list, max_length=6)
+
+    @classmethod
+    def voice_only(cls, reading):
+        return cls(owner="unclear", presentation="voice",
+                   question=reading.question, questions=reading.questions)
+
+    @field_validator("disclosures", mode="before")
+    @classmethod
+    def disclosure_units(cls, values):
+        # The only consequence of a disclosure is a coverage check. Accept
+        # wrapped IDs, but no inferred offsets or model-provided text.
+        if not isinstance(values, list):
+            return values
+        return [next(iter(item.values())) if isinstance(item, dict) and len(item) == 1
+                and set(item) <= {"id", "unit", "source_unit"} else item for item in values]
 
     @model_validator(mode="before")
     @classmethod
@@ -98,10 +124,22 @@ class SourceScope(QuestionScope):
     def grounded(self, text):
         units = source_units(text)
         owner = self.owner if locate(self.owner_words, text) else "unclear"
-        question = "biography" if owner == "character" and self.question == "other" else self.question
+        # A person invited to act need not be the subject of a biographical
+        # question. Keep the independent topic and the possible owner conflict
+        # for the command review. Never drop an actual question or premise.
+        display_only = self.presentation == "show" and not self.questions and not self.premise
+        question = self.question
+        # Only infer an omitted domain. Explicitly asking how she feels
+        # does not describe an event in her biography. An asserted premise
+        # or a separate setting question still requires a source.
+        history = ("question" not in self.model_fields_set or self.premise
+                   or any(kind == "setting" for kind, _ in self.questions))
+        if owner == "character" and question == "other" and history and not display_only:
+            question = "biography"
         premise = locate(self.premise, text) if question == "biography" else ""
         questions = answer_parts.grounded(self.questions, text)
-        return self.model_copy(update=dict(owner=owner, question=question, premise=premise,
+        items = [name for item in self.items if (name := locate(item.strip(), text)) and 2 <= len(name) <= 40]
+        return self.model_copy(update=dict(owner=owner, question=question, premise=premise, items=items,
                                            questions=questions, disclosures=[
             units[k] for k in dict.fromkeys(self.disclosures) if k in units
         ]))

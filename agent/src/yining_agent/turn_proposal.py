@@ -8,7 +8,7 @@ import json
 from time import perf_counter
 from dataclasses import dataclass
 
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, field_validator
 
 from . import acting, adjudication, episodes, interpret, perspective, semantic, working
 from .story import norm
@@ -19,6 +19,17 @@ from .stream_audit import ClosedFields
 class Delivery(acting.Performance):
     task: str = ""
     history: list[str] = Field(default_factory=list, max_length=5)
+
+    @field_validator("speech")
+    @classmethod
+    def single_paragraph(cls, value):
+        # A line break between complete sentences is layout, not content.
+        # Keep any unsafe or non-sentence break for the normal rejection.
+        parts = value.splitlines()
+        if len(parts) < 2 or not all(not part.strip() or part.rstrip()[-1] in "。！？!?…" for part in parts[:-1]):
+            return value
+        joined = "".join(part.strip() for part in parts)
+        return joined if acting.safe_text(joined) else value
 
 
 class PassiveCheck(adjudication.SpeechAudit):
@@ -45,6 +56,7 @@ def joint_view(reader, packet):
                 entry[field] = raw[field]
         evidence[key] = entry
     return dict(reader, evidence=evidence, character=actor["character"], recent=packet["recent"],
+                **({"frame": actor["frame"]} if "frame" in actor else {}),
                 earlier_player_quotes=packet["earlier"], avoid_phrasing=packet["avoid_phrasing"],
                 recent_delivery=packet.get("delivery", []),
                 room={k: v for k, v in actor["scene"].items()
@@ -54,6 +66,11 @@ def joint_view(reader, packet):
 def delivery(value):
     if not isinstance(value, dict):
         return None
+    # A spoken proposal and a physical displacement use separate channels.
+    # A stationary direction cannot grant motion, a goal, or an action.
+    if (value.get("move") in ("stay", "none") and value.get("movement", "stay") == "stay"
+            and isinstance(value.get("speech"), str) and value["speech"].strip()):
+        value = dict(value, move="speak", movement="stay")
     try:
         return interpret.performance(Delivery, value)
     except ValueError:
@@ -145,6 +162,8 @@ class JointStream(ReviewStream):
             if draft:
                 self.start_audit(draft)
                 self.standalone = True
+        if self.task is not None:
+            return
         if not {"who", "event", "confidence", "recall", "appraisal", "feeling", "reliability"} <= row.keys():
             return
         if not ("new_facts" in row or "facts" in row):
@@ -153,15 +172,15 @@ class JointStream(ReviewStream):
             checked = episodes.decode(json.dumps(row), {})
         except ValueError:
             return
-        if self.task is None and (self.standalone or checked.facts or checked.event != "none" or checked.action != "none"):
-            # A later change to a defaulted field invalidates the speculative vote.
-            # resolve compares every field of the normalized audit projection.
-            self.early = projection(checked.model_dump(mode="json"), self.fields)
-            self.task = asyncio.create_task(self.check(self.early))
+        # The authority projection can close before speech. Resolve compares
+        # every field again, including later overrides of optional defaults.
+        self.early = projection(checked.model_dump(mode="json"), self.fields)
+        self.trace["input_lead_start_ms"] = round((perf_counter() - self.started) * 1000, 2)
+        self.task = asyncio.create_task(self.check(self.early))
 
     async def consume(self, pieces):
         self.line = None
-        started = perf_counter()
+        self.started = started = perf_counter()
         fields = ClosedFields(self._prefix)
         raw = ""
         count = 0

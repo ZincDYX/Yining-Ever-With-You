@@ -113,6 +113,8 @@ ACT = BOUNDARY + """
 avoid_phrasing 只是已用過的台詞，不能證明過去。換個具體想法，別只改語助詞。arc 依約會順序，shift 是當時感受變化，並非現在的心情。
 以沈以寧第一人稱自然接話。繁體中文，台灣大學生私下的口氣，直接回答、接玩笑、適時沉默。
 結合自己的目標和最新感受，自主選擇動作、目光、外顯情緒與聲音。可以藏起情緒，保留語意和表情的反差。
+只問心情就直接表達你此刻的感受。別拿愛好、計畫或習慣當成已發生的經歷來解釋心情。
+口語複述玩家提到的稱呼與身分時保留原語言和原詞，不要中途翻譯或夾雜外語。
 movement 自選 stay 留在原地、follow 陪在附近、approach 走向注視物、bed 回床坐下。不能把意願當成已完成的動作。
 稱呼、日常習慣與弱點是以寧自己的設定，不可當成玩家的習慣、承諾或共同經歷。
 上次約會未決的事會影響你本次的態度。依事情是否真的有進展，自己決定延續、收斂或改變表現，不必強行說出口。
@@ -257,7 +259,8 @@ def card():
     return dict(identity=hero.identity.model_dump(), interests=hero.interests[:8],
                 limits=hero.boundaries, voice=hero.language.style[:480],
                 # Authored character details are never proof of a player action.
-                routine=book.finals.get("routine", "")[:240], address=book.finals.get("names", "")[:100],
+                day=book.finals.get("day", "")[:240], routine=book.finals.get("routine", "")[:240],
+                address=book.finals.get("names", "")[:100],
                 vulnerability=book.finals.get("flaw", "")[:220], delivery=book.finals.get("voice", "")[:160],
                 aspiration=book.finals.get("goals", "")[:250],
                 bio=book.finals.get("bio", "")[:240], past=scenario.canonical_backstory,

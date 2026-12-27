@@ -39,6 +39,20 @@ def present_exchange(read, review, line, decision, permission):
     return permission == "character" or bool(disclosure)
 
 
+def confirmed_parent(book, read, decision):
+    """A verified relationship link is context, not a new recall question."""
+    parent = book.handles.get(read.link)
+    if (not parent or not decision.parent or parent.id != decision.parent or decision.event != read.event
+            or read.recall or read.select or read.action != "none" or read.who != "self" or decision.action):
+        return ""
+    return read.link
+
+
+def named_targets(text):
+    from .contracts import CATALOG
+    return {key for key, item in CATALOG.items() if locate(item.name, text)}
+
+
 def named_point(req, read, permission):
     """Resolve literal identity only. A candidate carries no permission to act."""
     from .contracts import CATALOG
@@ -50,9 +64,15 @@ def named_point(req, read, permission):
             or read.select or read.recall or read.action != "point_at" or read.confidence < .85
             or read.target not in CATALOG or not direct_request(text)):
         return None
-    names = {key for key, item in CATALOG.items() if locate(item.name, text)}
+    names = named_targets(text)
     candidate = Intent(type="point_at", target_id=read.target)
     return candidate if names == {read.target} and allowed(req, candidate) else None
+
+
+def plain_inspection(source):
+    """No claim about an owner, history or other oral task."""
+    return bool(source and source.question == "other" and not source.questions and not source.disclosures
+                and source.owner == "unclear" and not source.owner_words and not source.premise)
 
 
 def named_inspection(req, read, decision, source):
@@ -62,15 +82,25 @@ def named_inspection(req, read, decision, source):
     from .semantic import direct_request
 
     text = req.input.text
-    if not (source and source.presentation == "show" and source.question == "other" and not source.questions
-            and req.input.source in ("text", "asr") and direct_request(text)
+    if not source or source.presentation == "voice" or source.questions or source.premise or source.disclosures:
+        return None
+    if source.presentation == "unspecified":
+        # Missing presentation evidence cannot also repair an uncertain
+        # interpretation, an unresolved owner or an unapproved actuator.
+        if not (decision.action and read.confidence >= .85 and plain_inspection(source)):
+            return None
+    elif not (plain_inspection(source) or source.owner == "character" and source.question in ("other", "biography")):
+        return None
+    if not (req.input.source in ("text", "asr") and direct_request(text)
             and read.who in ("self", "question") and read.action == "inspect"
             and read.target in CATALOG and not read.recall and read.event == "none" and not read.link
             and not read.select and not read.facts and not decision.accepted and not decision.event
             and not decision.links and not decision.reason):
         return None
-    matches = {k for k, item in CATALOG.items() if locate(item.name, text)}
+    matches = named_targets(text)
     candidate = Intent(type="inspect", target_id=read.target)
+    if decision.action and decision.action != candidate:
+        return None
     return candidate if matches == {read.target} and allowed(req, candidate) else None
 
 
@@ -80,7 +110,7 @@ def independent_inspection(req, read, review, line, decision, source):
 
     action = decision.action
     return bool(
-        source and source.presentation == "show" and source.question == "other" and not source.questions
+        plain_inspection(source) and source.presentation == "show"
         and req.input.source in ("text", "asr") and direct_request(req.input.text)
         and read.who in ("self", "question") and read.confidence >= .85 and not read.recall
         and read.event == "none" and not read.facts and not read.select and not read.link
@@ -88,7 +118,7 @@ def independent_inspection(req, read, review, line, decision, source):
         and action and read.action == action.type == "inspect" and read.target == action.target_id
         and not line.refs and not line.task and not review.answers and review.request == "none"
         and review.roles == "aligned" and review.speech in ("ok", "unsupported")
-        and review.execution in ("", f"inspect@{action.target_id}"))
+        and not review.execution)
 
 
 def requires_receipt(req, read, review, line, decision):
@@ -128,6 +158,22 @@ class EvidenceScope:
     clarify: bool
 
     @staticmethod
+    def named_item(row, key, agreed, source, text, review, read):
+        """An attribute on an object need not be stored under the speaker.
+
+        Only the exact noun in the unaided reading can identify the item.
+        Both record selections and a literal value are still required. This
+        never transfers ownership, permits a gesture, or resolves a homonym.
+        """
+        if (key not in agreed or row.kind != "note" or source.owner != "player"
+                or source.presentation == "show" or read.action != "none"
+                or review.roles != "aligned" or review.request != "none" or review.execution
+                or review.grounded != "memory" or review.speech != "ok"):
+            return False
+        return any(folded(item) == folded(row.binding.subject) and locate(item, text)
+                   for item in source.items)
+
+    @staticmethod
     def origin(evidence, child):
         """Return only a direct, verified antecedent visible in this projection."""
         from .event_recovery import linked_sources
@@ -155,7 +201,8 @@ class EvidenceScope:
         qualifier = locate(review.qualifier, text) if review else ""
         allowed, blocked = {}, set()
         for key, row in timed.items():
-            if source and read.recall and source.excludes(row):
+            if (source and read.recall and source.excludes(row)
+                    and not cls.named_item(row, key, agreed, source, text, review, read)):
                 blocked.add(key)
                 continue
             ambiguous = book.ambiguous(text, row)

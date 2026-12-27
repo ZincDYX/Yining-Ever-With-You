@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field, PrivateAttr, StrictBool, StrictInt, ValidationInfo, field_validator, model_validator
 
-from . import life_history
+from . import life_history, perspective
 from .contracts import CATALOG, Data
 from .memory.anchors import folded, locate
 from .memory.models import POLICY
@@ -86,6 +86,7 @@ class InputAudit(Observation):
     approved: list[StrictInt] = Field(max_length=5)
     spans: dict[str, str] = Field(default_factory=dict, max_length=5)
     citations: dict[str, str] = Field(default_factory=dict, max_length=5)
+    antecedents: dict[str, str] = Field(default_factory=dict, max_length=5)
     direct: list[StrictInt] = Field(default_factory=list, max_length=5)
     whole_source: StrictBool = False
     subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
@@ -99,6 +100,9 @@ class InputAudit(Observation):
 
     def bind_claims(self, claims, text):
         """Bind whole-source or 1-based votes only with unique literal evidence."""
+        if self.antecedents and not self.citations:
+            # An orphaned owner reference must never become a bare approval.
+            return self.model_copy(update={"approved": [], "retractions": []})
         if self.citations:
             if self.whole_source:
                 return self.model_copy(update={"approved": [], "retractions": []})
@@ -132,8 +136,41 @@ class InputAudit(Observation):
         return not self.coverage and bool(locate(self.omission, text))
 
 
+CLAUSE_OWNERS = """
+核對 properties 中每項「屬性、值」歸屬於誰，鍵是資料編號。原話中主詞與資料主人必須相同，且後句省略前句的主詞。
+links 每項填 [值分句編號,主人分句編號,主人原文]。另以 direct 列出玩家直接肯定陳述、屬於玩家本人的資料編號（整數）。
+替別人做事不代表那是自己的屬性。替人挑選、轉述、推測、否定、多位主人或歧義一律略過。只輸出 JSON，不確定用 {"links":{},"direct":[]}。
+"""
+
+
+class ClauseOwners(Data):
+    links: dict[str, tuple[str, str, str]] = Field(max_length=5)
+    direct: list[StrictInt] = Field(default_factory=list, max_length=5)
+
+    def corroborate(self, verdict, claims, pending, text):
+        """Locate omitted citation metadata. Never add or change an approval."""
+        from .memory.proofs import support
+
+        for key, (unit, prior, owner) in self.links.items():
+            if key not in pending or key in verdict.antecedents:
+                continue
+            if verdict.citations.get(key) != unit or verdict.subjects.get(key) != owner:
+                continue
+            index = int(key)
+            if (owner == "我") != (index in self.direct):
+                continue
+            candidate = verdict.model_copy(update={
+                "antecedents": {**verdict.antecedents, key: prior},
+                "direct": sorted(set(verdict.direct) | {index}) if owner == "我" else verdict.direct,
+            })
+            if support(index, claims[index], claims, candidate, text).verified:
+                verdict = candidate
+        return verdict
+
+
 class SpeechAudit(Data):
     answer_spans: list[str] = Field(default_factory=list, max_length=6, exclude=True, repr=False)
+    voices: dict[str, str] | None = Field(default=None, max_length=7, exclude=True, repr=False)
     # Keep the excerpts out of serialised traces. The original JSON format is
     # readable offline, but a live review must explicitly examine this channel.
     life: list[str | tuple[str, str, str]] | None = Field(default=None, max_length=5, exclude=True, repr=False)
@@ -156,12 +193,27 @@ class SpeechAudit(Data):
     speech: Literal["ok", "owner", "time", "unsupported", "ooc", "echo", "missing", "premature"]
     answers: list[str] = Field(max_length=6)
 
+    def matches_speakers(self, view):
+        """A whole-line vote cannot override a contradiction in one answer."""
+        # Speculative review may begin before the final draft is validated.
+        refs = view["以寧草稿"].get("refs")
+        if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+            return False
+        if not self.voices or self.voices.keys() != set(refs) | {"state"}:
+            return False
+        frame = perspective.speaker_frame(view["evidence"])
+        if self.voices["state"] not in (frame["state"], frame["trust"]):
+            return False
+        return all(ref in view["evidence"] and self.voices[ref] == frame.get(ref) for ref in refs)
+
     @model_validator(mode="after")
     def verify_history(self, info: ValidationInfo):
         view = info.context
         if isinstance(view, dict) and "以寧草稿" in view:
             if self.life is None or self.personal is None:
                 raise ValueError("life review missing")
+            if view.get("check_voices") and not self.matches_speakers(view):
+                self.roles = "swapped"
             self._life_error = life_history.check(view, self.life)
             # Temporal wording is not a source type. A supported fixed
             # history with zero ledger references has only one source domain.
@@ -217,7 +269,7 @@ parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，a
 明確點名一件眼前實物、請求當下操作時，preference_request 是 unknown，action 核對當前指令；不能沿用任何舊輪的許可或否定。只有本句明確拒絕才視為拒絕。
 索引從 0 開始。approved 只填原話支持的 candidate.facts 的整數索引陣列。逐項核對屬性、值、歸屬、時效、否定與版本。即使有多人也逐條核對，不用整句的主角代替每條事實的主人。
 每個核准項提供 subjects（原文中具體主人）與 citations（source_units 中同時含有原主人和完整值的 u 編號）。例格式 {"approved":[0,1],"subjects":{"0":"我","1":"同事"},"citations":{"0":"u0","1":"u1"},"direct":[0]}。索引與 u 編號彼此獨立。禁止用另一子句的值配對。direct 只列玩家親自直接陳述自己事實的索引。轉述、引語中的我、假設、替別人做事均不算。
-不必重抄原句。只有主詞省略、跨子句時才用 spans 對應到從明示主體到值的連續玩家原文，不要在同一索引同時使用 citations。不同主體不可跨句借用。
+唯一例外是同一句逗號後省略了相同的主詞。逐項獨立確認兩個分句確實是同一人、前句明寫主人、緊接的後句只有該人的動作或屬性。此時 citations 仍填含值的後句編號，另填 antecedents（該事實索引對應前句編號），subjects 填前句主人，玩家本人也要列入 direct。不要把主人和另一人的值拼接。換人、指代不明、轉述、否定、假設、引用一律不核准。不要同時填 spans。值前置而主人在後時才用 spans 填連續原文。
 temporary 依原話獨立核對時效，只有明確短期選擇才以從 0 開始的索引字串為鍵，值逐字複製同時包含時效限定與選擇值的連續原句。長期偏好或更正不填。
 retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
 不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。
@@ -234,21 +286,21 @@ life 必填，獨立列出所用的角色來源代號，不抄原文。只准複
 
 SPEECH = LIFE_REVIEW + """
 任務是獨立審核「以寧草稿」。先讀「玩家原話」，判斷所問人物、時間、屬性、來源和授權，再核對整句。禁止從草稿補造證據。
-1. current_facts 如有資料，是本輪原話中已核對的事實。只回應這些當下消息和感受，grounded=present，不用 answers；不允許額外經歷或習慣。對玩家自己剛陳述的長期習慣作出回應，不是以寧自述，personal 不填 history 或 invented。不能把一方的習慣算給另一方。
+1. 回應玩家剛陳述的事或答應眼前的邀請，grounded=present，不用 answers 或 life。提到東西的名字不代表講它的來歷。current_facts 如有資料，是本輪已核對的原話。對玩家自己的長期習慣作出回應，不是以寧自述，personal 不填 history 或 invented。不能把一方的習慣算給另一方。玩家只說了物件名稱或設計，不能補充它實際的外觀、感官經歷或所有權。資料主體是物件時，只能回答記錄裡該物件的屬性。
 answers 只能填本次 evidence 裡存在的編號。evidence 為空時 answers=[]。角色資料與物品的來源只填 life，單一事實選最直接的代號。角色資料能回答一部分、其餘坦言不確定時，grounded=canon，不把不確定本身當無據斷言。
 只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。state 只支持此刻的主觀感受，不能證明事情發生。parents 是已核實的事件關聯，可用原事件的原話解釋後續指代。acknowledged 只表示已有回應，不代表情緒復原、和好或原話失效。
 2. 玩家資料以有效期和版本為準，簡繁等義。不能把偏好說成排他限制，不能把偶爾說成總是，不能從其一推測排斥其餘，即使是反問。回應這一輪新披露不代表記得過去。曾指向、注視或提問不證明共同操作或所有權。共同執行需要成功回執及 shared=true。時間看 day、order（大者較晚），不能看編號。
-3. 以寧說的「你」是玩家。scene.handoff 是玩家送給以寧。角色設定裡的我指以寧。所說者與承受者、當事人顛倒用 roles=swapped。player_profile 只支持此存檔的稱呼及自選性別，private 不代表某種性別。
+3. 逐句核對說話人、當事人、承受者，包含引語、轉述及後半句。以寧說的「你」是玩家，state 的信任是以寧對玩家。人物或方向顛倒用 roles=swapped。只聽玩家說不能補目擊細節、其他消息來源，反問也不能預設。把已明確的事重問一遍判 echo。scene.handoff 是玩家送給以寧。player_profile 只支持稱呼及自選性別，private 不代表某種性別。
 4. grounded 僅取以下一種。memory 用於有存檔依據的回答，包括同時談到現在的心情。canon 用於只講人物或物件設定，即使在問過去也須填 life，answers=[]。present 用於回答本句、現在的感受、想像、意願及當下所見。unknown 用於真正不確定或請求澄清，不猜、不肯定也不否定未證實的事。unsupported 用於多加任何沒有證據的內容，包含日期、地點、細節、動機及無據否認曾有某段經歷。反問也得核對。
 5. speech 僅取一個結論。正確 ok，人物歸屬錯 owner，時間錯 time，無據斷言 unsupported，脫離角色 ooc，僅複讀 echo，已有答案但漏答 missing，提前說操作完成 premature。不能因為使用了過去式就拒絕定稿內容，也不能因為大致符合設定就忽略額外情節。
 6. request 僅在本句要求依玩家的個人偏好挑選或展示東西時用 recommend，否則 none。只有台詞明確聲稱立刻執行某操作才加 execution，填 動作@物件id 或 unavailable，普通答應與意願省略。區分同名人時可加 qualifier，摘錄原文身分詞。需要時間才加 period，僅 current/usual/first/former/history/day。
-先逐項辨認玩家要問什麼。漏答任何一項，即使已答的事實完全正確也必須判 missing。心情和回憶分開檢查。
+先逐項辨認玩家要問什麼。漏答任何一項，即使已答的事實完全正確也必須判 missing。心情和回憶分開檢查。共同操作與聽玩家陳述的關係事件，只看存檔或本輪原話。以寧就此表達主觀感受用 personal=current、life=[]，不算自述生活史。只有行為或狀態實際發生才能說發生過，不以當下心情臆造今天的經歷。
 只輸出 JSON。life 用人設來源代號，answers 用存檔編號，互不可替代。下列七欄必填，沒有其他資料就不要加鍵。
 {"personal":"none","life":[],"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none"}
 """
 
 
-def speech_review_result(audit, line, read, eligible):
+def speech_review_result(audit, line, read, eligible, *, parent=""):
     """A refusal to guess has no citation burden. A claim always does."""
     if audit.roles == "swapped":
         return "owner", "speaker_roles"
@@ -277,6 +329,12 @@ def speech_review_result(audit, line, read, eligible):
         if (read.recall or getattr(read, "action", "") == "recommend" or audit.request == "recommend") and not states_values(line, eligible):
             return "unsupported", "literal_not_supported"
     elif read.recall or line.refs:
+        # A reaction can cite the event to which it responds. Do not
+        # reinterpret a verified link as a claim of a separate experience.
+        if (parent and line.refs == [parent] and eligible.get(parent, {}).get("event")
+                and audit.grounded == "present" and audit.personal == "current"
+                and not audit.answers and not audit.life and not audit.execution and audit.request == "none"):
+            return "", ""
         # A current invitation can refer to an open promise without asserting
         # a completed event. Its citation never authorizes an actuator.
         if (not read.recall and line.refs and not audit.answers

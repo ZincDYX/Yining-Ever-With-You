@@ -55,6 +55,12 @@ class Stage(ChatProvider):
             return json.dumps(getattr(self, "arbitration", {"event": "none"}))
         elif system.startswith(episodes.BOUNDARY + adjudication.ABSTENTION):
             return json.dumps(self.stance)
+        elif system.startswith(episodes.BOUNDARY + adjudication.ALTERNATIVES):
+            # The isolated generator receives no player context. This fixture
+            # supplies one scripted line per turn, so every attempt repeats it.
+            # A test of a fresh variant must also mock its independent review.
+            assert json.loads(job["messages"][-1]["content"]) == {}
+            return json.dumps(dict(options=[self.line["speech"]] * 3))
         else:
             assert system.startswith(episodes.BOUNDARY + adjudication.SPEECH)
             audit = dict(personal="none", roles="aligned", answers=self.line["refs"], life=[])
@@ -260,6 +266,14 @@ def test_action_goal_waits_for_world_outcome_not_delivery(status):
         ask(c, m, "後來呢？", who="question")
         assert bool(m.packet["continuity"]["opportunities"]) == (status != "succeeded")
         assert any(x["kind"] == "episode" for x in memories(c)) == (status == "succeeded")
+
+
+@pytest.mark.parametrize("who", ["none", "self", "sensor"])
+def test_ambient_source_determines_the_speaker_without_granting_testimony(who):
+    with app() as (client, model):
+        trace, _, _ = ask(client, model, "…", source="ambient", who=who, move="wait", spoken="")
+        assert trace["input_scope"] == "sensor"
+        assert not trace.get("reading_retry_field") and not trace["fact_results"]
 
 
 @pytest.mark.parametrize("move", ["offer", "watch", "wait"])

@@ -748,6 +748,7 @@ namespace Yining
             var actor = FullVoice ? client.Character : null;
             var lips = actor ? actor.GetComponent<YiningLipSyncController>() : null;
             var face = actor ? actor.GetComponent<YiningExpressionController>() : null;
+            var voiceSamples = FullVoice ? new float[512] : null;
             int index = 0;
             foreach (var raw in lines)
             {
@@ -824,6 +825,14 @@ namespace Yining
                     if (actor && actor.Voice && actor.Voice.isPlaying && actor.Voice.timeSamples > 0)
                     {
                         if (info.firstPlaybackSeconds < 0) info.firstPlaybackSeconds = elapsed;
+                        // The playback clock also advances through initial silence.
+                        // Measure the character source only, before the device buffer.
+                        if (info.firstSignalSeconds < 0 && !actor.Voice.mute && actor.Voice.volume > 0)
+                        {
+                            actor.Voice.GetOutputData(voiceSamples, 0);
+                            if (YiningLipSyncController.Rms(voiceSamples) > .005f)
+                                info.firstSignalSeconds = elapsed;
+                        }
                         if (lips && lips.Weight > .1f)
                         {
                             info.voicedFrames++;
@@ -866,7 +875,7 @@ namespace Yining
         sealed class CourseTurn
         {
             public int index, voicedFrames, expressiveFrames;
-            public float seconds, firstPlaybackSeconds = -1, firstSubtitleSeconds = -1;
+            public float seconds, firstPlaybackSeconds = -1, firstSubtitleSeconds = -1, firstSignalSeconds = -1;
             public bool blocked, removed, lampBefore, lampAfter, subtitleOnly;
             public string turn, state, text, error, target, status, source, transcript;
         }

@@ -75,17 +75,56 @@ def needs_sentence_proof(claims, text):
     return bool(owner and value and _continuation(text, owner, value))
 
 
+def _adjacent_owner(units, prior, ref, owner, text):
+    """Validate a reviewer-supplied antecedent. Never infer one by proximity."""
+    left, right = units.get(prior), units[ref]
+    if not left or int(ref[1:]) != int(prior[1:]) + 1:
+        return False
+    # Numbered units omit punctuation. A sentence break, quote or repeated
+    # fragment would make a plausible but unrelated pairing possible.
+    if text.count(left) != 1 or text.count(right) != 1 or not re.search(
+            re.escape(left) + r"[ \t]*[,，][ \t]*" + re.escape(right), text):
+        return False
+    if re.search(r"""[「」『』“”‘’"':：?？]""", text):
+        return False
+    subject = locate(owner, left)
+    if not subject or not bound_to(subject, left) or locate(subject, right):
+        return False
+    rest = folded(left.replace(subject, "", 1) + "，" + right)
+    if re.search(r"我|你|妳|他|她|不|没|未|别|并非|无|说|转述|假如|如果|假设|要是|或许|可能", rest):
+        return False
+    # A subjectless predicate or fronted prepositional phrase can continue
+    # the previous clause. A new noun phrase cannot borrow its owner's ID.
+    clause = folded(right)
+    adjunct = re.match(r"^(?:也|还|又|再)?(?:给|为|把|将|用|在|从|往|向|对|拿|以)", clause)
+    if adjunct and possessive("我" + clause[adjunct.end():]):
+        return False
+    return bool(adjunct or _PREDICATE.match(clause))
+
+
 def _indexed(index, item, candidates, verdict, text):
     key = str(index)
     ref = verdict.citations[key]
-    clause = source_units(text).get(ref)
+    units = source_units(text)
+    clause = units.get(ref)
     # Citations are local to the same turn and the same fact index.
     if not clause or verdict.whole_source or key in verdict.spans:
         return Support("", False, "invalid_citation")
-    owner = locate(verdict.subjects.get(key, ""), clause)
+    owner_clause = clause
+    if key in getattr(verdict, "antecedents", {}):
+        prior = verdict.antecedents[key]
+        if (index not in verdict.approved or not verdict.coverage
+                or item.subject == "我" and index not in verdict.direct
+                or any(owner_key(c.subject) != owner_key(item.subject) for c in candidates)
+                or not _adjacent_owner(units, prior, ref, item.subject, text)):
+            return Support("", False, "ambiguous_antecedent")
+        owner_clause = units[prior]
+        if folded(text).count(folded(item.value)) != 1:
+            return Support("", False, "ambiguous_literal")
+    owner = locate(verdict.subjects.get(key, ""), owner_clause)
     literal = locate(item.value, clause)
     if (not owner or len(owner) > 40 or folded(owner) != folded(item.subject)
-            or not bound_to(owner, clause)):
+            or not bound_to(owner, owner_clause)):
         return Support("", False, "invalid_owner")
     if not literal or literal in owner or folded(clause).count(folded(literal)) != 1:
         return Support("", False, "literal_outside_span")
@@ -102,6 +141,16 @@ def _indexed(index, item, candidates, verdict, text):
         if longer and literal != longer and literal in longer:
             return Support("", False, "overlapping_value")
     return Support(owner, True, citation=ref)
+
+
+def split_claims(claims, text):
+    """Select cross-clause ambiguities for review, never for storage."""
+    if len(claims) < 2 or len({c.subject for c in claims}) != 1:
+        return {}
+    units = source_units(text)
+    return {str(i): claim.value for i, claim in enumerate(claims) if claim.operation == "add"
+            and any(locate(claim.value, part) and not locate(claim.subject, part)
+                    for part in units.values())}
 
 
 def direct_player_claim(index, claims, proofs, verdict, text):
@@ -125,6 +174,8 @@ def support(index, item, candidates, verdict, text):
     key = str(index)
     if key in getattr(verdict, "citations", {}):
         return _indexed(index, item, candidates, verdict, text)
+    if key in getattr(verdict, "antecedents", {}):
+        return Support("", False, "invalid_citation")
     owner = locate(verdict.subjects.get(key, ""), text)
     source = _source_span(verdict.spans.get(key, ""), text)
     proposed = locate(item.subject, text)

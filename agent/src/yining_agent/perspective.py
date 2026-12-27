@@ -51,6 +51,26 @@ def views(evidence):
     return result
 
 
+def speaker_frame(evidence):
+    """Index the subjects of *projected* records, not the pronouns in their text.
+
+    An event preserves its speaker, a fact its subject, and a receipt its
+    performer. A shared receipt does not make both witnesses performers.
+    """
+    frame = {"input": "player", "reply": "yining", "state": "yining", "trust": "yining>player"}
+    for ref, row in evidence.items():
+        if row.get("event") or row.get("player_action") or row.get("action"):
+            actor = row.get("actor")
+            if actor in ("玩家", "player"):
+                frame[ref] = "player"
+            elif actor in ("以寧", "yining"):
+                frame[ref] = "yining"
+            # Legacy receipts with no performer prove no personal attribution.
+        elif row.get("subject"):
+            frame[ref] = "player" if row["subject"] == "玩家本人" else "other"
+    return frame
+
+
 def dialogue(turns):
     result = []
     for t in turns:
@@ -89,7 +109,7 @@ def focus_recall(correction, required):
             objective=dict(chosen=sorted(required), period=correction["objective"]["period"]),
             revision="按原話說明具體事情。若問起後續回應的原因，用 linked_origin 的玩家原話說清原事件，"
                      "不要僅複述代詞。原事件和後續回應若都用到，分別引用兩筆。"
-                     "如果還問現在的感覺，另用一句符合 state 的主觀感受回答。"
+                     "如果還問現在的感覺，另起一句以自己為主語直接說出當下感受，不反問。"
                      "不要揣測動機、推測已經和好或補充其他經歷。引用每一筆用到的記錄。")
     elif required and all(selected.get(h, {}).get("action") and selected[h].get("shared") for h in required):
         correction.update(evidence={k: row for k, row in selected.items() if k in required},
@@ -200,6 +220,8 @@ def actor(packet):
         room["objects"] = [o for o in room["objects"] if o["id"] == target]
         result.update(dialogue=[], earlier_player_quotes=[], continuity={},
                       evidence={k: v for k, v in result["evidence"].items() if v.get("event")})
+    if result["evidence"] and packet.get("objective", {}).get("answerable") is not False:
+        result["frame"] = speaker_frame(result["evidence"])
     if "decision" in packet:
         result["confirmed_decision"] = packet["decision"]
     if packet.get("current_facts"):
@@ -237,6 +259,24 @@ def input_review(packet, candidate):
                 prior_outcomes=[r for turn in packet.get("recent", ()) for r in turn.get("outcomes", ())],
                 opportunities=packet["continuity"]["opportunities"],
                 candidate=candidate, source_units=source_units(packet["player"]) if candidate.get("facts") else {})
+
+
+def review_sources(view, scope):
+    """Separate recall from biography before the judge chooses sources.
+
+    In a pure recall or current-feeling question, an item's backstory can
+    neither prove a shared action nor support a new autobiographical claim.
+    Preserve names and live affordances, remove fiction as a citation source.
+    """
+    if (not scope or scope.question != "other" or not scope.questions
+            or scope.presentation == "show" or scope.disclosures
+            or any(kind not in ("memory", "feeling") for kind, _ in scope.questions)):
+        return view
+    room = dict(view["scene"])
+    room["objects"] = [{k: v for k, v in obj.items() if k not in ("canon", "background", "keepsake")}
+                       for obj in room["objects"]]
+    character = {k: v for k, v in view["character"].items() if k in ("voice", "limits")}
+    return dict(view, scene=room, character=dict(character, life={}, life_keys=[]))
 
 
 def speech_review(base, line):

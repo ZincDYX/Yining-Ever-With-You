@@ -25,7 +25,7 @@ def _identity(card):
 def character(card, *, critic=False):
     """Expose the same source IDs to the actor and the independent reviewer."""
     author = card.get("author", {})
-    life = {k: card[k] for k in ("bio", "routine", "anchor") if card.get(k)}
+    life = {k: card[k] for k in ("bio", "day", "routine", "anchor") if card.get(k)}
     life.update({k: author[k] for k in ("past", "meeting", "turning") if author.get(k)})
     # Keep style guidance separate. In particular, example reactions and the
     # hypothetical reconciliation scene are not things Yining has done.
@@ -223,14 +223,16 @@ async def verify(judge, audit, packet, line, verdict, source, trace):
 
 EXTRACT_ANSWERS = """
 你是沈以寧。只處理你自己的人物設定問題，sources 是唯一授權的定稿。逐項核實 questions 中的前提和答案。
+來源從旁觀者角度寫你，回答要從「我」的角度對玩家說。引用你自己的經歷時改用第一人稱或直接取答案短語，不用第三人稱轉述自己。
 每個問題必須恰好一個答案，依照 questions 的順序，不按來源順序。格式為二個字串 [簡短台詞,來源句編號]。有直接答案時從唯一一條定稿原句摘出能直接回答的最短原詞或片語，保留原文關鍵詞，不要重述提問。只需填該句編號，不必重抄證據。不要補充前因、行為、想法或情節。
-資料不足的那一項只說自己沒有把握，來源填空字串。不重複問題假定的內容，不能肯定或否認該事件。不要說「那次」「當時」，不要編原因。每項是一個獨立短句。
-只輸出 JSON 物件，欄位 answers 是二維陣列，每列各有兩個欄位。只用 sources 實際給出的編號或空字串。
+資料不足的那一項第一欄仍要寫完整的一句話表達自己沒有把握，只有第二欄來源填空字串。不重複問題假定的內容，不能肯定或否認該事件。不要說「那次」「當時」，不要編原因。每項是一個獨立短句。
+只輸出 JSON 物件，欄位 answers 是二維陣列，每列各有兩個欄位。只用 sources 實際給出的編號或空字串。回應有依據的問題時，保留原詞，用能獨立理解的短句；另一項不知道就單獨表達不確定，不用代詞回指未證實的經歷。
 """
 
 REVIEW_ANSWERS = """
 獨立對照每個問題、台詞及原始 sources。按順序對每項給一個判定，逐字抄錄台詞，不改寫。每個肯定或否定都必須由它自己的 key 對應的 quote 充分支持，錯引也算 invalid。只有核對能不能回答時才看全部來源。
 fact 表示每個細節都有原文直接支持，已回答所問內容，主體正確，無臆測。denial 僅限原文明確否認。
+台詞中的「我」是以寧，旁白來源可能以名字或第三人稱指以寧。若台詞也以第三人稱談以寧本人，填 invalid。
 unknown 只允許在資料確實不夠時說自己不確定，沒有重複、接受或否定無依據的前提。前一項答了不代表另一項也有證據。
 只處理以寧個人經歷與身分。問玩家資料或過往互動、當下感受、命令、漏答已知的事、無關、額外斷言、說錯人、稱呼錯誤、離開角色或提到設定資料一律 invalid。
 只輸出 JSON 物件，欄位 checks 是二維陣列。對每一個 proposal 都要輸出 [台詞,類別]，數量必須等於 proposals 的長度。類別只准 fact/denial/unknown/invalid。
@@ -239,6 +241,29 @@ unknown 只允許在資料確實不夠時說自己不確定，沒有重複、接
 
 class AuthoredDraft(Data):
     answers: list[tuple[str, str, str]] = Field(min_length=1, max_length=6)
+
+    def spoken(self, speaker):
+        """Project an explicit narrator subject before the independent review.
+
+        Only a verbatim predicate of the named speaker can change perspective.
+        Never turn an ambiguous third party's history into the speaker's own.
+        """
+        if not speaker:
+            return self
+        names = [speaker]
+        if len(speaker) == 3 and speaker.isalpha():
+            names.append(speaker[1:])
+        rows = []
+        for text, key, quote in self.answers:
+            text = text.strip()
+            prefix = next((p for p in [*names, "她", "他"] if text.startswith(p)), "")
+            if prefix:
+                predicate = text[len(prefix):].rstrip("。！？!?")
+                if not predicate or not any(folded(quote).startswith(folded(n + predicate)) for n in names):
+                    raise ValueError("ambiguous_narrator")
+                text = "我" + text[len(prefix):]
+            rows.append((text, key, quote))
+        return AuthoredDraft(answers=rows)
 
 
 def passage_index(sources):
@@ -260,6 +285,22 @@ class IndexedDraft(Data):
         if any(ref and ref not in passages for _, ref in self.answers):
             raise ValueError("unknown_passage")
         return AuthoredDraft(answers=[(line, *passages.get(ref, ("", ""))) for line, ref in self.answers])
+
+    async def complete_unknowns(self, model, audit, trace):
+        """A missing line cannot approve itself or suppress a supported sibling.
+
+        Generate wording without the question. AuthoredReview still checks
+        whether each question was answerable and the full proposed answer.
+        """
+        from . import adjudication
+
+        if all(text.strip() or key for text, key in self.answers):
+            return self
+        variants = await audit(model, adjudication.ALTERNATIVES, {}, adjudication.Alternatives,
+                               trace, "life_draft_ms")
+        choices = iter(dict.fromkeys(s.strip() for s in variants.options if 2 <= len(s.strip()) <= 36))
+        return IndexedDraft(answers=[(text if text.strip() or key else next(choices, ""), key)
+                                     for text, key in self.answers])
 
 
 class AuthoredReview(Data):
@@ -290,7 +331,11 @@ async def reconstruct(model, judge, audit, packet, questions, trace):
         passages = passage_index(sources)
         indexed = dict(view, sources={ref: text for ref, (_, text) in passages.items()})
         proposal = await audit(model, EXTRACT_ANSWERS, indexed, IndexedDraft, trace, "life_draft_ms")
-        draft = proposal.resolve(passages)
+        if len(proposal.answers) != len(questions):
+            trace["authored_rejection"] = "length"
+            return ""
+        complete = await proposal.complete_unknowns(model, audit, trace)
+        draft = complete.resolve(passages).spoken(card.get("identity", {}).get("name", ""))
         lines = [part[0] for part in draft.answers]
         proposals = [dict(speech=text, key=key, quote=quote) for text, key, quote in draft.answers]
         result = await audit(judge, REVIEW_ANSWERS, dict(view, proposals=proposals),
