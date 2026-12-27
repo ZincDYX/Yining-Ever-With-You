@@ -791,9 +791,8 @@ class InputLane:
             schema = adjudication.FactBindings
             prompt = adjudication.REPORT_BINDINGS if reports else adjudication.FACT_BINDINGS
             if all(c.domain == "proposal" for c in revised.facts):
-                if source and source.presentation == "show":
-                    trace["coverage_failure"] = "ambiguous_time"
-                    return
+                # Scene permission cannot adjudicate future intent. This vote
+                # may only attribute a proposal and cannot authorize an action.
                 prompt, schema = adjudication.INVITATION_BINDINGS, adjudication.InvitationBindings
             vote = await audit(self.judge, prompt, evidence, schema,
                                trace, "binding_review_ms")

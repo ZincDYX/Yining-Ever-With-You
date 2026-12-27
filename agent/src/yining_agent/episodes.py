@@ -534,8 +534,8 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
                 and len(duration) > len(item.value) and text.count(duration) == 1):
             item = item._replace(operation="temporary", previous="")
         excerpt = ""
-        proposal = (item.domain == "proposal" and read.event == verdict.event == "none"
-                    and i in verdict.approved and i in verdict.direct and proof.citation)
+        invitation = item.domain == "proposal" and read.event == verdict.event == "none"
+        proposal = invitation and i in verdict.approved and i in verdict.direct and proof.citation
         if ((proposal or item.domain == "experience" and (verified_event or read.event == verdict.event == "none"))
                 and not read.recall and req.input.source in ("text", "asr")):
             excerpt = experience_excerpt(i, read.facts, proof, verdict, text)
@@ -545,8 +545,13 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
         corroborated = (not sensor and read.confidence >= .8 and item.operation == "add"
                         and proof.verified and same_subject(subject, item.subject)
                         and i in verdict.approved)
-        # Interrogative wording can perform an invitation. Keep the same
-        # checks on quotes, hypotheticals and all non-invitation claims.
+        # A missing speech-act judgment is different from an uncertain input.
+        # Preserve the candidate for independent review, never as a fact.
+        if (invitation and i not in verdict.approved and confident and not read.recall
+                and read.action == "none" and read.who in ("self", "question")
+                and not semantic.AMBIGUOUS.search(text.rstrip("？? "))):
+            statuses.append("unconfirmed")
+            continue
         source_text = text.rstrip("？? ") if proposal else text
         if not (confident or corroborated) or semantic.AMBIGUOUS.search(source_text):
             statuses.append("confidence")

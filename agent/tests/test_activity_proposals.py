@@ -36,6 +36,8 @@ def test_invitation_requires_direct_evidence_and_consent(notes, direct):
 
 @pytest.mark.parametrize("domain,words,activity", [
     ("proposal", "下次咱们去天台看星星吧。", "看星星"),
+    ("proposal", "这周末一起去拍日落吗？", "拍日落"),
+    ("proposal", "下個月，一起學花藝好嗎？", "學花藝"),
     ("experience", "我这学期学会了用陶轮。", "陶轮"),
 ])
 @pytest.mark.parametrize("proof", ["exact", "incorrect", "absent"])
@@ -49,13 +51,17 @@ def test_report_binding_after_abstention_can_only_recover_supported_words(domain
                 view = json.loads(job["messages"][-1]["content"])
                 assert set(view) == {"player", "source_units", "properties"}
                 assert view["properties"]["0"]["domain"] == domain
-                unit = "u0" if proof == "exact" else "u2"
+                unit = next(k for k, text in view["source_units"].items() if activity in text)
+                if proof != "exact":
+                    unit = "u2"
                 row = [0, "invite", unit] if domain == "proposal" else [0, "我", unit, unit, True]
                 return json.dumps(dict(rows=[] if proof == "absent" else [row]))
             return await original(job)
 
         model._complete = complete
-        trace, frames, _ = ask(client, model, words, approved=False,
+        if words.endswith("？"):
+            model.source_vote = dict(owner="unclear", presentation="request_display")
+        trace, frames, _ = ask(client, model, words, approved=False, who="question" if words.endswith("？") else "self",
                                facts=[("我", "活动", activity, "add", "", domain)])
         assert trace["recovery"] == "report_binding"
         assert bool(trace["fact_results"]) == (proof == "exact")
