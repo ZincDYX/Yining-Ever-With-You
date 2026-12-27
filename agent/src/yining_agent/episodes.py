@@ -1,6 +1,7 @@
 """Semantic interpretation of a turn. No provider output is itself a database mutation."""
 import json
 import re
+from dataclasses import replace
 from typing import Annotated, Literal, NamedTuple
 
 from pydantic import Field, field_serializer, StrictBool, StrictInt, ValidationError
@@ -12,6 +13,7 @@ from .contracts import CATALOG, Data, Intent
 from .memory.facts import EXPERIENCE, PROPOSAL, Claim, identity, owner_key, unique_owner
 from .memory.ledger import Assertion
 from .memory.anchors import folded, locate, preference
+from .memory.continuations import coalesced_report
 from .memory.proofs import direct_player_claim, experience_excerpt, outside_event, source_units, support
 from .memory.models import Feeling, Perspective
 from .memory.subjects import possessive
@@ -203,7 +205,7 @@ promise_target 專指以後的約定。promise 涉及場景物件就填 objects 
 outcome 只能填 external_report、pending 或 unknown。玩家明確自述已完成房間外的約定，填 fulfillment 和 external_report。仍打算做、正在做、邀請一起做填 pending，無履約事件填 unknown。
 appraisal 是八個整數。只有 valence 可為負值 (-9..9)。relevance、certainty、agency、coping、intensity、threat、reserve 各填 0..9 整數。
 依次是相關性、利弊、確定度、責任程度、能否應對、強度、威脅、掩飾。certainty 不用小數，勿與 confidence 混用。
-feeling 是八個整數。persistence 是延續度 (0..9)，其餘為當下喜悅、憤怒、悲傷、焦慮、平靜、靠近感、釋然的變化 (-9..9)。
+feeling 逐項按名稱評估。persistence 是延續度 (0..9)。其他各項的正負號只表示強弱變化 (-9..9)，好壞已在 valence 評過。任何感受變強都填正數，包含更難過、更生氣或更焦慮。減弱才填負數，當前已為零的感受無法再減少。內心感受與是否讓對方看出來分開評估。
 reliability 必須是單一整數，表示對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。確認欺瞞或背叛會損害可信度，依傷害程度評估負值；提出分手本身不等於欺瞞。考慮未解事件、先前的感受、意圖與關係。
 mind 是當下主觀猜測、意願、未解的問題，各一句極短的摘要。不要輸出推理過程。
 plan 是以寧自己的下一步 [none/propose/defer/drop/pursue,已有g編號,具體意圖,可行時機,最早約會日]。
@@ -213,7 +215,7 @@ propose 若需要操作物件才完成，增填 plan_execution 為 objects 的 �
 recent 中的 outcomes 是場景執行結果。僅 succeeded 代表完成；未完成且本輪再次要求操作時，根據本輪原話與當前 objects 重新提出動作。先前允諾、台詞或計畫不代表已執行，不自動重做。
 action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。只有玩家要你根據玩家本人的喜好挑選、指示適合的物件，才填 recommend。若問的是以寧自己想推薦、介紹、展示或喜歡什麼，用 action=none，recall=false，不要求玩家偏好。根據記憶挑選物件一律用 recommend，recall=true，target=""，能否選出取決於查到的證據。請求用個人資料辨認實物時，先判斷玩家有沒有直接說出物件本名；沒有明說目標時只能填 recommend，禁止用 look_at 或 point_at 猜目標。手勢的請求即使是問句也要獨立處理，不能只記在 plan。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。開關操作用物件當前的 power_intent，target 填該物件 id，不能填 toggle。
 page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
-無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 按順序八個整數。feeling 必須是上列八個具名整數。除 persistence 外，填有正負號的變化量，0 代表完全保留原狀。舊感受正在消退請填負數；劇烈負面衝擊也要評估原本的正面感受減少多少。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
+無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 是八個整數的陣列。feeling 是八個具名整數，除 persistence 外，0 代表完全保留原狀。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
 
 _OBSERVATION = """
 {"who":"self","event":"none","confidence":0.97,"recall":false,"select":[],
@@ -260,6 +262,8 @@ JOINT = READ + PERFORMANCE + """
 談現況、感受和邀請時，只回應眼前的事，不引入額外往事、物件來歷或旁人動作。回答共同操作只根據已執行的記錄，不引用物品設定。台詞是單行對話，句子之間用標點，禁止換行。
 台詞通常一到兩小句，先回答再接話，不必每句追問。只聽到描述的事物不能假裝看到、摸過或知道未描述的細節。只需口頭回應就別自述過往，不念心理數值或分析。
 先接眼前話題，避免重複上一句及總結對方。
+先選你有把握的那件事，再把它說成當面會講的話。問到你自己時只選一個最貼切的真實細節，說完整的一句，可以帶出此刻想和對方做什麼。不能用題外小故事填空。提到想做的事時，先核對自己的姿勢和手上有沒有東西。
+面對同一件心事，留意自己上一輪已經表達了什麼。讓玩家新說的話改變你這一刻的需求，自己做一個選擇，避免把剛問過的問題換句話再問。
 表達關係、回應對方的情緒時，先釐清每個行為的主體和承受者，從自己的角度講此刻想法。不要將玩家的一段話換代詞轉述。對未解事件的追問可以說具體原因及你的感受，原因須引用事件證據。
 自己想做的事可直接提議。請把未解的心結、對方當下感受和這一輪的主觀情緒落在用詞和停頓上。別念出內心分析。
 查問時 select、refs 分別列出足以回答的最少 e 編號，不能選整段歷史。多人問題每位都要答。回想關係事件的原因時沿 parents 找當時原話，原始事件和後來的回應分開引用，不能只憑後來的代詞推斷關係。提問不能證實前提。無證據就簡短承認不確定，別預設真的發生過或從未提過。
@@ -325,9 +329,28 @@ scene.handoff 表示對方剛把東西遞給你，你是收下的人。直接道
 只輸出 JSON。tone gentle/fond/soft/bright/questioning/relieved/clinging/still/serious，face neutral/happy/angry/sad/relaxed/surprised，gesture none/nod/head_tilt/look_away。
 {"speech":"完整口語","refs":[],"move":"speak","tone":"gentle","strength":0.55,"face":"neutral","gesture":"none","gaze":"player","movement":"stay","task":""}"""
 
+CONVERSATION_SPACE = """
+僅在這次安靜觀察時，從 dialogue 最後一則玩家發言獨立判斷互動意願，額外填 invitation 和 invitation_quote。
+明確希望留白、暫停、不要打擾才選 space。明確請以寧接著聊或主動安排才選 open。這兩種都要逐字引用玩家原話中足以判斷意願的完整分句。
+無明確意願、引述、反話不明或無玩家發言時省略這兩欄。不可從沉默、情緒、角色說過的話或過去的邀約推定授權。
+"""
+
+
+def conversation_space(verdict, recent):
+    """Only the last player utterance can support a conversational boundary."""
+    player = next((row.get("player") for row in reversed(recent) if row.get("player")), "")
+    quote = verdict.invitation_quote.strip()
+    if not quote or quote not in player:
+        return "unspecified"
+    return verdict.invitation
+
+
 INITIATIVE = BOUNDARY + PERFORMANCE + """
 你是沈以寧，玩家此刻沒有開口。依自己的性格、情緒、未完成的心願及在意的事情，選擇此刻值得做的一件事。可以只陪在旁邊。
 continuity.attention 只指向可用的 evidence。重逢時未解的事可以影響你願不願靠近、要不要看對方。也可關心對方的近況、接續共同經歷或回到先前談的興趣。不要逐條盤點或逼人解釋。以寧自己的過去只能依設定。
+先看 initiative.invitation。space 表示玩家明確要留白，只做不移動的 wait 或 watch。open 可以延續對方交給你的選擇，但不代表他已同意任何行動。
+從 continuity.next_step 的 tension、未解事件、到期計畫和 last_contact 選一個現在值得回應的需要。想靠近卻怕再受傷時，選擇要表達多少，讓眼神、距離和語氣透露其餘部分。threads 是選項，不是問題清單。
+last_contact.said 是自己的話，不能證明對方說過什麼。只用 evidence 的 e 編號證明過去。看對方對上次話題的實際回應，無進展就考慮另一個想做的事。沒有待答問題時也可以提出一個此刻想一起做的小事，直接用現在的願望表達，無需先解說物品來歷。
 continuity.feedback.recent_choices 是你最近的選擇，不代表動作已完成。changed 是上次後改變的感知欄位。根據 scene.senses 和玩家後續實際反應決定下一步，留意距離、對方正在做的事和有沒有邀你加入。
 last_spoken 是上次主動搭話的播放情況。pending 不搶話。interrupted 或 later_inputs 仍空時，留出回應空間，不換句話追問、不反覆靠近、不評價沉默。玩家表達想安靜時尊重界線。對方有回應後，理解其意願再選擇怎麼繼續，別複述上一輪。
 later_inputs 只代表有動靜。從 dialogue 判斷你上次在等什麼回應，對方真的回答了嗎？若對方沒接這個話題，不要再次索取同一資訊。新措辭、另一種問法也算重複。
@@ -577,6 +600,20 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
         else:
             facts.append(fact)
             statuses.append("confirmed")
+    if (consent and confident and read.who == "self" and not read.recall and not event_quote
+            and read.event == "none" and len(read.facts) == 2 and statuses.count("confirmed") == 1):
+        pair = coalesced_report(read.facts, verdict, source_units(text), text, trace.get("claim_rejections", {}))
+        if pair:
+            head, raw = pair
+            # Only an already authorized report can absorb its own
+            # subjectless detail. Keep every independent rejection intact.
+            if (statuses[head] == "confirmed" and statuses[1 - head] == "unbound"
+                    and facts[0].excerpt and facts[0].excerpt in raw and facts[0].literal in raw
+                    and trace["claim_rejections"].get(str(1 - head)) in
+                    ("invalid_owner", "ambiguous_antecedent", "invalid_binding")):
+                facts[0] = replace(facts[0], excerpt=raw)
+                statuses[1 - head] = "merged"
+                trace.pop("claim_rejections", None)
     keys = [(owner_key(f.subject), ("experience", f.previous or f.excerpt) if f.excerpt
              else f.category or folded(norm(f.attribute))) for f in facts]
     unique = iter(keys.count(key) == 1 for key in keys)

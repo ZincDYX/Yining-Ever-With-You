@@ -14,6 +14,7 @@ from .adjudication import InputAudit, SpeechAudit
 from .contracts import CATALOG, Proposal, TurnRequest
 from .dialogue import check_pending, elapsed
 from .memory.context import Directory, directory
+from .memory.continuations import corroborate
 from .memory.proofs import needs_sentence_proof, outside_event, source_units, split_claims
 from .planning import validate
 from .providers import ChatProvider, GenerationLimit, layers
@@ -22,7 +23,7 @@ from .story import ACTIVE, norm
 from . import source_scope
 from .stream_audit import DraftAudit
 from .turn_proposal import (PASSIVE, BoundTurn, Delivery, JointStream, PassiveCheck,
-                            joint_view, passive_authority, passive_candidate)
+                            delivery, joint_view, passive_authority, passive_candidate, passive_read)
 
 
 def turn_budget(provider):
@@ -56,6 +57,8 @@ def snapshot(dialogue, req, trace):
         previous, avoid = working.phrasing(db, req, expiry) if consent else ([], [])
         history, immediate = ((dict(recent=[], earlier=[]), None) if blind
                               else dialogue.working.view(req, expiry=expiry))
+        if consent and req.input.source == "ambient" and not req.world.senses.handed:
+            history["prior_initiative"] = working.prior_initiative(db, req, book, expiry)
     scene["senses"] = req.world.senses.model_dump()
     if req.world.senses.handed:
         handoff = semantic.room_topic(req, now)
@@ -75,6 +78,7 @@ def snapshot(dialogue, req, trace):
     if req.input.source == "ambient" and not req.world.senses.handed:
         continuity["attention"] = agenda.attention(book)
         continuity["feedback"] = history.get("feedback", {})
+        continuity["next_step"] = agenda.next_step(book, state, continuity, history, consent)
         trace["initiative_cues"] = {kind: len(keys) for kind, keys in continuity["attention"].items()}
     packet = dict(scene=scene, player_profile=profile, state=layers(state), continuity=continuity, evidence=book.evidence,
                   recent=history["recent"], earlier=history["earlier"], player=text, notes=consent,
@@ -418,6 +422,10 @@ def input_check(judge, packet, trace, overlap=None):
     def check(candidate):
         instruction = adjudication.INPUT
         view = perspective.input_review(packet, candidate)
+        if "feedback" in packet["continuity"]:
+            instruction += episodes.CONVERSATION_SPACE
+            view["dialogue"] = perspective.dialogue(packet["recent"])
+            view["last_contact"] = packet["continuity"].get("next_step", {}).get("last_contact", {})
         if packet.get("verify_sentence"):
             # An individual clause cannot establish both antecedent and
             # predicate. In this fresh review the only citable unit is player.
@@ -439,6 +447,9 @@ def input_check(judge, packet, trace, overlap=None):
 
 def review_reply(judge, view, questions, trace, *, passive=False):
     instruction = adjudication.SPEECH
+    # Only search what remains after the question-specific source restrictions.
+    if candidates := life_history.source_index(view):
+        view = dict(view, source_candidates=candidates)
     if "initiative_review" in view:
         instruction += episodes.INITIATIVE_REVIEW
     view = answer_parts.review_view(questions, view)
@@ -462,6 +473,8 @@ async def reviewed_line(core, judge, base, trace, reading, previous=None, overla
             plan = base["initiative"]["plan"]
             task = plan.get("task") if plan.get("progress") == "pursue" else None
             view["initiative_review"] = dict(feedback=continuity["feedback"],
+                                             contact=continuity.get("next_step", {}).get("last_contact", {}),
+                                             invitation=base["initiative"].get("invitation", "unspecified"),
                                              task=continuity["opportunities"].get(task))
         return review_reply(judge, view, base.get("questions"), trace)
 
@@ -587,7 +600,9 @@ class InputLane:
                 await finish(proof)
         if verdict.antecedents:
             trace["antecedent_count"] = len(verdict.antecedents)
-        return verdict
+        if "feedback" in self.reader["continuity"]:
+            trace["invitation"] = episodes.conversation_space(verdict, self.reader["recent"])
+        return corroborate(verdict, source)
 
     async def understand(self, read, review, trace, confirmed, deadline, override=None, source=None):
         # The independent source reader knows about omissions before the
@@ -662,6 +677,12 @@ class InputLane:
                 remaining = [part for part in source.disclosures if outside_event(part, event_quote)]
                 source = source.model_copy(update={"disclosures": remaining})
         missing = self.missing(source, read)
+        if missing and len(decision.accepted) == 1 and len(source.disclosures) == 2:
+            # Coverage is measured against what survived authorization, not
+            # just the extractor's topic, which may itself span a boundary.
+            excerpt = decision.accepted[0].excerpt
+            if excerpt and all(part in excerpt for part in source.disclosures):
+                missing = False
         if missing:
             trace["source_gap"] = True
         omitted = verdict.has_omission(self.reader["player"]) and outside_event(verdict.omission, event_quote)
@@ -803,6 +824,8 @@ class InputLane:
             if packet.get("verify_sentence") and not checked.whole_source:
                 trace["coverage_failure"] = "unverified_sentence"
                 return
+        if event_quote:
+            checked = checked.model_copy(update={"continuations": ()})
         if checked.has_omission(packet["player"]):
             trace["coverage_failure"] = "omission"
             return
@@ -1169,9 +1192,16 @@ async def run(dialogue, req, trace, confirmed):
     base = dict(packet, character=card, avoid_phrasing=avoid)
     # Only the proposal sees characterization. Independent evidence review
     # receives the bounded sensor, input and ledger projection below.
+    recent = packet["recent"][-2:]
+    if "feedback" in packet["continuity"] and not any(row["player"] for row in recent):
+        # A handoff or a gaze can fill the short review window without the
+        # player having said anything new. Keep the last actual words in view.
+        last = next((row for row in reversed(packet["recent"]) if row["player"]), None)
+        if last:
+            recent = [last, *recent]
     reader = dict(evidence=book.evidence, player_profile=packet["player_profile"],
                   day=book.day, source=packet["scene"]["source"],
-                  recent=packet["recent"][-2:], state=packet["state"],
+                  recent=recent, state=packet["state"],
                   continuity=packet["continuity"], senses=packet["scene"]["senses"],
                   objects=packet["scene"]["objects"], pointing=packet["scene"].get("pointing"),
                   player=packet["player"])
@@ -1250,14 +1280,36 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
         pipeline = DraftAudit(check_speech, trace)
         room_question = semantic.room_topic(req, now, question=True)
 
+        def read_only(source):
+            return bool(source and not room_question and not source.disclosures
+                        and not source.premise and source.presentation == "unspecified"
+                        and source.question == "other" and not trace.get("source_unavailable"))
+
         def can_combine(observed, line, source):
-            return (not room_question and not (source and source.disclosures)
-                    and passive_candidate(observed, line, reader, base["previous"], trace))
+            return read_only(source) and passive_candidate(observed, line, reader, base["previous"], trace)
+
+        def combine(observed, raw):
+            if not passive_read(observed, reader, trace):
+                return False
+            if not observer.done() or observer.cancelled() or observer.exception():
+                return False
+            scope = observer.result()
+            if not read_only(scope):
+                return False
+            if not isinstance(raw, dict) or not perspective.SPEECH_FIELDS <= raw.keys():
+                return True
+            candidate = delivery({"tone": "gentle", "strength": .5, "gaze": "player", **raw})
+            if not can_combine(observed, candidate, scope):
+                return False
+            pipeline.offer(True, delivery_view(base, observed, candidate, True))
+            trace["combined_draft"] = True
+            return True
 
         def start_audit(line):
             pipeline.offer(False, delivery_view(base, None, line, False))
 
-        review = JointStream(review, overlap, start_audit=start_audit, reset_audit=pipeline.reset, trace=trace)
+        review = JointStream(review, overlap, start_audit=start_audit, reset_audit=pipeline.reset,
+                             trace=trace, combine=combine)
     async with review:
         view = joint_view(reader, base) if joint else reader
         reading = asyncio.create_task(read_input(model, view, trace, review))
@@ -1326,18 +1378,31 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 base["initiative"] = dict(received=packet["scene"]["handoff"])
                 trace["policy"] = "handoff"
             elif ambient:
+                trace["invitation"] = core.dialogue.working.conversation_space(
+                    req, trace.get("invitation", "unspecified"), reader["recent"])
                 plan = agenda.initiative(decision.mind, book.goals, packet["continuity"]["opportunities"])
-                base["initiative"] = dict(plan=plan, feeling=bound.feeling, goal=bound.goal)
+                base["initiative"] = dict(plan=plan, feeling=bound.feeling, goal=bound.goal,
+                                          invitation=trace.get("invitation", "unspecified"))
                 trace["policy"] = "initiative"
             if not draft:
                 voice = asyncio.create_task(reviewed_line(core, judge, base, trace, reading, overlap=overlap))
-            try:
-                line, verdict, ticket = await asyncio.wait_for(voice, timeout=min(12., model.budget * .35))
-            except RECOVERY_ERRORS + (TypeError,) as exc:
-                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
-                    raise
-                trace["delivery_fault"] = type(exc).__name__
+            stale = (read.event != bound.event or trace.get("affect_recovered")
+                     or trace.get("assessment") or not decision.mind)
+            if draft and stale and not read.recall and not voice.done():
+                # This performance can no longer be used. Recall still needs
+                # the original vote to distinguish an empty lookup below.
+                await finish(voice)
+                await pipeline.reset()
+                trace["obsolete_audit_cancelled"] = True
                 line = verdict = ticket = None
+            else:
+                try:
+                    line, verdict, ticket = await asyncio.wait_for(voice, timeout=min(12., model.budget * .35))
+                except RECOVERY_ERRORS + (TypeError,) as exc:
+                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
+                        raise
+                    trace["delivery_fault"] = type(exc).__name__
+                    line = verdict = ticket = None
             # A changed interpretation invalidates its draft, never its independently verified input.
             if isinstance(verdict, PassiveCheck) and not verdict.coherent:
                 trace["assessment"] = "incoherent_delivery"
@@ -1346,8 +1411,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 # emotion changed. Do not write another one just to discard it.
                 return await empty_response(core, judge, req, packet, base, book, read, decision, verdict,
                                             source, trace, line, prepared)
-            if draft and (read.event != bound.event or trace.get("affect_recovered")
-                          or trace.get("assessment") or not decision.mind):
+            if draft and (stale or trace.get("assessment")):
                 # This is the first performance for the confirmed interpretation.
                 # It retains the same single correction as a staged performance.
                 trace["consistency"] = "rebind"
@@ -1454,6 +1518,13 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
             read = read.model_copy(update={"recall": False, "select": []})
         line = scope.bind(line, verdict)
         issue = checked_references(line, read, book, packet, scope)
+        if (not issue and ambient and not handoff and base["initiative"]["invitation"] == "space"
+                and (line.speech or line.move not in ("wait", "watch") or line.movement != "stay"
+                     or line.task or decision.action)):
+            # An independent reading of the most recent player's words can
+            # narrow the choice. Silence itself can never grant or veto it.
+            trace["space_conflict"] = True
+            issue = "ooc"
         if not issue and perspective.contact(packet["scene"]) and line.move != "speak":
             issue = "missing"
         if not issue and scope.clarify and (line.refs or verdict.grounded != "unknown"):

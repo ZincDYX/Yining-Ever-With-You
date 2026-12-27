@@ -66,6 +66,28 @@ def _terms(text):
     return {text[i:i+2] for i in range(len(text) - 1)}
 
 
+def source_index(view):
+    """Locate candidates in the critic's own snapshot. Never grant a citation."""
+    speech = view.get("以寧草稿", {}).get("speech")
+    if not isinstance(speech, str) or not (terms := _terms(speech)):
+        return {}
+    keys = dict.fromkeys(view.get("character", {}).get("life_keys", ()))
+    for obj in view.get("scene", {}).get("objects", ()):
+        if obj.get("id"):
+            keys[obj["id"]] = None
+    ranked = []
+    for key in keys:
+        # Keep whole original sentences. Even the best match may be a
+        # contradiction, or a different speaker describing the same item.
+        matches = ((len(terms & _terms(sentence)), sentence)
+                   for text in _sources(view, key) if isinstance(text, str)
+                   for sentence in re.split(r"[。\n]", text) if 2 <= len(sentence) <= 120)
+        score, sentence = max(matches, default=(0, ""))
+        if score >= 2:
+            ranked.append((score, key, sentence))
+    return {key: sentence for _, key, sentence in sorted(ranked, reverse=True)[:3]}
+
+
 def check(view, claims):
     """Check verbatim references; unrelated real passages must not be enough.
 
@@ -185,6 +207,22 @@ def can_reconstruct(source, read, verdict, reason, card):
                 and reason.startswith("life_") and verdict.life_keys.intersection(character(card)["life_keys"]))
 
 
+def exact_statement(speech, sources):
+    """Only a complete, unique authored sentence can replace span extraction.
+
+    A substring could lose its owner, a qualifier or a negation. Keep every
+    character except a final declarative stop. The independent speech and
+    speaker review is still mandatory before entering this path.
+    """
+    if len(sources) != 1:
+        return False
+    text = speech.strip().removesuffix("。")
+    if not text or not text[-1].isalnum() or _END.search(text):
+        return False
+    return sum(segment.strip() == text for entry in next(iter(sources.values()))
+               for segment in re.split(r"[。\n]", entry)) == 1
+
+
 async def verify(judge, audit, packet, line, verdict, source, trace):
     """Recheck only authored or biography-sensitive replies before playback.
 
@@ -201,6 +239,14 @@ async def verify(judge, audit, packet, line, verdict, source, trace):
                for key in sorted(keys)}
     if any(not sentences for sentences in sources.values()):
         return "life_source"
+    if (keys and not line.refs and not getattr(source, "premise", "")
+            and len(getattr(source, "questions", ())) <= 1
+            and verdict.personal == "history" and verdict.speech == "ok"
+            and verdict.roles == "aligned" and not verdict.execution
+            and not verdict.answers and keys == set(getattr(line, "history", ()))
+            and exact_statement(line.speech, sources)):
+        trace["life_exact"] = True
+        return ""
     evidence = dict(speech=line.speech, player=packet["player"], premise=getattr(source, "premise", ""),
                     shared_refs=bool(line.refs), sources=sources)
     if line.refs:
@@ -223,8 +269,8 @@ async def verify(judge, audit, packet, line, verdict, source, trace):
 
 EXTRACT_ANSWERS = """
 你是沈以寧。只處理你自己的人物設定問題，sources 是唯一授權的定稿。逐項核實 questions 中的前提和答案。
-來源從旁觀者角度寫你，回答要從「我」的角度對玩家說。引用你自己的經歷時改用第一人稱或直接取答案短語，不用第三人稱轉述自己。
-每個問題必須恰好一個答案，依照 questions 的順序，不按來源順序。格式為二個字串 [簡短台詞,來源句編號]。有直接答案時從唯一一條定稿原句摘出能直接回答的最短原詞或片語，保留原文關鍵詞，不要重述提問。只需填該句編號，不必重抄證據。不要補充前因、行為、想法或情節。
+來源從旁觀者角度寫你，回答要從「我」的角度對眼前的戀人說。說一句自然、有主語和動詞的完整口語，保留生活裡具體的一個細節。避免只念名詞、清單或報資料。
+每個問題必須恰好一個答案，依照 questions 的順序，不按來源順序。格式為二個字串 [簡短台詞,來源句編號]。有直接答案時依唯一一條定稿原句回答，保留原文關鍵詞，不要重述提問。只需填該句編號，不必重抄證據。不要補充前因、行為、想法或情節。
 資料不足的那一項第一欄仍要寫完整的一句話表達自己沒有把握，只有第二欄來源填空字串。不重複問題假定的內容，不能肯定或否認該事件。不要說「那次」「當時」，不要編原因。每項是一個獨立短句。
 只輸出 JSON 物件，欄位 answers 是二維陣列，每列各有兩個欄位。只用 sources 實際給出的編號或空字串。回應有依據的問題時，保留原詞，用能獨立理解的短句；另一項不知道就單獨表達不確定，不用代詞回指未證實的經歷。
 """

@@ -7,6 +7,7 @@ from pydantic import BeforeValidator, Field, PrivateAttr, StrictBool, StrictInt,
 from . import life_history, perspective
 from .contracts import CATALOG, Data
 from .memory.anchors import folded, locate
+from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence
 from .memory.models import POLICY
 from .story import norm
 
@@ -92,6 +93,10 @@ UnitReference = Annotated[str, BeforeValidator(unit_reference)]
 
 
 class InputAudit(Observation):
+    _report: ReportEvidence | None = PrivateAttr(default=None)
+    continuations: Continuations = ()
+    invitation: Literal["open", "space", "unspecified"] = "unspecified"
+    invitation_quote: str = Field(default="", max_length=180, exclude=True, repr=False)
     room_question: str = Field(default="", max_length=80)
     promise_window: PromiseWindow = "unknown"
     promise_target: str = Field(default="", max_length=64)
@@ -360,11 +365,14 @@ retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 t
 preference_request 與候選動作分開判斷。玩家原話的第一人稱指玩家，第二人稱才是以寧。串接的多句要一起讀，前句指定喜好歸屬，後句可以再要求實物操作。只看玩家原話，只在要求依玩家本人的喜好選出或指出眼前實物（含問句）時填 choose。詢問以寧自己喜歡、想介紹或想展示什麼填 character，不需要玩家記憶。即使 candidate.action 寫成 look_at 或 point_at 而應該否決該具體動作，仍要獨立判斷有沒有選物請求。逐句檢查有沒有後續動作請求。只查記憶且沒有動作要求才填 recall。查詢後又要求選物或指示，整體填 choose。明確否定、撤回、假設、引用、轉述、僅將來執行填 decline。其餘 unknown。
 mind 檢查情緒和計畫符合情境、猜測未當成事實。action 獨立核對玩家此刻的請求是否符合 candidate.action、target 和 objects 可用動作。共同查看對應 inspect。切換電源時，candidate.action 使用物件的 power_intent，實際執行對應 actions 的 toggle。原話明確要求且目標與方向都正確才授權。prior_outcomes 是先前的執行結果，只有 succeeded 表示完成；重新請求仍以本輪 player 及 objects 的實際狀態核對。即使沒有關係事件或還沒完成，符合就填 true。依個人偏好選擇或指示物件時，請求所授權的是 recommend 本身。即使是問句，candidate.action=recommend 與請求一致就填 action=true，target 應留空，物件由系統對照已核准的引用決定。"""
 
+INPUT += CONTINUATION_PROMPT
+
 LIFE_REVIEW = """
 先從頭到尾逐句找以寧對自己的斷言，尤其注意後半句的補充。personal 選一項，按優先順序：
 invented 任何缺乏直接來源的固定習慣、經歷、從未做過、物件來歷或補充細節，即使語氣隨意也算；
 history 有來源的上述事實；current 只有此刻感受或意願；none 沒有自述。經常做什麼即使是現在式也不是當下感受。
 life 必填，獨立列出所用的角色來源代號，不抄原文。只准複製 character.life_keys 裡的完整字串（整份興趣列表共用一個代號，不填內容或下標）或物件 id（僅其 canon、background、已公開 keepsake）。只輸出有直接支持的鍵，不加路徑。無此類自述填 []。
+source_candidates 僅索引原文中用詞接近的句子。檢查是誰在何時做了什麼，若證據是物件條目就填它的 id。相似、反義、同名都不能證明經歷。
 逐項檢查以寧的過去、習慣、相識經歷、物品來歷、做過的準備和附加細節。每項必須有據，若任何部分無據，即使其他部分正確也判 unsupported。習慣不能證明某一次行為。玩家暗示、前文、示例和計畫不是證據。聽玩家說起東西並不代表自己目擊或接觸過，沒有現場觀察或成功回執而聲稱見過、碰過，連猜測口吻也判 invented。
 """
 

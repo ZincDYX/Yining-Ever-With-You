@@ -1,11 +1,12 @@
 """An independent, bounded reading of the player's words before the actor proposes an answer."""
 from typing import Literal
 
-from pydantic import Field, ValidationInfo, field_validator, model_validator
+from pydantic import Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 
 from . import answer_parts
 from .contracts import Data
 from .memory.anchors import locate
+from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence, original_pair
 from .memory.proofs import source_units
 
 
@@ -24,7 +25,7 @@ presentation 單獨判斷玩家是否授權當場操作。request_display 僅表
 explicit_veto 僅限明說不要動手、撤回、否定或只要口頭回答，必須在 veto_words 抄出拒絕或限制的原文。它優先於前文。其餘一律 unspecified 且 veto_words 留空。
 disclosures 列出直接陳述可持續保存的具體資料的分句編號，包括多人各自的生活經歷、已發生的進展、作品、習慣、物品或屬性與更正。雙方的關係事件另有紀錄，不把同一事件再拆成普通個人資料。
 只列實際含有屬性值或具體經歷的分句，不列鋪墊、條件、原因或補述。用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受、關係事件、致歉都填 []。沒有要問的事必須填 questions=[]，不用 null。
-""" + answer_parts.EXTRACT
+""" + CONTINUATION_PROMPT + answer_parts.EXTRACT
 
 
 QUESTION_ONLY = """
@@ -70,6 +71,8 @@ class QuestionScope(Data):
 
 
 class SourceScope(QuestionScope):
+    _report: ReportEvidence | None = PrivateAttr(default=None)
+    continuations: Continuations = ()
     owner: Literal["player", "character", "other", "mixed", "unclear"]
     premise: str = Field(default="", max_length=600)
     owner_words: str = Field(default="", max_length=64)
@@ -104,6 +107,10 @@ class SourceScope(QuestionScope):
         if not isinstance(data, dict):
             return data
         fields = dict(data)
+        # An empty list conveys no proposed link. Preserve malformed and
+        # conflicting votes so neither can count as a missing optional vote.
+        if fields.get("continuations") == []:
+            fields.pop("continuations")
         text = (info.context or {}).get("player", "")
         veto = fields.pop("veto_words", "")
         if fields.get("owner") == "third_party" or (text and fields.get("owner") == "other"):
@@ -148,10 +155,27 @@ class SourceScope(QuestionScope):
                 and all(kind in ("memory", "feeling") for kind, _ in questions)):
             question = "other"
         items = [name for item in self.items if (name := locate(item.strip(), text)) and 2 <= len(name) <= 40]
-        return self.model_copy(update=dict(owner=owner, question=question, premise=premise, items=items,
-                                           questions=questions, disclosures=[
-            units[k] for k in dict.fromkeys(self.disclosures) if k in units
-        ]))
+        disclosed = [units[k] for k in dict.fromkeys(self.disclosures) if k in units]
+        pair = original_pair(units, self.continuations, text)
+        # A second unit can complete a disclosure. An independent audit must
+        # confirm the same link before the record may contain either detail.
+        # Check the original scope too. Normalization may discard an
+        # unsupported mixed-owner span, but it cannot turn it into agreement.
+        single_owner = (self.owner in ("player", "unclear") and self.question == "other"
+                        and not self.questions and not self.premise)
+        linked = pair and single_owner and self.disclosures == [self.continuations[0][0]]
+        # The reader may enumerate both spans of an event. Keep the two
+        # disclosures distinct until the individual candidate votes agree.
+        both = (pair and single_owner and self.owner == "player"
+                and tuple(self.disclosures) == self.continuations[0][:2])
+        separate = (single_owner and "continuations" not in self.model_fields_set
+                    and len(disclosed) == len(self.disclosures) == 2)
+        links = self.continuations if linked or both else ()
+        result = self.model_copy(update=dict(owner=owner, question=question, premise=premise, items=items,
+                                             questions=questions, disclosures=[pair] if linked else disclosed,
+                                             continuations=links))
+        result._report = ReportEvidence(tuple(result.disclosures), links) if links or separate else None
+        return result
 
     def missing(self, facts):
         # Raw observations can only request an independent fact-only read.

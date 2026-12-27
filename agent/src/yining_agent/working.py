@@ -55,12 +55,85 @@ def initiative_feedback(rows, req):
     return dict(recent_choices=choices[::-1], last_spoken=feedback, changed=changed)
 
 
+class _Window(dict):
+    """Join keys must not be serialized by clients that unpack the entire window."""
+    __slots__ = ("session_contact",)
+
+
+def _session_contact(rows, req):
+    """Local join keys only. The prompt is built from live evidence in agenda."""
+    later = None
+    for row in reversed(rows):
+        if row["source"] != "ambient" or row["handoff"]:
+            later = row
+            continue
+        if not row["proposed"] and not row.get("outcomes"):
+            continue
+        if semantic.PRIVATE.search(row["said"]) or semantic.INSTRUCTION.search(row["said"]):
+            return {}
+        delivery = "pending" if row["pending"] else "interrupted" if row["cut"] else "delivered"
+        return dict(day=req.date_number, move=row["choice"]["move"],
+                    delivery=delivery if row["proposed"] else "silent", said=row["said"],
+                    references=row["references"], outcomes=list(row.get("outcomes", ())),
+                    later_input=("handoff" if later["handoff"] else later["source"]) if later else "none",
+                    later_turn=(req.session_id, later["id"]) if later else None)
+    return {}
+
+
+def prior_initiative(db, req, book, since=None):
+    """Use the bounded presentation index, never an unplayed or erased turn.
+
+    Only a complete client receipt enters this index, and only with consent.
+    Player responses are represented by channel and live record references;
+    no stored transcript or unreviewed phrase can become player testimony.
+    """
+    cutoff = datetime.fromisoformat(since.replace("Z", "+00:00")).timestamp() if since else 0
+    row = db.execute("""
+        SELECT t.rowid,t.turn,t.date_number,t.plan FROM delivered d JOIN turns t
+          ON t.profile=d.profile AND t.turn=d.turn
+        WHERE d.profile=? AND d.revision=? AND t.status IN ('done','closed') AND t.started>?
+          AND t.date_number>0 AND t.date_number<? AND t.plan IS NOT NULL
+          AND json_extract(t.trace,'$.policy')='initiative'
+          AND json_extract(t.trace,'$.phase')='done'
+        ORDER BY d.rowid DESC LIMIT 1""",
+        (req.profile_id, ACTIVE.get()[0].revision, cutoff, book.day)).fetchone()
+    if row is None:
+        return {}
+    order, turn, day, raw = row
+    plan = json.loads(raw)
+    speech = plan.get("speech_before", "")
+    if not speech or semantic.PRIVATE.search(speech) or semantic.INSTRUCTION.search(speech):
+        return {}
+    # This is a subsequent input, not proof of engagement or consent. Do
+    # not treat a later day or passive polling as an answer to an offer.
+    later = db.execute("""
+        SELECT session,turn,json_extract(trace,'$.source'),json_extract(trace,'$.policy')
+        FROM turns WHERE profile=? AND rowid>? AND date_number=? AND status IN ('done','closed')
+          AND json_extract(trace,'$.phase')='done'
+          AND (json_extract(trace,'$.source') IN ('asr','text','point','gaze')
+               OR json_extract(trace,'$.policy')='handoff')
+        ORDER BY rowid LIMIT 1""", (req.profile_id, order, day)).fetchone()
+    outcomes = []
+    if plan.get("actions"):
+        states = dict(db.execute("SELECT action,state FROM steps WHERE profile=? AND turn=?",
+                                 (req.profile_id, turn)))
+        outcomes = [dict(action=a["type"], target=a["target_id"], status=states[a["action_id"]])
+                    for a in plan["actions"] if a["action_id"] in states]
+    return dict(day=day, move=plan["initiative"], delivery="delivered", said=speech,
+                references=plan.get("memory_refs", []), outcomes=outcomes,
+                later_input=("handoff" if later[3] == "handoff" else later[2]) if later else "none",
+                later_turn=(later[0], later[1]) if later else None)
+
+
 def index_delivery(db, receipt, revision, player):
     """Index the existing plan only. No additional copy of the dialogue."""
     profile = receipt.profile_id
+    # Playback may finish before the action. Preserve the presentation receipt
+    # independently; neither the goal nor the scene outcome is confirmed here.
     db.execute("""INSERT OR IGNORE INTO delivered
                   SELECT profile,turn,?,? FROM turns
-                  WHERE profile=? AND session=? AND turn=? AND status='done' AND plan IS NOT NULL""",
+                  WHERE profile=? AND session=? AND turn=? AND status IN ('acting','done','closed')
+                    AND plan IS NOT NULL""",
                (revision, _cue(player), profile, receipt.session_id, receipt.turn_id))
     db.execute("""DELETE FROM delivered WHERE profile=? AND rowid NOT IN
                   (SELECT rowid FROM delivered WHERE profile=? ORDER BY rowid DESC LIMIT 96)""",
@@ -113,6 +186,15 @@ def repeated(speech, previous):
     return False
 
 
+class _Visit(deque):
+    """A verified request for space survives sensor traffic, even after row eviction."""
+    __slots__ = ("space",)
+
+    def __init__(self):
+        super().__init__(maxlen=48)
+        self.space = False
+
+
 class WorkingSet:
     """Only the client can promote a proposed reply to delivered dialogue."""
 
@@ -134,7 +216,22 @@ class WorkingSet:
         # This session's rows and the database expiry marker have different
         # lifetimes. Dropping both here invalidates every turn after an expiry.
         self.profiles.pop(req.profile_id, None)
-        return deque(maxlen=48)
+        return _Visit()
+
+    def conversation_space(self, req, vote, recent):
+        """Bind a verified boundary to this visit until another actual utterance."""
+        with self.lock:
+            entry = self.profiles.get(req.profile_id)
+            if (not entry or entry[0] != (req.session_id, req.date_number, ACTIVE.get()[0].revision)
+                    or monotonic() - entry[1] >= 1800):
+                return vote
+            rows = entry[2]
+            if vote == "space":
+                cited = next((r["player"] for r in reversed(recent) if r["player"]), "")
+                latest = next((r["player"] for r in reversed(rows) if r["player"]), "")
+                if cited and cited == latest:
+                    rows.space = True
+            return "space" if rows.space else vote
 
     def add(self, req, plan, decision):
         with self.lock:
@@ -144,12 +241,15 @@ class WorkingSet:
             if semantic.PRIVATE.search(text) or semantic.INSTRUCTION.search(text):
                 return
             rows = self._entries(req)
+            if text.strip():
+                rows.space = False
             senses = getattr(getattr(req, "world", None), "senses", None)
             choice = dict(move=getattr(plan, "initiative", "speak"), movement=getattr(plan, "movement", "stay"))
             if getattr(plan, "gaze", None):
                 choice["gaze"] = plan.gaze.target_id or plan.gaze.kind
             rows.append(dict(id=req.turn_id, player=text[:360], proposed=plan.speech_before,
                              said="", pending=bool(plan.speech_before), cut=False,
+                             references=tuple(getattr(plan, "memory_refs", ())),
                              observed=_observed(req), handoff=bool(senses and senses.handed), choice=choice,
                              tone=getattr(getattr(plan, "speech_style", None), "tone", ""),
                              thought=decision.mind, source=req.input.source))
@@ -244,7 +344,8 @@ class WorkingSet:
                     self.expiry.popitem(last=False)
             elif expiry:
                 self.expiry.move_to_end(req.profile_id)
-            rows = list(self._entries(req))
+            visit = self._entries(req)
+            rows = list(visit)
             turns, highlights = [], []
             # Bound by characters (conservatively estimated at up to four bytes each).
             budget = 2700
@@ -268,9 +369,12 @@ class WorkingSet:
                     highlights.append(row["player"][:86])
             active = next((r["thought"] for r in reversed(rows) if r["thought"]), None)
             tones = [r["tone"] for r in rows if r["said"] and r["tone"] and not r["cut"]]
-            window = dict(recent=turns[::-1], earlier=highlights[::-1], delivery=tones[-3:])
+            window = _Window(recent=turns[::-1], earlier=highlights[::-1], delivery=tones[-3:])
             if req.input.source == "ambient":
                 window["feedback"] = initiative_feedback(rows, req)
+                if visit.space:
+                    window["feedback"]["space_requested"] = True
+                window.session_contact = _session_contact(rows, req)
             return window, active
 
 

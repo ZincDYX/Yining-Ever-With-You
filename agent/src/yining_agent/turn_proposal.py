@@ -77,24 +77,25 @@ def delivery(value):
         return None
 
 
-def passive_candidate(read, line, packet, previous, trace):
-    """Read-only turns need one independent check of the input and response.
-
-    This route cannot authorize a factual write, actuator, goal or relationship event.
-    Claims still go through the same speaker, reference and stance checks.
-    """
+def passive_read(read, packet, trace):
+    """May defer input review until speech closes. This is not a grant."""
     text = packet["player"]
-    return bool(line and text and read.who in ("self", "question") and read.confidence >= .88
+    return bool(text and read.who in ("self", "question") and read.confidence >= .88
                 and read.event == read.action == read.page == read.plan[0] == "none"
                 and not any((read.target, read.link, read.facts, read.plan_execution,
-                             read.reliability, read.promise_target, read.target_span, line.task,
+                             read.reliability, read.promise_target, read.target_span,
                              trace.get("invalid_claims"), trace.get("ignored_optional"), trace.get("reading_retry_field")))
                 and read.appraisal and read.feeling and not packet.get("pointing")
                 and read.affection_target == "none" and read.outcome == read.promise_window == "unknown"
+                and not semantic.INSTRUCTION.search(text) and not semantic.FORBIDDEN.search(text))
+
+
+def passive_candidate(read, line, packet, previous, trace):
+    """Read-only turns cannot authorize a factual write, actuator, goal or event."""
+    return bool(line and passive_read(read, packet, trace) and not line.task
                 and line.movement == "stay" and line.gaze in ("player", "away") and line.move == "speak"
-                and not semantic.INSTRUCTION.search(text) and not semantic.FORBIDDEN.search(text)
                 and acting.safe_text(line.speech) and 0 < len(line.speech.strip()) <= 135
-                and norm(line.speech) != norm(text) and not working.repeated(line.speech, previous))
+                and norm(line.speech) != norm(packet["player"]) and not working.repeated(line.speech, previous))
 
 
 def passive_authority(check):
@@ -136,7 +137,7 @@ class JointStream(ReviewStream):
     No partial text can reach playback or mutate state.
     """
 
-    def __init__(self, review, overlap, *, start_audit=None, reset_audit=None, trace=None):
+    def __init__(self, review, overlap, *, start_audit=None, reset_audit=None, trace=None, combine=None):
         super().__init__(review.fields, review.check, aliases=review.aliases)
         self.overlap = overlap
         self.start_audit = start_audit
@@ -144,6 +145,7 @@ class JointStream(ReviewStream):
         self.trace = trace if trace is not None else {}
         self.line = None
         self.standalone = False
+        self.combine = combine
 
     def _observe(self, data):
         if self.overlap and self.overlap.observe_reading(data):
@@ -156,6 +158,18 @@ class JointStream(ReviewStream):
             reactions.offer(row["listen"], self.trace)
         self._observe(row)
         raw = row.get("delivery")
+        checked = None
+        if (self.task is None and ("new_facts" in row or "facts" in row)
+                and {"who", "event", "confidence", "recall", "appraisal", "feeling", "reliability"} <= row.keys()):
+            try:
+                checked = episodes.decode(json.dumps(row), {})
+            except ValueError:
+                pass
+        # On streaming gateways the input normally closes before the line.
+        # Reserve the joint audit only while the unaided reader and the
+        # current projection both describe a turn without side effects.
+        if checked and self.combine and not self.standalone and self.combine(checked, raw):
+            return
         if (not self.standalone and self.start_audit and isinstance(raw, dict)
                 and perspective.SPEECH_FIELDS <= raw.keys()):
             # This check receives no partial emotion or action fields. Once
@@ -164,15 +178,7 @@ class JointStream(ReviewStream):
             if draft:
                 self.start_audit(draft)
                 self.standalone = True
-        if self.task is not None:
-            return
-        if not {"who", "event", "confidence", "recall", "appraisal", "feeling", "reliability"} <= row.keys():
-            return
-        if not ("new_facts" in row or "facts" in row):
-            return
-        try:
-            checked = episodes.decode(json.dumps(row), {})
-        except ValueError:
+        if checked is None:
             return
         # The authority projection can close before speech. Resolve compares
         # every field again, including later overrides of optional defaults.

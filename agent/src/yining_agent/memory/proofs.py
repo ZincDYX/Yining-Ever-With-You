@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 
 from .anchors import folded, locate
+from .continuations import corroborated_excerpt
 from .facts import owner_key
 from .subjects import bound_to, possessive
 
@@ -37,6 +38,7 @@ class Support:
     verified: bool
     reason: str = ""
     citation: str = ""
+    excerpt: str = ""
 
     @property
     def conflict(self):
@@ -81,10 +83,10 @@ def experience_excerpt(index, claims, proof, verdict, text):
     A second fact in the same clause could also survive deletion of its row.
     """
     ref = proof.citation
-    if (not proof.verified or not ref or str(index) in verdict.antecedents
+    if (not proof.verified or not ref or str(index) in verdict.antecedents and not proof.excerpt
             or index not in verdict.approved or (proof.owner == "我" and index not in verdict.direct)):
         return ""
-    clause = source_units(text).get(ref, "")
+    clause = proof.excerpt or source_units(text).get(ref, "")
     if not clause or len(clause) > 120 or text.count(clause) != 1:
         return ""
     if any(i != index and (verdict.citations.get(str(i)) == ref or locate(other.value, clause))
@@ -149,7 +151,11 @@ def _indexed(index, item, candidates, verdict, text):
             return Support("我", True, citation=ref)
         return Support("", False, "unconfirmed_invitation")
     owner_clause = clause
-    if key in getattr(verdict, "antecedents", {}):
+    joint = corroborated_excerpt(index, item, candidates, verdict, units, text)
+    if joint:
+        owner_clause = units[verdict.continuations[0][0]]
+        clause = joint
+    elif key in getattr(verdict, "antecedents", {}):
         prior = verdict.antecedents[key]
         if (index not in verdict.approved or not verdict.coverage
                 or item.subject == "我" and index not in verdict.direct
@@ -178,7 +184,7 @@ def _indexed(index, item, candidates, verdict, text):
         longer = locate(other.value, clause)
         if longer and literal != longer and literal in longer:
             return Support("", False, "overlapping_value")
-    return Support(owner, True, citation=ref)
+    return Support(owner, True, citation=ref, excerpt=joint)
 
 
 def split_claims(claims, text):
@@ -188,6 +194,10 @@ def split_claims(claims, text):
     units = source_units(text)
     # An utterance can describe an object in a first clause but yield only
     # one durable property. Its subject still needs the same evidence.
+    if all(c.domain == "experience" for c in claims):
+        # Independent concurrent votes are required. A generic property
+        # antecedent retry cannot authorize a narrative quotation.
+        return {}
     if len(claims) == 1:
         fact = claims[0]
         if not any(locate(fact.value, units[k]) and _adjacent_owner(units, prev, k, fact.subject, text)

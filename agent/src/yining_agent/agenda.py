@@ -1,6 +1,7 @@
 """Rebuild open threads from linked events and real presentation/action receipts."""
 from collections import defaultdict
 from dataclasses import dataclass
+import json
 
 from .contracts import CATALOG
 from .psychology.evidence import LABELS
@@ -33,8 +34,17 @@ def goals(db, profile, rows, day):
     open_goals = {}
     results = observed(rows)
     states = defaultdict(list)
-    if any(m.perspective and m.perspective.progress == "pursue" for m in rows):
-        for turn, state in db.execute("SELECT turn,state FROM steps WHERE profile=?", (profile,)):
+    attempts = [m.turn_id for m in rows if m.perspective and m.perspective.progress == "pursue"]
+    if attempts:
+        # The executor can be interrupted between acceptance and completion.
+        # A cancelled parent turn cannot leave a goal permanently "running".
+        for turn, state, parent in db.execute("""
+                SELECT s.turn,s.state,t.status FROM steps s JOIN turns t
+                  ON t.profile=s.profile AND t.turn=s.turn
+                WHERE s.profile=? AND s.turn IN (SELECT value FROM json_each(?))""",
+                (profile, json.dumps(attempts))):
+            if state in ("planned", "accepted", "running"):
+                state = "pending" if parent == "acting" else "interrupted"
             states[turn].append(state)
     for m in reversed(rows):
         p = m.perspective
@@ -64,8 +74,10 @@ def goals(db, profile, rows, day):
                 del open_goals[old.source]
                 continue
             status = "interrupted"
-            if steps and not all(s == "succeeded" for s in steps):
-                status = "pending" if any(s in ("accepted", "running") for s in steps) else "failed"
+            if "pending" in steps:
+                status = "pending"
+            elif any(s not in ("succeeded", "interrupted") for s in steps):
+                status = "failed"
         open_goals[old.source] = Goal(old.source, old.text, p.opportunity or old.opportunity,
                                     max(p.date + 1, p.deadline), status, tries, old.execution)
     # Include future goals as context but never treat them as due opportunities.
@@ -102,6 +114,86 @@ def attention(book):
         return item.get("day", 0), item.get("order", 0)
 
     return {kind: sorted(keys, key=recent, reverse=True)[:3] for kind, keys in cues.items() if keys}
+
+
+def _contact(history, active):
+    """Remap local IDs on every read. An obsolete citation invalidates the whole utterance."""
+    contact = getattr(history, "session_contact", None) or history.get("prior_initiative")
+    if not contact:
+        return {}
+    lookup = {record.id: ref for ref, record in active.items()}
+    if not set(contact["references"]) <= lookup.keys():
+        return {}
+    later = contact["later_turn"]
+    result = {key: contact[key] for key in ("day", "move", "delivery", "said", "later_input")}
+    result["refs"] = [lookup[key] for key in contact["references"]]
+    result["later_refs"] = [ref for ref, record in active.items()
+                            if later == (record.session_id, record.turn_id)][:4]
+    if contact["outcomes"]:
+        result["outcomes"] = contact["outcomes"]
+    return result
+
+
+def _alternatives(book, active, used):
+    """One recent topic per owner. A prolific owner cannot crowd out every other person."""
+    groups = {}
+    people = set()
+    for ref in sorted(active, key=lambda k: book.evidence[k].get("day", 0), reverse=True):
+        if ref in used:
+            continue
+        row = book.evidence[ref]
+        if row.get("proposal"):
+            kind = "invitations"
+        elif row.get("action") and row.get("shared"):
+            kind = "shared"
+        elif row.get("subject") and (row.get("experience") or row.get("value")):
+            binding = active[ref].binding
+            owner = binding.entity if binding else "player"
+            if owner in people:
+                continue
+            people.add(owner)
+            kind = "player" if owner == "player" else "others"
+        else:
+            continue
+        keys = groups.setdefault(kind, [])
+        if len(keys) < 2:
+            keys.append(ref)
+    return groups
+
+
+def next_step(book, state, continuity, history, consent):
+    """A menu of evidence and competing motives, not a score or an action grant."""
+    if not consent:
+        return {}
+    active = book.eligible("current", 0)
+    contact = _contact(history, active)
+    used = contact.get("refs", [])
+    attention = continuity["attention"]
+    unresolved = attention.get("unresolved", [])
+    # Pair the original subjective appraisal with a still-open, verified
+    # event. The current state remains separate from that historical change.
+    impressions = {(r.session_id, r.turn_id): r.perspective for r in book.rows
+                   if r.status == "active" and r.perspective}
+    tension = dict(affinity=round(state.affinity, 3), trust=round(state.relationship["trust"], 3),
+                   attachment_anxiety=round(state.traits["attachment_anxiety"], 3),
+                   attachment_avoidance=round(state.traits["attachment_avoidance"], 3),
+                   emotion=state.active_emotion)
+    for ref in unresolved:
+        origin = active[ref]
+        mind = impressions.get((origin.session_id, origin.turn_id))
+        if mind:
+            tension["then"] = dict(ref=ref, reserve=round(mind.reserve, 3), coping=round(mind.coping, 3),
+                                   threat=round(mind.threat, 3),
+                                   closeness_change=mind.feeling.closeness if mind.feeling else None)
+            break
+    tasks = continuity["opportunities"]
+    threads = dict(due=[key for key, goal in tasks.items() if goal["available"]],
+                   open=unresolved + attention.get("commitments", []), recently_used=used,
+                   alternatives=_alternatives(book, active, used))
+    attempts = {k: goal["progress"] for k, goal in tasks.items() if goal["attempts"]}
+    if attempts:
+        threads["attempts"] = attempts
+    return dict(tension=tension, last_contact=contact, threads=threads)
 
 
 def initiative(mind, goals, opportunities):
