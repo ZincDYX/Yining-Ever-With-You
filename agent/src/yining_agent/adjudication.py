@@ -193,30 +193,30 @@ unsupported 只用於無根據地斷言或猜測玩家資料、經歷、動機�
 speech 為 ok，或以下單一錯誤代碼。主詞錯 owner，時間錯 time，編造 unsupported，脫離角色 ooc，只重複原話 echo，已知答案卻沒回答 missing，提前宣稱動作完成 premature。"""
 
 
-def speech_issue(audit, line, read, eligible):
+def speech_review_result(audit, line, read, eligible):
     """A refusal to guess has no citation burden. A claim always does."""
     if audit.roles == "swapped":
-        return "owner"
+        return "owner", "speaker_roles"
     if audit.speech != "ok":
-        return audit.speech
+        return audit.speech, "model_veto"
     if audit.grounded == "unsupported":
-        return "unsupported"
+        return "unsupported", "model_grounding"
     if audit.grounded == "unknown":
         if line.refs:
-            return "unsupported"
+            return "unsupported", "unknown_with_references"
         if (set(audit.answers) | set(read.select)) & eligible.keys():
-            return "missing"
-        return ""
+            return "missing", "unused_evidence"
+        return "", ""
     if audit.grounded == "memory":
         if not line.refs:
-            return "unsupported"
+            return "unsupported", "memory_without_reference"
         selected = set(read.select) & eligible.keys()
         if read.recall and (not set(audit.answers).issubset(line.refs)
                             or selected and not selected.intersection(line.refs)
                             or not audit.answers):
-            return "missing"
+            return "missing", "reference_disagreement"
         if (read.recall or getattr(read, "action", "") == "recommend" or audit.request == "recommend") and not states_values(line, eligible):
-            return "unsupported"
+            return "unsupported", "literal_not_supported"
     elif read.recall or line.refs:
         # A current invitation can refer to an open promise without asserting
         # a completed event. Its citation never authorizes an actuator.
@@ -224,14 +224,18 @@ def speech_issue(audit, line, read, eligible):
                 and getattr(read, "action", "") == "inspect"
                 and all(eligible.get(h, {}).get("status") == "open"
                         and eligible[h].get("event") == "promise" for h in line.refs)):
-            return ""
+            return "", ""
         # A present-tense paraphrase can answer a recall question. Require
         # three independent selections and each literal in the actual line.
         agreed = set(audit.answers) == set(line.refs) == set(read.select)
         if not agreed or not line.refs or not all(
                 explicit_answer(eligible.get(h, {}), line.speech) for h in line.refs):
-            return "unsupported"
-    return ""
+            return "unsupported", "unconfirmed_present_answer"
+    return "", ""
+
+
+def speech_issue(audit, line, read, eligible):
+    return speech_review_result(audit, line, read, eligible)[0]
 
 
 def explicit_answer(record, speech):

@@ -894,7 +894,7 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
     trace["phase"] = "deliver"
     read = resolution.reconcile_period(book, read, verdict, line)
     trace["time_window"] = read.period
-    scope = resolution.EvidenceScope.resolve(book, packet["player"], read, verdict, source)
+    scope = None
     if (line and verdict and not line.refs and not line.task and not verdict.answers
             and verdict.roles == "aligned" and verdict.speech not in ("ooc", "owner", "time")
             and (not trace["action_authorized"] or verdict.request == "recommend")
@@ -914,6 +914,11 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
                                 (trace["preference_request"] == "choose" and verdict
                                  and verdict.request == "recommend" and not read.facts)):
             read = read.model_copy(update={"recall": True})
+            scope = None
+        # Freeze only after determining whether the action depends on memory.
+        # Rewriting the dialogue alone cannot broaden the approved evidence.
+        if scope is None:
+            scope = resolution.EvidenceScope.resolve(book, packet["player"], read, verdict, source)
         if read.recall and resolution.authored_answer(packet["scene"], read, verdict, line, scope):
             trace["scene_source_verified"] = verdict.scene_id
             read = read.model_copy(update={"recall": False, "select": []})
@@ -927,7 +932,13 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
             issue = "missing"
         if not issue:
             eligible = {} if scope.clarify else scope.allowed
-            issue = adjudication.speech_issue(verdict, line, read, eligible)
+            issue, reason = adjudication.speech_review_result(verdict, line, read, eligible)
+            # Preserve both attempts without storing the player's words,
+            # rejected dialogue, names, record handles or model reasoning.
+            trace.setdefault("review_attempts", []).append(dict(
+                issue=issue, reason=reason, ground=verdict.grounded,
+                available=len(eligible), selected=len(read.select),
+                cited=len(line.refs), answers=len(verdict.answers)))
             if adjudication.needs_stance_check(issue, verdict, line, read, eligible):
                 checked = await check_abstention(judge, packet["player"], line, eligible, trace)
                 if checked and checked != line.speech:

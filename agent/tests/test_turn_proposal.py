@@ -219,3 +219,26 @@ def test_independent_disclosure_flag_can_only_ask_for_reextraction():
         model.source_vote = dict(owner="unclear", presentation="unspecified", disclosures=["u0"])
         trace, _, _ = ask(client, model, "今天做了一件新東西。")
         assert trace["source_gap"] and trace["coverage_retry"] and not trace["fact_results"]
+
+
+@pytest.mark.parametrize("recall", [False, True])
+def test_recommendation_cannot_spend_another_persons_preference(recall):
+    with app() as (client, model):
+        ask(client, model, "我愛紅茶。", facts=[("我", "飲料", "紅茶", "add", "", "drink")])
+        model.source_vote = dict(owner="other", owner_words="小珂", presentation="show")
+        model.secondary = dict(action=True, preference_request="choose")
+        trace, frames, _ = ask(client, model, "替小珂選她最喜歡的那杯吧。", who="question",
+                               action="recommend", grounded="memory", spoken="她最喜歡紅茶。", recall=recall, refs=["e0"])
+        assert trace["source_owner"] == "other"
+        assert not frames[-1]["actions"] and not frames[-1]["memory_refs"]
+        assert frames[-1]["speech_before"] != "她最喜歡紅茶。"
+
+
+def test_rejection_record_keeps_both_causes_without_copying_dialogue():
+    with app() as (client, model):
+        text, draft = "說說你今天的心情。", "你昨天送了我一條手帕。"
+        trace, _, _ = ask(client, model, text, spoken=draft, verdict="unsupported")
+        reviews = trace["review_attempts"]
+        assert [r["reason"] for r in reviews] == ["model_veto", "model_veto"]
+        assert all(r["issue"] == "unsupported" for r in reviews)
+        assert text not in str(reviews) and draft not in str(reviews)
