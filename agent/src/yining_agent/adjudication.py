@@ -170,6 +170,29 @@ experience 表示有明確主體的已發生生活進展。主人要逐字摘取
 """
 
 
+INVITATION_BINDINGS = """
+核對眼前玩家剛說的話，每個編號都單獨歸類。只有玩家此刻直接邀請伴侶未來一起做某件明確活動才用 invite，不需要有字面主語。當下動作請求、回憶、轉述、否定、個人打算、對他人的建議、要求記住某行為都選 other。活動必須完整符合給出的詞。完全聽不懂的省略句用 other。不要判斷對方接受與否。
+只輸出 JSON。{"rows":[[0,"invite","u0"]]} 每列三個欄位為資料索引整數、invite 或 other、原句的 u 編號。
+"""
+
+
+class InvitationBindings(Data):
+    """In a direct invitation the speaker is known from the input channel.
+
+    Never treat a plural pronoun or an omitted grammatical subject as
+    evidence of acceptance. The only possible permission is an attributed
+    note about what the player proposed.
+    """
+    rows: list[tuple[StrictInt, Literal["invite", "other"], UnitReference]] = Field(max_length=5)
+
+    def bind(self, claims, text):
+        indexes = [idx for idx, _, _ in self.rows]
+        proposals = [(idx, "我", unit, unit, True) for idx, act, unit in self.rows
+                     if act == "invite" and indexes.count(idx) == 1 and 0 <= idx < len(claims)
+                     and claims[idx].domain == "proposal" and claims[idx].subject == "我"]
+        return FactBindings(rows=proposals).bind(claims, text)
+
+
 class FactBindings(Data):
     """A second attribution pass can only propose evidence for additions."""
     rows: list[tuple[StrictInt, str, UnitReference, UnitReference, StrictBool]] = Field(max_length=5)

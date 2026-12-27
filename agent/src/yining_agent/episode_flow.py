@@ -788,8 +788,14 @@ class InputLane:
             properties = {str(i): dict(domain=c.domain, attribute=c.attribute, value=c.value)
                           for i, c in enumerate(revised.facts)}
             evidence = dict(player=packet["player"], source_units=packet["source_units"], properties=properties)
+            schema = adjudication.FactBindings
             prompt = adjudication.REPORT_BINDINGS if reports else adjudication.FACT_BINDINGS
-            vote = await audit(self.judge, prompt, evidence, adjudication.FactBindings,
+            if all(c.domain == "proposal" for c in revised.facts):
+                if source and source.presentation == "show":
+                    trace["coverage_failure"] = "ambiguous_time"
+                    return
+                prompt, schema = adjudication.INVITATION_BINDINGS, adjudication.InvitationBindings
+            vote = await audit(self.judge, prompt, evidence, schema,
                                trace, "binding_review_ms")
             checked = vote.bind(revised.facts, packet["player"])
         else:

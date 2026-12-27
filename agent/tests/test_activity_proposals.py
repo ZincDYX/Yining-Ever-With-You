@@ -44,12 +44,14 @@ def test_report_binding_after_abstention_can_only_recover_supported_words(domain
         original = model._complete
 
         async def complete(job):
-            if job["messages"][0]["content"] == episodes.BOUNDARY + adjudication.REPORT_BINDINGS:
+            prompt = adjudication.INVITATION_BINDINGS if domain == "proposal" else adjudication.REPORT_BINDINGS
+            if job["messages"][0]["content"] == episodes.BOUNDARY + prompt:
                 view = json.loads(job["messages"][-1]["content"])
                 assert set(view) == {"player", "source_units", "properties"}
                 assert view["properties"]["0"]["domain"] == domain
                 unit = "u0" if proof == "exact" else "u2"
-                return json.dumps(dict(rows=[] if proof == "absent" else [[0, "我", unit, unit, True]]))
+                row = [0, "invite", unit] if domain == "proposal" else [0, "我", unit, unit, True]
+                return json.dumps(dict(rows=[] if proof == "absent" else [row]))
             return await original(job)
 
         model._complete = complete
@@ -58,3 +60,14 @@ def test_report_binding_after_abstention_can_only_recover_supported_words(domain
         assert trace["recovery"] == "report_binding"
         assert bool(trace["fact_results"]) == (proof == "exact")
         assert not frames[-1]["actions"] and not trace["story_event"]
+
+
+@pytest.mark.parametrize("rows", [
+    [[0, "other", "u0"]], [[1, "invite", "u0"]],
+    [[0, "invite", "u0"], [0, "other", "u0"]], [[0, "invite", "u2"]]
+])
+def test_invitation_review_never_infers_a_grant_from_an_ambiguous_result(rows):
+    from yining_agent.memory.facts import Claim
+    result = adjudication.InvitationBindings(rows=rows)
+    vote = result.bind([Claim("我", "活动", "看展", "add", "", "proposal")], "改天一起看展吧。")
+    assert not vote.approved and not vote.action and not vote.mind and vote.event == "none"
