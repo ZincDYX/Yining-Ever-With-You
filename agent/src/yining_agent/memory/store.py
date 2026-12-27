@@ -9,11 +9,12 @@ from sqlite3 import Connection
 from uuid import uuid4
 
 from .db import Database, Transaction
+from .anchors import folded
 from .models import (
     POLICY, Binding, Clock, EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode, ObservedEvent, Statement,
 )
 from .retrieval import Candidate, rank
-from .statements import canonical_value, parse_statement
+from .statements import canonical_value, normalize, parse_statement
 from .subjects import property_key
 
 
@@ -54,6 +55,35 @@ def _describe(key: str, value: str, temporary: bool) -> str:
     noun = {"drink": "飲品", "music": "音樂", "book": "書籍"}[key]
     when = "暫時選擇" if temporary else "偏好"
     return f"玩家自述{noun}{when}「{value}」"
+
+
+def _independent_quotes(rows, retired):
+    """Keep only consented verbatim evidence of unrelated relationship events.
+
+    An explicit deletion always purges free text. On a version change the
+    numeric state must not outlive the source of an independent event.
+    """
+    if not retired or not retired.binding:
+        return set()
+    blocked = {folded(normalize(retired.entry.value))}
+    if retired.kind == "preference":
+        blocked.update(folded(normalize(alias)) for alias, value in POLICY.aliases.items()
+                       if value == retired.entry.value)
+    witnesses = {(m.session_id, m.turn_id): m.id for m in rows
+                 if m.kind == "relationship" and m.status == "active"
+                 and m.source_kind == "attributed_user_statement"}
+    witnesses.pop((retired.session_id, retired.turn_id), None)
+    keep = set()
+    for m in rows:
+        if not m.perspective or not m.perspective.excerpt:
+            continue
+        if (retired.id in m.related_event_ids
+                or witnesses.get((m.session_id, m.turn_id)) not in m.related_event_ids):
+            continue
+        text = folded(normalize(m.perspective.excerpt))
+        if not any(value in text for value in blocked):
+            keep.add(m.id)
+    return keep
 
 
 class MemoryStore(Database):
@@ -144,17 +174,28 @@ class MemoryStore(Database):
         return count
 
     @staticmethod
-    def _forget_estimates(db: Connection, profile_id: str) -> None:
+    def _forget_estimates(db: Connection, profile_id: str, *, retired: MemoryRecord | None = None) -> None:
         # A later thought may paraphrase a record even without a direct citation.
         # Remove free text conservatively. Preserve numeric replay and chosen page.
-        for item in MemoryStore._all(db, profile_id):
+        rows = MemoryStore._all(db, profile_id)
+        keep = _independent_quotes(rows, retired)
+        for item in rows:
             p = item.perspective
-            if p and (p.goal or p.belief or p.open_question or p.excerpt or p.initiative or p.opportunity):
-                clean = p.model_copy(update=dict(goal="", belief="", open_question="", excerpt="",
-                                             initiative="", opportunity="", task_ref="", plan_execution="", progress="none"))
-                revised = item.model_copy(update=dict(perspective=clean))
-                db.execute("UPDATE mem_records SET payload=? WHERE id=? AND profile_id=?",
-                           (revised.model_dump_json(), item.id, profile_id))
+            if item.kind == "note" and item.binding and item.value != item.binding.literal:
+                # Scrub older saves that copied the entire utterance into each sibling.
+                revised = item.model_copy(update={"value": item.binding.literal})
+            elif p and (p.goal or p.belief or p.open_question or p.excerpt or p.initiative or p.opportunity):
+                clean = p.model_copy(update=dict(goal="", belief="", open_question="",
+                                                 excerpt=p.excerpt if item.id in keep else "",
+                                                 initiative="", opportunity="", task_ref="",
+                                                 plan_execution="", progress="none"))
+                if clean == p:
+                    continue
+                revised = item.model_copy(update={"perspective": clean})
+            else:
+                continue
+            db.execute("UPDATE mem_records SET payload=? WHERE id=? AND profile_id=?",
+                       (revised.model_dump_json(), item.id, profile_id))
 
     @staticmethod
     def _retire(db: Connection, m: MemoryRecord, status: str, session: str, turn: str,
@@ -163,7 +204,7 @@ class MemoryStore(Database):
         updated = m.model_copy(update={"updated_at": now, "status": status})
         _write(db, updated, operation, session, turn)
         if m.kind in ("preference", "note"):
-            MemoryStore._forget_estimates(db, m.profile_id)
+            MemoryStore._forget_estimates(db, m.profile_id, retired=m)
 
     def _preference(self, db: Connection, profile: str, session: str, turn: str,
                     key: str, value: str, temporary: bool, operation: str,

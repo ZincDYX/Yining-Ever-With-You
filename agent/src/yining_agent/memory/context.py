@@ -1,22 +1,33 @@
 """Turn-local evidence directory. A handle is valid only for one snapshot."""
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import zip_longest
 from math import log
 
 from .. import agenda, attribution
 from .anchors import folded
 from .facts import identity, owner_key, property_of
-from .ledger import at, timeline_key
+from .ledger import at, timelines, valid_ids
 from .retrieval import _tokens
 from .statements import normalize
 
 
-def weighted(query, rows):
+def weighted(query, rows, *, sources=None):
     """Sparse recall over raw text AND model-produced entity / relation labels."""
     words = _tokens(folded(query))
+
     # A single input can describe several owners. Its full quotation belongs
     # to provenance, not to the search document of every sibling fact.
-    documents = [_tokens(folded(r.content if r.binding else r.content + r.value)) for r in rows]
+    def document(row):
+        if row.binding:
+            return row.content
+        if sources is not None:
+            # Equal event types have the same generic label. The only
+            # distinguishing evidence is their consent-filtered quotation.
+            return row.content + sources[row.id]["source"]
+        return row.content + row.value
+
+    documents = [_tokens(folded(document(r))) for r in rows]
     counts = {w: sum(w in doc for doc in documents) for w in words}
 
     def score(i):
@@ -42,12 +53,18 @@ class Directory:
         allowed = {r.id for r in at(self.rows, period, day)}
         return {h: r for h, r in self.handles.items() if r.id in allowed}
 
+    @cached_property
+    def owners(self):
+        # Turn-local only. Include owners outside the ranked window so a
+        # truncated prompt cannot make a shared short name look unique.
+        return frozenset(owner_key(m.binding.subject) for m in self.rows if m.binding)
+
     def ambiguous(self, text, record):
         """A shared short name or a shared role alone cannot identify a person."""
         if not record.binding:
             return False
         name = owner_key(record.binding.subject)
-        names = {owner_key(m.binding.subject) for m in self.rows if m.binding}
+        names = self.owners
         query = folded(normalize(text))
         if len(name) >= 2 and name[:2] in query:
             same_role = {x for x in names if x.startswith(name[:2])}
@@ -93,20 +110,27 @@ def diverse_chains(chains, limit=36):
     return selected[:limit]
 
 
-def property_window(ordered, facts, limit=36):
+def property_window(ordered, groups, query, limit=36):
     """Keep the relevant historical version and its reference points together."""
-    coordinates = {row.id: timeline_key(row) for row in facts}
-    indexed = {coordinates[row.id]: [] for row in ordered}
-    for row in facts:
-        indexed[coordinates[row.id]].append(row)
-    chains = list(indexed.values())
+    coordinates = {r.id: key for key, rows in groups.items() for r in rows}
+    chains = [groups[key] for key in dict.fromkeys(coordinates[r.id] for r in ordered)]
     selected = diverse_chains(chains, limit)
-    if len(facts) <= limit:
+    if len(ordered) <= limit:
         return selected
     # Reserve a bounded part of the window for direct hits, even if there
     # are more distinct properties than handles. Preserve the other owners.
+    # Explicit owners get a chance even when the same attribute and long
+    # literal occur on many people's records. Ranking grants no permission.
+    mentioned = {}
+    text = folded(normalize(query))
+    for chain in chains:
+        binding = chain[0].binding
+        if binding and owner_key(binding.subject) in text:
+            mentioned.setdefault(binding.entity, chain)
+            if len(mentioned) == 3:
+                break
     anchors = {}
-    for chain in chains[:3]:
+    for chain in [*chains[:3], *mentioned.values()]:
         enduring = [r for r in chain if not r.expires_at]
         temporary = [r for r in chain if r.expires_at and r.status == "active"]
         for row in temporary[:1] + enduring[:2] + enduring[-1:]:
@@ -123,15 +147,16 @@ def directory(db, profile, rows, query, day, consent, now):
                and (consent or m.kind != "note")]
     events = agenda.events(visible, consent)
     goals = agenda.goals(db, profile, visible, day) if consent else {}
-    days = {r.turn_id: r.perspective.date for r in visible if r.perspective}
+    days = {(r.session_id, r.turn_id): r.perspective.date for r in visible if r.perspective}
     info = {r.id: item for r, item in events}
     facts = [m for m in visible if m.kind in ("preference", "note")]
     # Expand complete version chains for the highest-scoring properties first.
     ordered = weighted(query, facts)
-    chosen = property_window(ordered, facts)
+    groups = timelines(facts)
+    chosen = property_window(ordered, groups, query)
     # The reader, actor and reviewers see exactly the time windows the
     # ledger will accept, including an override shadowing a usual value.
-    windows = {period: {m.id for m in at(facts, period)}
+    windows = {period: valid_ids(groups, period)
                for period in ("current", "usual", "first", "former")}
     objects = [m for m in visible if m.kind == "episode" and m.observation]
     first_shared = {m.key: m.id for m in objects
@@ -163,8 +188,9 @@ def directory(db, profile, rows, query, day, consent, now):
     # Reserve the newest of each serious outstanding issue even after many small requests.
     anchors = [next((m for m in pending if m.value == kind), None) for kind in ("breakup", "betrayal")]
     chosen.extend([m for m in anchors if m])
-    chosen.extend([m for m in weighted(query, pending) if m not in anchors][:8 - sum(map(bool, anchors))])
-    chosen.extend(weighted(query, [m for m, _ in events if m.id not in pending_ids])[:8])
+    ranked = weighted(query, pending, sources=info)
+    chosen.extend([m for m in ranked if m not in anchors][:8 - sum(map(bool, anchors))])
+    chosen.extend(weighted(query, [m for m, _ in events if m.id not in pending_ids], sources=info)[:8])
     # Handles are relevance-ranked. Supply chronological order independently
     # for questions such as "what happened last?" even on clock rollbacks.
     order = {row.id: i for i, row in enumerate(reversed(visible), start=1)
@@ -175,7 +201,7 @@ def directory(db, profile, rows, query, day, consent, now):
         if row.id in info:
             evidence[handle] = dict(info[row.id], order=order[row.id])
             continue
-        data = dict(day=row.day or days.get(row.turn_id, 0), status=row.status)
+        data = dict(day=row.day or days.get((row.session_id, row.turn_id), 0), status=row.status)
         if row.expires_at:
             data["temporary"] = True
         if row.id in order:

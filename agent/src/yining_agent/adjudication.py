@@ -75,6 +75,7 @@ class InputAudit(Observation):
     promise_target: str = Field(default="", max_length=64)
     approved: list[StrictInt] = Field(max_length=5)
     spans: dict[str, str] = Field(default_factory=dict, max_length=5)
+    whole_source: StrictBool = False
     subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
     temporary: dict[str, str] = Field(default_factory=dict, max_length=5)
     retractions: list[StrictInt] = Field(default_factory=list, max_length=5)
@@ -85,7 +86,19 @@ class InputAudit(Observation):
     preference_request: Literal["choose", "decline", "character", "recall", "unknown"] = "unknown"
 
     def bind_claims(self, claims, text):
-        """Recover a 1-based single vote only with unique independent literal evidence."""
+        """Bind whole-source or 1-based votes only with unique literal evidence."""
+        if self.whole_source:
+            if (len(claims) == 1 and self.coverage and self.approved == [0]
+                    and not self.spans and set(self.subjects) == {"0"} and len(text) <= 160):
+                claim = claims[0]
+                owner = locate(self.subjects["0"], text)
+                literal = locate(claim.value, text)
+                if (owner and literal and folded(text).count(folded(literal)) == 1
+                        and folded(owner) == folded(claim.subject)):
+                    return self.model_copy(update={"spans": {"0": text}})
+            # A malformed whole-source vote cannot silently become a
+            # high-confidence approval without the cited evidence.
+            return self.model_copy(update={"approved": [], "retractions": []})
         if (len(claims) != 1 or self.approved != [1] or "0" in self.spans or "0" in self.subjects
                 or self.retractions or not self.coverage):
             return self
@@ -127,7 +140,8 @@ source 為 gaze 或 point 是玩家主動示意共同關注，沒有口述。以
 
 INPUT = RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
 你只審玩家本輪輸入和可寫入的資訊。approved 只能是從 0 開始的整數索引陣列，不得放物件或字串。戀愛關係事件不另作普通偏好。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
-{"event":"none","room_question":"","affection_target":"none","target_span":"","promise_window":"unknown","promise_target":"","agent":"unclear","recipient":"unclear","quote":"","parent":"","approved":[],"subjects":{},"spans":{},"temporary":{},"retractions":[],"coverage":true,"mind":true,"action":false,"preference_request":"unknown"}
+{"event":"none","approved":[],"coverage":true,"mind":true,"action":false,"preference_request":"unknown"}
+未涉及的附加鍵不用輸出。只在有確認項或事件時，照以下規則附相應主體和原文證據。
 room_question 單獨判斷言語行為。若玩家在直接向以寧詢問一件當前房間物品本身、來歷、用途或感受，填 objects 中對應 id。這和物品歸屬是兩回事。回憶玩家問過什麼、轉述他人、假設、陳述、否定時留空。
 event 選 none/promise/fulfillment/breach/apology/betrayal/breakup/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
 陳述或變更偏好本身不授權動作或推薦。要求的是以寧自己的看法時也不授權依玩家口味挑選。
@@ -137,7 +151,10 @@ event 為 none 時省略 agent, recipient, quote, parent。其他事件必填 ag
 promise_window 只依本輪承諾的明確時間判斷。今天或這次約會內填 same_day，下次或以後填 later，無承諾或不清楚填 unknown。不能用今天說話的時間代替承諾兌現時間。
 promise_target 只在 event 為 promise 時按玩家原話獨立識別未來約定的物件。填 objects 的唯一 id 或 comic，無關、無法識別則留空。與當下的 action 授權分開。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
+明確點名一件眼前實物、請求當下操作時，preference_request 是 unknown，action 核對當前指令；不能沿用任何舊輪的許可或否定。只有本句明確拒絕才視為拒絕。
 索引從 0 開始，只有一項時索引必為 0。approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。每一項 approved 都要填 subjects 與 spans，沒有核准項才留空。spans 用字串索引對應最短又能同時證明主體與值的連續玩家原文，不混用不同子句。玩家本人在原文說我就填我。subjects 將字串索引映射到原文主體，多人各自的物件資料應歸於原文中的具體擁有者或製作者，帶上身分和名字。主體和值簡繁相同視為相符。
+只有一項事實且屬於明確的同一人時，可用 whole_source=true 表示你已核對整段原文的主體、屬性和值，subjects 仍必填，spans 省略。尤其當值先出現而主體或屬性後出現，不要只複製含有主體卻沒有值的尾句。多人、多項或否定對照禁止用此選項。
+若同一主體延續到省略主語的後半句，spans 必須從明示主體起連續複製到該值；不同主體不可跨句借用。保留原文標點及簡繁體。
 temporary 依原話獨立核對時效，只有明確短期選擇才以從 0 開始的索引字串為鍵，值逐字複製同時包含時效限定與選擇值的連續原句。長期偏好或更正不填。
 retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
 不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。
@@ -158,6 +175,7 @@ roles 只可 aligned/swapped，玩家原話的我在以寧口中是你。核對�
 grounded 分四種，先判斷有沒有事實主張。
 unknown 表示坦白沒印象、沒把握或想澄清，沒有猜答案或聲稱確定從未提過。玩家提問中的假設不能證明發生過，回答不能暗示那次經歷為真。未知可以直接說不知道，這是完整回答，無需證據，speech=ok。
 同日先後依 order 數字判斷，大的較晚，e 編號無時間意義。player_action 是觀察到玩家所做的事，asked_about 只證明問過，point/gaze 只證明指過或看過，handed 證明已接過。scene.objects 的 canon（以寧視角）、background 和 keepsake 都是已知劇情事實，物主與拾獲人按設定分開核對，問這東西是哪來的、為什麼這麼做只談設定就用 present，answers=[]，不要因為有指向紀錄而用 memory，只轉述這些資料或現在的感受才是 present，不需 refs。額外聲稱的來源、時間、所有權、次序、買賣經過或過去發生的具體事情，若無 canon、background、keepsake 或 evidence 證明，判 unsupported。scene.senses 是當下的觀察，可直接回應，不必引用。
+提問和回答若同時涉及有來源的舊事件和當下的感受，整體仍是 memory，answers 僅填支持往事的 e 代號。不要把剛講的感受列為往事。過去的事實僅按引用核對，不得移花接木。
 若問題只關乎物品的劇情設定、動機或來歷，且回答完全有據，額外填 scene_id 和 scene_span。scene_id 是該物件 id，scene_span 逐字複製支持回答的最短連續原文（至少六個字，取自同一個 canon、background 或已公開 keepsake）。此時 grounded=present，answers=[]。玩家在某次約會說過或做過什麼、個人偏好、共同經歷或混合問題絕不能填這兩欄。
 對方查問曾說過什麼時，event 的「玩家原話」是當時的直接證據，以寧用第二人稱轉述且正確引用時是 memory。只說感受沒有回答事實問題，填 missing。不要把「你說過」誤認成玩家新陳述。
 對過去場景共同經歷的提問，action 且 shared=true 是共同執行的真實回執。即使只答物品名稱也必須標記為 memory，answers 填該回執。

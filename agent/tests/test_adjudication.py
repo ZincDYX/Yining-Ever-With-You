@@ -61,6 +61,8 @@ def test_arbitrator_can_resolve_a_misreading_without_inventing_remorse():
         model.secondary = {"event": "breach"}
         model.arbitration = dict(event="breach", agent="player", recipient="yining", quote=text)
         ask(c, model, text, event="apology")
+        assert model.reclassified == "breach"
+        assert model.actor_input["confirmed_decision"]["emotion"]["sadness"] == 5
         assert any(x["value"] == "breach" for x in memories(c))
         assert not any(x["value"] == "apology" for x in memories(c))
 

@@ -63,10 +63,8 @@ def apply(store, db, req, fact, consent):
         family = [m for m in rows if m.status == "active" and m.kind == "note"
                   and m.binding and timeline_key(m) == coordinate]
         matches = [m for m in family if bool(m.expires_at) == temporary]
-        if prior and prior.binding and prior.binding.entity == entity and prior.kind == "note":
-            if family and prior not in matches:
-                return "CLARIFY"
-            matches = [prior]
+        # A predecessor can select an existing version, never change the
+        # property being updated just because the owner happens to match.
         # Temporary overrides and enduring values share a property, but each
         # replaces only a version with the same lifetime.
         siblings = matches or family
@@ -92,14 +90,13 @@ def apply(store, db, req, fact, consent):
             changes["binding"] = old.binding.model_copy(update={"until": req.date_number})
         _write(db, old.model_copy(update=changes), revision, req.session_id, req.turn_id)
         if correction:
-            store._forget_estimates(db, profile)
+            store._forget_estimates(db, profile, retired=old)
     binding = Binding(entity=entity, slot=key, subject=fact.subject,
                       attribute=attribute, literal=fact.literal)
-    # Never retain the message text in the preference-only consent mode.
-    quote = req.input.text.strip()
-    value = fact.literal if fact.category or len(quote) > 128 else quote
+    # A turn can mention several people. Each property keeps its own literal
+    # and source coordinates so editing a sibling cannot leak the old value.
     record = MemoryRecord(id=_id(), profile_id=profile, session_id=req.session_id, turn_id=req.turn_id,
-                          kind="preference" if fact.category else "note", key=key, value=value,
+                          kind="preference" if fact.category else "note", key=key, value=fact.literal,
                           content=f"{fact.subject} · {attribute} · {fact.literal}",
                           binding=binding, day=req.date_number, created_at=now, updated_at=now,
                           source_ref=req.turn_id, valid_from=now, importance=.8, confidence=.95,
@@ -109,12 +106,17 @@ def apply(store, db, req, fact, consent):
     return revision
 
 
-def at(rows, period, day=0):
-    """Rows are in reverse insertion order. Never equate correction with history."""
+def timelines(rows):
+    """Group effective versions once per snapshot, in reverse insertion order."""
     groups = defaultdict(list)
     for row in rows:
         if row.status in ("active", "superseded") and row.kind in ("note", "preference"):
             groups[timeline_key(row)].append(row)
+    return groups
+
+
+def valid_ids(groups, period, day=0):
+    """Use the same validity rules for disclosure to the model and citation checks."""
     selected = set()
     for versions in groups.values():
         overrides = [m for m in versions if m.status == "active" and m.expires_at]
@@ -136,5 +138,11 @@ def at(rows, period, day=0):
         else:
             result = overrides[:1] or current
         selected.update(m.id for m in result)
+    return selected
+
+
+def at(rows, period, day=0):
+    """Rows are in reverse insertion order. Never equate correction with history."""
+    selected = valid_ids(timelines(rows), period, day)
     return [m for m in rows if m.id in selected or m.kind not in ("preference", "note")
             and (period != "day" or m.day == day)]

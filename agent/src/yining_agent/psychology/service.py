@@ -109,8 +109,9 @@ def verified_records(records, timeline=None):
     return [m for m in records if m.id not in claims]
 
 
-def unresolved(records, *, notes=False):
-    """Project live evidence into a bounded, revisable set of open threads."""
+def open_issues(records):
+    """Return the complete set before any presentation or context limit."""
+    records = [m for m in records if m.status in ("active", "unconfirmed")]
     relevant = {"mistake", "betrayal", "breakup", "breach", "promise"}
     if not any(m.kind == "relationship" and m.value in relevant for m in records):
         return []
@@ -119,16 +120,28 @@ def unresolved(records, *, notes=False):
               for ref in e.evidence_refs[1:]}
     closed.update(ref for m in records if m.kind == "relationship" and m.value == "apology"
                   for ref in m.related_event_ids)
+    return [m for m in records if m.kind == "relationship" and m.value in relevant and m.id not in closed]
+
+
+def unresolved(records, *, notes=False):
+    """Preserve the newest of each open issue type and its original chronology."""
+    pending = open_issues(records)
+    if len(pending) > 6:
+        anchors = {m.value: m.id for m in reversed(pending)}
+        retained = set(anchors.values()) | {pending[-1].id}
+        for m in pending:
+            if len(retained) == 6:
+                break
+            retained.add(m.id)
+        pending = [m for m in pending if m.id in retained]
     views = {(m.session_id, m.turn_id): m.perspective for m in records if m.perspective}
     result = []
-    for row in records:
-        if row.kind != "relationship" or row.value not in relevant or row.id in closed:
-            continue
+    for row in pending:
         view = views.get((row.session_id, row.turn_id))
-        result.append(dict(event=row.value, target=row.key, day=view.date if view else None,
+        result.append(dict(event=row.value, target=row.key, day=row.day or (view.date if view else None),
                            source=(view.excerpt if view and notes else "") or row.content,
                            concern=view.open_question if view and notes else ""))
-    return result[:5] + (result[-1:] if len(result) > 5 else [])
+    return result
 
 
 class Psychology:
@@ -187,9 +200,6 @@ class Psychology:
                 if not issue or issue.value == "clarification":
                     return self.state(db, profile_id)
                 self.store.delete(db, profile_id, issue.id)
-            if kind == "fulfillment":
-                if not any(r["event"] == "promise" for r in unresolved(records)):
-                    return self.state(db, profile_id)
         hypothesis = kind in ("uncertainty", "attraction")
         lifetime = self.config.time_seconds.hypothesis_lifetime
         m = MemoryRecord(
@@ -205,6 +215,8 @@ class Psychology:
         )
         if persist:
             if kind == "fulfillment":
+                # The full replay, never a truncated UI projection, decides
+                # whether the proposal uniquely closes an earlier promise.
                 events = _timeline([m, *records])
                 if not events or events[-1].event_id != m.id:
                     return self.state(db, profile_id)
