@@ -197,3 +197,28 @@ def test_approved_command_is_reviewed_again_only_if_the_aside_fails(monkeypatch,
         assert bool(tr.get("receipt_only")) == bool(failure)
         assert [a["target_id"] for a in frames[-1]["actions"]] == ["book_01"]
         assert frames[-1]["speech_before"] == ("" if failure else "来，一起看。")
+
+
+@pytest.mark.parametrize("words,target,presentation,ok", [
+    ("帮我指一下红茶。", "tea_black", "request_display", True),
+    ("指給我看第一本書在哪邊。", "book_01", "show", True),
+    ("红茶和第一本书，指给我看看。", "tea_black", "show", False),
+    ("指一下红茶。", "book_01", "show", False),
+    ("指一下那个。", "tea_black", "show", False),
+    ("指一下红茶。", "tea_black", "unspecified", False),
+])
+def test_named_point_preserves_only_an_independently_authorized_command(
+        monkeypatch, words, target, presentation, ok):
+    async def reject_aside(*args):
+        return "life_unsupported"
+
+    monkeypatch.setattr(life_history, "verify", reject_aside)
+    with app() as (client, model):
+        model.source_vote = dict(owner="unclear", question="other", presentation=presentation)
+        trace, frames, _ = ask(client, model, words, action="point_at", target=target, spoken="我以前拿過。")
+        assert bool(trace.get("receipt_only")) is ok
+        assert [a["target_id"] for a in frames[-1]["actions"]] == ([target] if ok else [])
+        assert "我以前拿過" not in frames[-1]["speech_before"]
+        assert not frames[-1]["memory_refs"]
+        if ok:
+            assert frames[-1]["speech_before"] == ""

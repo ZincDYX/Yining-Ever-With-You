@@ -1550,13 +1550,14 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
             issue = "premature"
         trace["speech_issue"] = issue
         if (not questions and issue == "unsupported" and trace["action_authorized"]
-                and read.action == "inspect" and decision.action and source
+                and read.action in ("inspect", "point_at") and decision.action and source
                 and (reason.startswith("life_") or reason in ("model_veto", "model_grounding"))):
-            if reason.startswith("life_") and resolution.independent_inspection(
-                    req, read, verdict, line, decision, source):
+            if (reason.startswith("life_") and not scope.required and not scope.clarify
+                    and resolution.independent_inspection(
+                        req, read, verdict, line, decision, source, permission=trace["preference_request"])):
                 trace["action_check"] = "independent_inspection"
                 return receipt_performance(req, decision, trace)
-            if (source.presentation == "unspecified" and await authorize_named_inspection(
+            if (read.action == "inspect" and source.presentation == "unspecified" and await authorize_named_inspection(
                     judge, req, read, decision, source, trace, line, verdict, rejected=True)):
                 return receipt_performance(req, decision, trace)
         # A failed utterance is never a grant of authority. Only an already
@@ -1658,6 +1659,8 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
         if read.recall and not ambient and not scope.clarify and correction["evidence"]:
             agreed = verdict and set(read.select) == set(verdict.answers) == scope.required
             perspective.focus_recall(correction, scope.required if agreed else ())
+            if reason == "unknown_with_references" and not scope.required and not verdict.answers:
+                perspective.limit_partial_recall(correction)
         if read.recall and not correction["evidence"] and not ambient and not setting:
             perspective.limit_recall(correction, hide_premise=bool(trace.get("unsupported_premise")))
             trace["evidence_free_repair"] = True

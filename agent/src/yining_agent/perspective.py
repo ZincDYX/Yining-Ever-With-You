@@ -26,7 +26,7 @@ def views(evidence):
             if item.get("proposal"):
                 item["basis"] = "玩家當時發出的邀請原話。只證明提議，不證明答應、承諾、已完成或當下授權。"
             if item.get("experience"):
-                item["basis"] = "玩家陳述的生活事件。source 是玩家原話，day 是告知日；不代表以寧在場。"
+                item["basis"] = "玩家陳述的生活事件。source 只是玩家原話的一個片段，day 是告知日。不代表以寧在場，不能從缺漏斷言玩家沒說過某個細節。"
             if "value" in item and "action" not in item:
                 item["basis"] = "自述屬性，只證明值，不證明展示、目擊或交付"
                 if "valid_for" in item:
@@ -131,6 +131,14 @@ def focus_recall(correction, required):
             "只回答問題中所問的屬性。每個人在一句短口語中說清楚對應的 value，保留原值，"
             "只引用 chosen。由遊戲另行處理動作，不說自己指了、看到、拿過或正在操作，"
             "只在問題涉及時間或版本時標明對應時段，不補地點或額外情節。無從判斷才澄清，不猜測。")
+
+
+def limit_partial_recall(correction):
+    """Do not pressure a revision into claiming knowledge of missing details."""
+    correction["revision"] = (
+        "上一輪核對只找到相關主題，沒確認所問細節。每筆資料是節錄，無法證明玩家當時說了哪些別的話。"
+        "只談自己此刻記得多少，對無法確定的部分坦白沒把握。不猜、不判斷玩家有沒有告訴過你。"
+        "若只說自己沒把握用 refs=[]，若也提到確實記得的部分，只引用有明確原文支持的資料。")
 
 
 def focus_disclosure(correction, recent):

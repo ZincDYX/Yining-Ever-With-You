@@ -104,18 +104,26 @@ def named_inspection(req, read, decision, source):
     return candidate if matches == {read.target} and allowed(req, candidate) else None
 
 
-def independent_inspection(req, read, review, line, decision, source):
-    """A rejected aside can never grant an inspection or change its target."""
+def independent_inspection(req, read, review, line, decision, source, *, permission="unknown"):
+    """Keep an independently authorized visual action, never its rejected aside."""
     from .semantic import direct_request
 
     action = decision.action
+    if not action or not line or not review or action.type not in ("inspect", "point_at"):
+        return False
+    if action.type == "point_at":
+        # Pointing at the wrong item can implicitly answer a question. Require
+        # a single literal, visible target and no dependency on a memory.
+        if (not source or source.items or review.answer_spans or decision.reason
+                or named_point(req, read, permission) != action):
+            return False
     return bool(
         plain_inspection(source) and source.presentation == "show"
         and req.input.source in ("text", "asr") and direct_request(req.input.text)
         and read.who in ("self", "question") and read.confidence >= .85 and not read.recall
         and read.event == "none" and not read.facts and not read.select and not read.link
         and not decision.accepted and not decision.links and not decision.event
-        and action and read.action == action.type == "inspect" and read.target == action.target_id
+        and read.action == action.type and read.target == action.target_id
         and not line.refs and not line.task and not review.answers and review.request == "none"
         and review.roles == "aligned" and review.speech in ("ok", "unsupported")
         and not review.execution)
