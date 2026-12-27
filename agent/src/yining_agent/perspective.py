@@ -131,6 +131,8 @@ def actor(packet):
         room["objects"] = [o for o in room["objects"] if o["id"] == target]
         result.update(dialogue=[], earlier_player_quotes=[], continuity={},
                       evidence={k: v for k, v in result["evidence"].items() if v.get("event")})
+    if "decision" in packet:
+        result["confirmed_decision"] = packet["decision"]
     if packet.get("player_profile"):
         result["player_profile"] = packet["player_profile"]
     if packet.get("delivery"):

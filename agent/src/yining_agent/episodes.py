@@ -6,7 +6,8 @@ from typing import Annotated, Literal, NamedTuple
 from pydantic import Field, field_serializer, StrictBool, StrictInt, ValidationError
 
 from . import acting, agenda, semantic
-from .adjudication import AffectionTarget, PromiseWindow, Event, FOCUS_SCOPE, RELATIONSHIP_SCOPE
+from .adjudication import (AffectionTarget, PromiseWindow, Event, FOCUS_SCOPE,
+                            RELATIONSHIP_SCOPE, SIGNIFICANT)
 from .contracts import CATALOG, Data, Intent
 from .memory.facts import Claim, identity, owner_key, unique_owner
 from .memory.ledger import Assertion
@@ -163,13 +164,12 @@ day 是第幾次見面。until 是新版本開始的日期，不含該次。不�
 只輸出一個 JSON 物件。"""
 
 READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
-你是場記，從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。不要代答。情緒只評估以寧。格式如下，填滿欄位。
-格式示意，實際數值與類別依資料選擇，所有鍵必填。
-{"new_facts":[],"appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
-"feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0,
-"action":"none","target":"","page":"none","plan":["none","","","",0],
-"who":"self","event":"none","affection_target":"none","target_span":"","promise_window":"unknown","promise_target":"","outcome":"unknown","link":"","confidence":0.97,"recall":false,"select":[],"period":"current","day":0,"mind":["","",""]}
-照鍵順序只填必要資訊，格式緊湊。
+先從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。情緒只評估以寧。
+必填欄位和順序如下，請依實際情境判斷，數值僅示意。省略無關的選填值。
+{"who":"self","event":"none","confidence":0.97,"new_facts":[],"recall":false,
+"appraisal":[0,0,0,0,0,0,0,0],"feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0,
+"action":"none","target":"","page":"none","plan":["none","","","",0]}
+選填：有事件提供 affection_target,target_span,link。涉及承諾提供 promise_window,promise_target,outcome。查詢時填 select,period,day。
 先讀 player。confidence 為對解讀的把握 (0 到 1)，明確陳述高於 0.95。不可挪用對未來是否成真的信心。
 若是玩家本人提出分手、承認不忠、承諾、失約或道歉，who 用 self，事件依本次言語行為分類。link 須為既有的 e 代號或空字串。
 第三人的習慣資訊用 other，兩位同名但身分不同的人必須分開建立，不能當成更正或澄清。原文主詞必須包含身分和人名，不能用玩家自己代替，不能將身分塞進屬性。
@@ -208,7 +208,7 @@ propose 若需要操作物件才完成，增填 plan_execution 為 objects 的 �
 recent 中的 outcomes 是場景執行結果。僅 succeeded 代表完成；未完成且本輪再次要求操作時，根據本輪原話與當前 objects 重新提出動作。先前允諾、台詞或計畫不代表已執行，不自動重做。
 action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。只有玩家要你根據玩家本人的喜好挑選、指示適合的物件，才填 recommend。若問的是以寧自己想推薦、介紹、展示或喜歡什麼，用 action=none，recall=false，不要求玩家偏好。根據記憶挑選物件一律用 recommend，recall=true，target=""，能否選出取決於查到的證據。請求用個人資料辨認實物時，先判斷玩家有沒有直接說出物件本名；沒有明說目標時只能填 recommend，禁止用 look_at 或 point_at 猜目標。手勢的請求即使是問句也要獨立處理，不能只記在 plan。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。開關操作用物件當前的 power_intent，target 填該物件 id，不能填 toggle。
 page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
-無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 都必須使用列出的八個欄位。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
+無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 按順序八個整數。feeling 必須是上列八個具名整數。除 persistence 外，填有正負號的變化量，0 代表完全保留原狀。舊感受正在消退請填負數；劇烈負面衝擊也要評估原本的正面感受減少多少。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
 
 PRIVACY = BOUNDARY + """
 玩家這句話涉及隱私，原文已隔離，沒有更多資訊。你是沈以寧，用自然口語輕聲表達自己不分享、也不收集私密資訊的界線。
@@ -229,7 +229,24 @@ recent_delivery 是已說完的語氣，由遠到近。結合這一刻的變化�
 serious 認真但仍在交談。still 是笑意突然收掉，聲音低而穩，口音變淡，停一下才開口。這是突變，並非緊張時的常態。留意試探、釋懷或自責時語氣是否已鬆動。此時不撒嬌，不拖尾音，問句用「嗎」比「嘛」自然。無須用台詞解說這些變化。
 """
 
+JOINT = READ + PERFORMANCE + """
+同一回合只做一次決定。先完成歸屬、事件、依據、情境和感受評估，再按該評估演出以寧對玩家說的話。
+以下 delivery 是唯一必須的表演物件，放在主 JSON 內，緊跟 plan 之後，mind 之前。口語通常一到兩小句，先回答再接話，不必每句追問。
+"delivery":{"speech":"口語短句","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player","movement":"stay","task":""}
+說話者是以寧。原話和證據中的「我」是玩家，在回答中改為「你」。先接眼前話題，避免重複上一句及總結對方。
+自己想做的事可直接提議。請把未解的心結、對方當下感受和這一輪的主觀情緒落在用詞和停頓上。別念出內心分析。
+查問時選適用的 e 編號到 select，回答只引用實際使用的 refs。提問不能證實前提。無證據就簡短承認不確定，別預設真的發生過或從未提過。
+問起玩家的細節時，直接說正確主人和具體值，不附會目擊經驗。若問關係事件要說出事情本身、區分當初說話人，可以再說自己的感受。
+若只是當下披露或對關係表態，除非明確要求回顧，僅談當下感覺，不引述舊事件、歷史時間、道具或故事；不為感覺附 refs。若要查問過去，要按 select 引用直接證據，不引用僅相關的其他事件。
+只對本輪的話作回應不用 refs，切勿聲稱已保存、記得新資料或擅自補充過往。
+邀請、意願和執行分開。執行前不能宣稱結果或方位。直接點名物品的動作請求用 action 和 target，不需要從記憶推測。若依偏好選擇物件只說對應名稱，不敘述動作。請求開關操作時用現場可用的 power_intent 和正確的物件 id。
+語調 tone 可 gentle/fond/soft/bright/questioning/relieved/clinging/still/serious；strength 0 到 1。
+face 可 neutral/happy/angry/sad/relaxed/surprised，gesture none/nod/head_tilt/look_away，gaze player/away 或物件 id。
+movement stay/follow/approach/bed。task 僅實際推進有效既有計畫時填 g 編號。沒有新目標或掛念，省略 mind。
+"""
+
 SPEAK = BOUNDARY + PERFORMANCE + """
+confirmed_decision 是核對過的當輪狀態。依它的 emotion 和 goal 說話。若事件為 none 不能把猜測當成指控，沒有實際回執就不能宣稱執行。unconfirmed 為真不承諾記住。
 你是沈以寧，對面的人是玩家。玩家剛說的那句話屬於對方。以寧接話時用你稱呼對方，不能代替玩家說話。玩家對你表達心意時，回應這份心意本身。不要把對伴侶的示愛解讀為第三者，也不要把猜測說成往事。
 證詞和你的生活分開。玩家原話裡的我、我的，到了你嘴裡變成你、你的。玩家擁有的、取名的、做過的事或承認的錯，永遠是對方的。
 玩家報告自己做完一件事時，回應這個消息，可表達感受或接下來的打算。沒有實際觀察就不能自稱已親眼看見、收到或驗證成果。玩家對你承諾時，不要反轉誰欠誰。
@@ -322,7 +339,9 @@ def assertion(item, text, book):
             # A handle alone cannot resolve a collision between namesakes.
             if unique_owner(book.rows, subject) != owner_key(prior.binding.subject):
                 return None
-        subject, key = prior.binding.subject, prior.binding.attribute
+        subject = prior.binding.subject
+        if prior.kind == "note" and folded(norm(key)) != folded(norm(prior.binding.attribute)):
+            return None
     category = ""
     if subject == "我":
         category, value = preference(key, value, prior, domain)
@@ -448,6 +467,8 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
             statuses.append("unconfirmed")
         elif not fact or (read.who == "other" and fact.subject == "我"):
             statuses.append("unbound")
+            reason = proof.reason or ("subject_conflict" if conflict else "invalid_binding")
+            trace.setdefault("claim_rejections", {})[str(i)] = reason
         elif not consent and not fact.category:
             statuses.append("consent")
         else:
@@ -505,6 +526,11 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
                 trace["commitment"] = decision.commitment
         if decision.event and decision.mind and consent and len(text) <= 96:
             decision.mind = decision.mind.model_copy(update={"excerpt": text})
+    # A rejected event must not change trust or create a plan through the
+    # appraisal that was conditioned on it. Keep independent facts and actions.
+    if not sensor and read.event in SIGNIFICANT and not decision.event:
+        decision.mind = None
+        trace["assessment"] = "unconfirmed_event"
     if req.input.source in ("point", "gaze"):
         decision.action = focused_action(req, read, verdict, now)
     elif verdict.action and read.action != "none" and read.confidence >= .85:
@@ -519,6 +545,20 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
             # requires independent authorization, matching speech and one live prop.
             if read.who in ("self", "question") and semantic.direct_request(text):
                 decision.reason = "recommend"
+        elif not sensor and read.action in ("lamp_on", "lamp_off"):
+            # A command and a factual assertion have different admission rules.
+            # In particular, a question cannot create a fact but can request a
+            # change of state. Bind against the same capability snapshot.
+            candidates = [obj for obj in req.world.objects
+                          if obj.visible and obj.active != (read.action == "lamp_on")
+                          and obj.id in CATALOG and "toggle" in CATALOG[obj.id].actions
+                          and allowed(req, Intent(type="toggle", target_id=obj.id))]
+            if (read.who in ("self", "question") and read.confidence >= .9
+                    and text and semantic.direct_request(text) and not semantic.INSTRUCTION.search(text)
+                    and len(candidates) == 1 and read.target == candidates[0].id):
+                decision.action = Intent(type="toggle", target_id=candidates[0].id)
+            else:
+                decision.reason = "no_power_change"
         elif not sensor:
             frame = semantic.Interpretation(speaker=read.who, event="none", quote=text, preference="",
                                             operation="none", note="none", confidence=read.confidence,

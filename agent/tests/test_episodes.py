@@ -28,6 +28,12 @@ class Stage(ChatProvider):
 
     async def _complete(self, job):
         system = job["messages"][0]["content"]
+        from yining_agent import reading_recovery
+        if system == reading_recovery.reassess("confirmed_event"):
+            self.reclassified = json.loads(job["messages"][-1]["content"])["confirmed_event"]
+            return json.dumps(getattr(self, "reappraisal", {
+                "appraisal": [8, -6, 9, 7, 3, 8, 0, 4],
+                "feeling": [-4, 3, 5, 2, -3, 6, -2, 0], "reliability": -5}))
         if system.startswith(episodes.READ):
             self.packet = json.loads(job["messages"][-1]["content"])
             return json.dumps(self.input)
