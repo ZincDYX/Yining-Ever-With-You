@@ -75,6 +75,8 @@ class InputAudit(Observation):
     promise_target: str = Field(default="", max_length=64)
     approved: list[StrictInt] = Field(max_length=5)
     spans: dict[str, str] = Field(default_factory=dict, max_length=5)
+    citations: dict[str, str] = Field(default_factory=dict, max_length=5)
+    direct: list[StrictInt] = Field(default_factory=list, max_length=5)
     whole_source: StrictBool = False
     subjects: dict[str, str] = Field(default_factory=dict, max_length=5)
     temporary: dict[str, str] = Field(default_factory=dict, max_length=5)
@@ -87,6 +89,12 @@ class InputAudit(Observation):
 
     def bind_claims(self, claims, text):
         """Bind whole-source or 1-based votes only with unique literal evidence."""
+        if self.citations:
+            if self.whole_source:
+                return self.model_copy(update={"approved": [], "retractions": []})
+            # Never reinterpret an invalid reference using one-based indices.
+            approved = [i for i in self.approved if str(i) in self.citations or str(i) in self.spans]
+            return self.model_copy(update={"approved": approved})
         if self.whole_source:
             if (len(claims) == 1 and self.coverage and self.approved == [0]
                     and not self.spans and set(self.subjects) == {"0"} and len(text) <= 160):
@@ -152,9 +160,9 @@ promise_window 只依本輪承諾的明確時間判斷。今天或這次約會�
 promise_target 只在 event 為 promise 時按玩家原話獨立識別未來約定的物件。填 objects 的唯一 id 或 comic，無關、無法識別則留空。與當下的 action 授權分開。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
 明確點名一件眼前實物、請求當下操作時，preference_request 是 unknown，action 核對當前指令；不能沿用任何舊輪的許可或否定。只有本句明確拒絕才視為拒絕。
-索引從 0 開始，只有一項時索引必為 0。approved 只填原話支持的 candidate.facts 的整數索引陣列，如 [0,1] 或 []，禁止複製事實。核對屬性、值、歸屬、舊版連結。每一項 approved 都要填 subjects 與 spans，沒有核准項才留空。spans 用字串索引對應最短又能同時證明主體與值的連續玩家原文，不混用不同子句。玩家本人在原文說我就填我。subjects 將字串索引映射到原文主體，多人各自的物件資料應歸於原文中的具體擁有者或製作者，帶上身分和名字。主體和值簡繁相同視為相符。
-只有一項事實且屬於明確的同一人時，可用 whole_source=true 表示你已核對整段原文的主體、屬性和值，subjects 仍必填，spans 省略。尤其當值先出現而主體或屬性後出現，不要只複製含有主體卻沒有值的尾句。多人、多項或否定對照禁止用此選項。
-若同一主體延續到省略主語的後半句，spans 必須從明示主體起連續複製到該值；不同主體不可跨句借用。保留原文標點及簡繁體。
+索引從 0 開始。approved 只填原話支持的 candidate.facts 的整數索引陣列。逐項核對屬性、值、歸屬、時效、否定與版本。即使有多人也逐條核對，不用整句的主角代替每條事實的主人。
+每個核准項提供 subjects（原文中具體主人）與 citations（source_units 中同時含有原主人和完整值的 u 編號）。例格式 {"approved":[0,1],"subjects":{"0":"我","1":"同事"},"citations":{"0":"u0","1":"u1"},"direct":[0]}。索引與 u 編號彼此獨立。禁止用另一子句的值配對。direct 只列玩家親自直接陳述自己事實的索引。轉述、引語中的我、假設、替別人做事均不算。
+不必重抄原句。只有主詞省略、跨子句時才用 spans 對應到從明示主體到值的連續玩家原文，不要在同一索引同時使用 citations。不同主體不可跨句借用。
 temporary 依原話獨立核對時效，只有明確短期選擇才以從 0 開始的索引字串為鍵，值逐字複製同時包含時效限定與選擇值的連續原句。長期偏好或更正不填。
 retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
 不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。

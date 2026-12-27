@@ -92,6 +92,7 @@ def test_analysis_failure_needs_separate_grounding_without_writes(override, ok):
 @pytest.mark.parametrize("approved", [False, True])
 def test_mixed_query_cannot_overrule_an_explicit_gesture_denial(approved):
     with app() as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         ask(client, model, "我最愛紅茶。", facts=[("我", "飲料", "紅茶", "add", "", "drink")])
         model.secondary = {"action": approved}
         tr, frames, _ = ask(client, model, "我最喜歡喝什麼？幫我選一下好不好？",
@@ -113,6 +114,7 @@ def test_mixed_query_cannot_overrule_an_explicit_gesture_denial(approved):
 def test_unbound_selection_has_its_own_permission(action, target, permission, allow):
     text = "照我的口味，能指出一杯嗎？"
     with app() as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         ask(client, model, "我喜歡紅茶。", facts=[("我", "飲品", "紅茶", "add", "", "drink")])
         model.secondary = {"action": False, "preference_request": permission}
         original = model._complete

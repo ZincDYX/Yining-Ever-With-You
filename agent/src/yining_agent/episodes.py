@@ -12,7 +12,7 @@ from .contracts import CATALOG, Data, Intent
 from .memory.facts import Claim, identity, owner_key, unique_owner
 from .memory.ledger import Assertion
 from .memory.anchors import folded, locate, preference
-from .memory.proofs import support
+from .memory.proofs import direct_player_claim, support
 from .memory.models import Feeling, Perspective
 from .memory.subjects import possessive
 from .story import norm
@@ -432,13 +432,14 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
     verdict = verdict.bind_claims(read.facts, text)
     confident = read.confidence >= .88 and not sensor
     facts = []
+    proofs = [support(i, item, read.facts, verdict, text) for i, item in enumerate(read.facts)]
     for i, item in enumerate(read.facts):
         if item.operation == "correct" and i not in verdict.retractions:
             # An update preserves history. Erasing it requires both readings.
             item = item._replace(operation="update")
         # A literal value may have been extracted with a vague grammatical
         # subject. Require a second span grounded in the same utterance.
-        proof = support(i, item, read.facts, verdict, text)
+        proof = proofs[i]
         subject = proof.owner
         conflict = proof.conflict
         if subject and subject in text and len(subject) <= 40 and item.value not in subject:
@@ -465,7 +466,8 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
             statuses.append("scope")
         elif i not in verdict.approved:
             statuses.append("unconfirmed")
-        elif not fact or (read.who == "other" and fact.subject == "我"):
+        elif not fact or (read.who == "other" and fact.subject == "我"
+                          and not direct_player_claim(i, read.facts, proofs, verdict, text)):
             statuses.append("unbound")
             reason = proof.reason or ("subject_conflict" if conflict else "invalid_binding")
             trace.setdefault("claim_rejections", {})[str(i)] = reason

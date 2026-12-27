@@ -20,6 +20,7 @@ from yining_agent import adjudication, episodes, perspective, resolution
 def test_disputed_subject_needs_direct_independent_selection(permission, owner, quote_ok, action, allow):
     text = "我一向愛喝哪一款？指給我看吧。"
     with app() as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         ask(client, model, "我最愛紅茶。", facts=[("我", "飲料", "紅茶", "add", "", "drink")])
         model.secondary = dict(action=False, preference_request=permission)
         original = model._complete
@@ -164,6 +165,7 @@ def test_direct_point_requires_agreement_on_the_full_command(override, permit):
 ])
 def test_low_confidence_reading_needs_three_direct_request_votes(owner, immediate, granted):
     with app() as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         ask(client, model, "我愛喝烏龍茶。", facts=[("我", "飲品", "烏龍茶", "add", "", "drink")])
         model.secondary = dict(action=False, preference_request="choose")
         original = model._complete
@@ -207,6 +209,7 @@ def test_decline_veto_precedes_a_present_tense_action_even_without_memory(action
 ])
 def test_channel_is_authoritative_without_granting_sensor_testimony(source, permission, authorized, allow):
     with app() as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         ask(client, model, "我最常喝烏龍茶。", facts=[("我", "飲品", "烏龍茶", "add", "", "drink")])
         model.secondary = dict(action=authorized, preference_request=permission)
         tr, frames, _ = ask(client, model, "照我的習慣選一杯給我看。", source=source, who="sensor",

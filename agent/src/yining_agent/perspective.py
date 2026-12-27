@@ -1,6 +1,7 @@
 """Preserve the speaker on each channel without changing anyone's quotation."""
 from .contracts import CATALOG
 from .memory.ledger import identity
+from .memory.proofs import source_units
 
 
 def owner_name(subject):
@@ -163,7 +164,7 @@ def input_review(packet, candidate):
                 evidence=views(packet["evidence"]), state=packet["state"],
                 prior_outcomes=[r for turn in packet.get("recent", ()) for r in turn.get("outcomes", ())],
                 opportunities=packet["continuity"]["opportunities"],
-                candidate=candidate)
+                candidate=candidate, source_units=source_units(packet["player"]) if candidate.get("facts") else {})
 
 
 def speech_review(base, line):

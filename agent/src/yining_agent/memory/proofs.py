@@ -36,6 +36,7 @@ class Support:
     owner: str
     verified: bool
     reason: str = ""
+    citation: str = ""
 
     @property
     def conflict(self):
@@ -57,9 +58,62 @@ def _source_span(proposed, text):
     return text[start:start + len(needle)]
 
 
+def source_units(text):
+    """Address original player clauses, never a model-generated paraphrase."""
+    units = (part.strip() for part in _BOUNDARY.split(text))
+    return {f"u{i}": part for i, part in enumerate(s for s in units if s)}
+
+
+def _indexed(index, item, candidates, verdict, text):
+    key = str(index)
+    ref = verdict.citations[key]
+    clause = source_units(text).get(ref)
+    # Citations are local to the same turn and the same fact index.
+    if not clause or verdict.whole_source or key in verdict.spans:
+        return Support("", False, "invalid_citation")
+    owner = locate(verdict.subjects.get(key, ""), clause)
+    literal = locate(item.value, clause)
+    if (not owner or len(owner) > 40 or folded(owner) != folded(item.subject)
+            or not bound_to(owner, clause)):
+        return Support("", False, "invalid_owner")
+    if not literal or literal in owner or folded(clause).count(folded(literal)) != 1:
+        return Support("", False, "literal_outside_span")
+    # Do not let two people share a single unsegmented range or use a
+    # short substring of another candidate's value as a separate fact.
+    for i, other in enumerate(candidates):
+        if i == index:
+            continue
+        if owner_key(other.subject) != owner_key(owner) and (
+                verdict.citations.get(str(i)) == ref or locate(other.subject, clause)
+                and other.subject not in owner):
+            return Support("", False, "conflicting_owner")
+        longer = locate(other.value, clause)
+        if longer and literal != longer and literal in longer:
+            return Support("", False, "overlapping_value")
+    return Support(owner, True, citation=ref)
+
+
+def direct_player_claim(index, claims, proofs, verdict, text):
+    """A mixed utterance needs two separately grounded speakers' possessions."""
+    proof = proofs[index]
+    if (not proof.citation or not proof.verified or proof.owner != "我"
+            or index not in verdict.direct or index not in verdict.approved):
+        return False
+    # No quoted or embedded first-person voice can override the turn role.
+    clause = source_units(text)[proof.citation]
+    if (not clause.startswith(proof.owner) or re.search(r'[「」『』“”":：]', text)
+            or possessive(clause)):
+        return False
+    return any(i != index and p.verified and p.citation and p.citation != proof.citation
+               and i in verdict.approved and p.owner != "我" and owner_key(claims[i].subject) == owner_key(p.owner)
+               for i, p in enumerate(proofs))
+
+
 def support(index, item, candidates, verdict, text):
     """An approval index alone cannot resolve conflicting or missing ownership."""
     key = str(index)
+    if key in getattr(verdict, "citations", {}):
+        return _indexed(index, item, candidates, verdict, text)
     owner = locate(verdict.subjects.get(key, ""), text)
     source = _source_span(verdict.spans.get(key, ""), text)
     proposed = locate(item.subject, text)

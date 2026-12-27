@@ -20,7 +20,7 @@ def plain(phrase, **extra):
                 feeling=[2, 0, 0, 0, 1, 0, 0, 1], delivery=proposal(phrase), **extra)
 
 
-def test_joint_passive_has_two_calls_and_cannot_grant_side_effects():
+def test_joint_passive_includes_blind_source_check_and_cannot_grant_side_effects():
     with app() as (client, model):
         calls = []
         send = model._complete
@@ -37,7 +37,8 @@ def test_joint_passive_has_two_calls_and_cannot_grant_side_effects():
         msg = "那就安靜一會兒吧。"
         tr, frames, _ = ask(client, model, "就這樣待著好舒服。", update=plain(msg))
         assert not tr["error"] and tr["audit_mode"] == "passive"
-        assert len(calls) == 2 and model.requests == 0
+        assert len(calls) == 3 and model.requests == 0
+        assert set(model.source_view) == {"player", "source_units"}
         assert not frames[-1]["actions"] and not frames[-1]["memory_refs"]
         assert frames[-1]["speech_before"] == msg
         assert not [m for m in memories(client) if m["kind"] != "reflection"]
@@ -188,3 +189,33 @@ def test_uncertain_interpretation_requires_new_fact_read_and_source_review(secon
         trace, _, _ = ask(client, model, "我的筆袋是淺綠色。", facts=claims, update={"confidence": .53})
         assert trace["coverage_retry"] and bool(trace.get("coverage_recovered")) == saved
         assert bool(trace["fact_results"]) == saved
+
+
+@pytest.mark.parametrize("presentation", ["voice", "unspecified"])
+def test_independent_permission_limits_even_unanimous_downstream_votes(presentation):
+    with app() as (client, model):
+        ask(client, model, "我平常喝烏龍茶。", facts=[("我", "飲料", "烏龍茶", "add", "", "drink")])
+        model.source_vote = dict(owner="player", owner_words="我", presentation=presentation)
+        model.secondary = dict(action=True, preference_request="choose")
+        trace, frames, _ = ask(client, model, "我常喝的那杯叫什麼？", who="question",
+                               action="recommend", grounded="memory", spoken="烏龍茶。", recall=True, refs=["e0"])
+        assert not frames[-1]["actions"] and frames[-1]["memory_refs"]
+        assert trace["presentation_request"] == presentation
+        assert set(model.source_view) == {"player", "source_units"}
+
+
+def test_query_cannot_use_another_owners_only_record_even_if_actor_and_auditor_agree():
+    with app() as (client, model):
+        ask(client, model, "阿鏡的鋼筆是銀色。", facts=[("阿鏡", "鋼筆顏色", "銀色", "add", "")])
+        model.source_vote = dict(owner="player", owner_words="我的", presentation="voice")
+        trace, frames, _ = ask(client, model, "我的鋼筆是什麼顏色？", who="question",
+                               grounded="memory", spoken="銀色。", recall=True, refs=["e0"])
+        assert trace["source_owner"] == "player"
+        assert not frames[-1]["memory_refs"] and frames[-1]["speech_before"] != "銀色。"
+
+
+def test_independent_disclosure_flag_can_only_ask_for_reextraction():
+    with app() as (client, model):
+        model.source_vote = dict(owner="unclear", presentation="unspecified", disclosures=["u0"])
+        trace, _, _ = ask(client, model, "今天做了一件新東西。")
+        assert trace["source_gap"] and trace["coverage_retry"] and not trace["fact_results"]

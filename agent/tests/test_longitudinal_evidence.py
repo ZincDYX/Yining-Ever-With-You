@@ -223,3 +223,52 @@ def test_whole_source_keeps_a_fronted_literal_or_implicit_subject(owner, text):
     claim = Claim(owner, "顏色", "藏青", "add", "")
     vote = whole_vote({"0": owner}).bind_claims([claim], text)
     assert vote.approved and support(0, claim, [claim], vote, text).verified
+
+
+@pytest.mark.parametrize("first,second", [
+    ("我畫的山是青綠色", "小唐畫的山是土黃色"),
+    ("我的相機是銀色", "表妹的相機是黑色"),
+])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_mixed_turn_keeps_both_owners_with_independent_citations(first, second, reverse):
+    from test_episodes import app, ask
+    with app() as (client, model):
+        person = "小唐" if second.startswith("小唐") else "表妹"
+        units = [first, second]
+        if reverse:
+            units.reverse()
+        model.secondary = dict(citations={"0": "u" + str(units.index(first)), "1": "u" + str(units.index(second))},
+                               subjects={"0": "我", "1": person}, direct=[0])
+        trace, _, _ = ask(client, model, "，".join(units) + "。", who="other",
+                          facts=[("我", "顏色", first.split("是")[-1], "add", ""),
+                                 (person, "顏色", second.split("是")[-1], "add", "")])
+        assert model.review_input["source_units"] == {"u0": units[0], "u1": units[1]}
+        assert trace["fact_results"] == ["ADD", "ADD"]
+
+
+@pytest.mark.parametrize("text,ref,owner,direct", [
+    ("我的是紫色，表姐的是金色。", "u1", "我", [0]),
+    ("我的是紫色，表姐的是金色。", "u8", "我", [0]),
+    ("我的是紫色，表姐的是金色。", "u0", "我", []),
+    ("表姐說：「我的是紫色」，表姐的是金色。", "u0", "我", [0]),
+    ("我室友的是紫色，表姐的是金色。", "u0", "我", [0]),
+    ("我是紫色，表姐是金色。", "u0", "表姐", [0]),
+    ("我的卡是紫色，表姐的也是紫色。", "u1", "我", [0]),
+])
+def test_untrusted_reference_cannot_change_the_first_person_owner(text, ref, owner, direct):
+    from yining_agent.memory.proofs import direct_player_claim, support
+    candidates = [Claim("我", "顏色", "紫色", "add", ""),
+                  Claim("表姐", "顏色", "金色" if "金色" in text else "紫色", "add", "")]
+    vote = adjudication.InputAudit(event="none", approved=[0, 1], coverage=True, mind=False, action=False,
+                                    subjects={"0": owner, "1": "表姐"}, citations={"0": ref, "1": "u1"},
+                                    direct=direct)
+    proofs = [support(i, fact, candidates, vote, text) for i, fact in enumerate(candidates)]
+    assert not direct_player_claim(0, candidates, proofs, vote, text)
+
+
+def test_citation_can_start_with_value_without_recopying_a_partial_quote():
+    from test_episodes import app, ask
+    with app() as (client, model):
+        model.secondary = dict(citations={"0": "u0"}, subjects={"0": "我"}, direct=[0])
+        trace, _, _ = ask(client, model, "藏青色是我挑的，別拿錯了。", facts=[("我", "挑選的顏色", "藏青色", "add", "")])
+        assert trace["fact_results"] == ["ADD"] and not trace.get("coverage_retry")

@@ -85,13 +85,16 @@ class EvidenceScope:
     clarify: bool
 
     @classmethod
-    def resolve(cls, book, text, read, review):
+    def resolve(cls, book, text, read, review, source=None):
         timed = book.eligible(read.period, read.day)
         agreed = (set(read.select) & set(review.answers) & timed.keys()
                   if review and read.recall else set())
         qualifier = locate(review.qualifier, text) if review else ""
         allowed, blocked = {}, set()
         for key, row in timed.items():
+            if source and read.recall and source.excludes(row):
+                blocked.add(key)
+                continue
             ambiguous = book.ambiguous(text, row)
             if ambiguous and key in agreed and len(agreed) == 1:
                 # Two independent selections plus an actual distinguishing

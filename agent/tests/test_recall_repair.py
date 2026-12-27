@@ -42,6 +42,7 @@ def test_honest_uncertainty_never_authorizes_a_recommendation():
 ])
 def test_split_vote_needs_an_independent_request(intent, quote, immediate, points):
     with app() as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         ask(client, model, "我最愛紅茶。", facts=[("我", "飲料", "紅茶", "add", "", "drink")])
         send = model._complete
 
@@ -84,6 +85,7 @@ def test_limit_requires_player_quote_and_bound_value(span, kind):
 ])
 def test_questions_and_requests_are_independent(question, allow):
     with app() as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         ask(client, model, "我最愛水。", facts=[("我", "飲料", "水", "add", "", "drink")])
         _, frames, _ = ask(client, model, question, action="recommend", who="question",
                            spoken="我記得你喜歡水。", refs=["e0"], grounded="memory", recall=True)

@@ -11,6 +11,7 @@ from yining_agent.review_stream import ReviewStream
 
 def test_spoken_preference_without_notes_can_drive_recommendation():
     with app(notes=False) as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         trace, _, _ = ask(client, model, "我最喜欢喝红茶。", facts=[("我", "饮料偏好", "紅茶", "add", "")])
         assert trace["fact_results"] == ["ADD"]
         saved = [m for m in memories(client) if m["kind"] == "preference"]

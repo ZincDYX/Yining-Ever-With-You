@@ -237,6 +237,7 @@ def test_alignment_only_accepts_unambiguous_approved_literal(quote, who, expecte
 @pytest.mark.parametrize("who", ["self", "question"])
 def test_polite_question_can_request_pointing_without_authorizing_new_facts(who):
     with app() as (client, model):
+        model.source_vote = dict(owner="player", owner_words="我", presentation="show")
         ask(client, model, "我愛喝紅茶。", facts=[("我", "飲料", "紅茶", "add", "")])
         trace, frames, _ = ask(client, model, "可以按平時喜好幫我選一杯嗎？", who=who, action="recommend",
                                refs=["e0"], spoken="紅茶應該適合你。", grounded="memory", recall=True)

@@ -28,7 +28,10 @@ class Stage(ChatProvider):
 
     async def _complete(self, job):
         system = job["messages"][0]["content"]
-        from yining_agent import reading_recovery
+        from yining_agent import reading_recovery, source_scope
+        if system == episodes.BOUNDARY + source_scope.PROMPT:
+            self.source_view = json.loads(job["messages"][-1]["content"])
+            return json.dumps(getattr(self, "source_vote", dict(owner="unclear", presentation="unspecified")))
         if system == reading_recovery.reassess("confirmed_event"):
             self.reclassified = json.loads(job["messages"][-1]["content"])["confirmed_event"]
             return json.dumps(getattr(self, "reappraisal", {
