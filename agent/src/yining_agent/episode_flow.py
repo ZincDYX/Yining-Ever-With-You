@@ -738,7 +738,20 @@ class InputLane:
                          and not trace.get("invalid_claims") and not trace.get("incomplete_input"))
         # Choose the evidence unit from grammar, not the order in which
         # validators noticed an invalid clause ID, owner or value.
-        if (problems and not trace.get("invalid_claims") and not trace.get("incomplete_input")
+        # A report and an invitation both describe speech. When the generic
+        # property review abstains, preserve the original candidate and ask
+        # only for a fresh binding. No second turn or appraisal is proposed.
+        reports = (not trace.get("source_gap") and not trace.get("invalid_claims")
+                   and not trace.get("incomplete_input") and "unconfirmed" in trace["claims"]
+                   and not read.recall and not decision.event and read.event == "none"
+                   and read.action == "none" and read.confidence >= .88
+                   and read.who in ("self", "other", "question") and bool(read.facts)
+                   and all(c.domain in ("proposal", "experience") and c.operation == "add"
+                           and not c.previous for c in read.facts))
+        if reports:
+            trace["recovery"] = "report_binding"
+            revised = read
+        elif (problems and not trace.get("invalid_claims") and not trace.get("incomplete_input")
                 and read.who == "self" and needs_sentence_proof(read.facts, packet["player"])):
             trace["recovery"] = "sentence"
             packet["verify_sentence"] = True
@@ -767,15 +780,16 @@ class InputLane:
                 # of additional facts gives the reviewer nothing to approve.
                 trace["coverage_failure"] = "no_gain"
                 return
-        if (source and source.disclosures and revised.facts and not revised.recall
+        if reports or (source and source.disclosures and revised.facts and not revised.recall
                 and revised.event == "none" and revised.who in ("self", "other")
                 and all(c.operation == "add" and not c.previous for c in revised.facts)):
             # A second full turn vote mixes appraisal, movement and references.
             # Re-derive only the disputed binding, without suggesting owners.
-            evidence = dict(player=packet["player"], source_units=packet["source_units"],
-                            properties={str(i): dict(attribute=c.attribute, value=c.value)
-                                        for i, c in enumerate(revised.facts)})
-            vote = await audit(self.judge, adjudication.FACT_BINDINGS, evidence, adjudication.FactBindings,
+            properties = {str(i): dict(domain=c.domain, attribute=c.attribute, value=c.value)
+                          for i, c in enumerate(revised.facts)}
+            evidence = dict(player=packet["player"], source_units=packet["source_units"], properties=properties)
+            prompt = adjudication.REPORT_BINDINGS if reports else adjudication.FACT_BINDINGS
+            vote = await audit(self.judge, prompt, evidence, adjudication.FactBindings,
                                trace, "binding_review_ms")
             checked = vote.bind(revised.facts, packet["player"])
         else:

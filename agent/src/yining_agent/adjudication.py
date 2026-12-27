@@ -159,6 +159,17 @@ FACT_BINDINGS = """
 """
 
 
+REPORT_BINDINGS = """
+你只負責判斷 player 本次所說的話是哪種言語行為。不看角色的回覆，也不根據猜測判定。
+properties 中的編號各對應一個 domain 和一段原文。只輸出能核實的項目。
+proposal 表示此刻玩家直接邀請面前的伴侶未來共同參加這項具體活動。只證明邀請已被說出，不判斷接受或履行。
+這是發話行為，主人固定為「我」即發話者，主語可省略或用第一人稱複數。只接受可獨立理解的一個原文分句。
+experience 表示有明確主體的已發生生活進展。主人要逐字摘取，分句要同時包含主人和該項原詞。
+拒絕轉述、假定、否定、私人敏感資料、引用指令、對過去的追問、已確定的關係承諾、要求立刻執行、個人打算。
+每項格式 [資料索引整數,主人,原始分句的u編號,相同的u編號,是否玩家本人]。只輸出 {"rows":[]} 格式的 JSON，rows 是上述五欄的陣列。沒有可靠證據就留空。
+"""
+
+
 class FactBindings(Data):
     """A second attribution pass can only propose evidence for additions."""
     rows: list[tuple[StrictInt, str, UnitReference, UnitReference, StrictBool]] = Field(max_length=5)
