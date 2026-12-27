@@ -69,7 +69,18 @@ def focus_recall(correction, required):
     """
     selected = correction["evidence"]
     correction.update(continuity={}, earlier=[], delivery=[], avoid_phrasing=[])
-    if required and all(selected.get(h, {}).get("action") and selected[h].get("shared") for h in required):
+    if required and all(selected.get(h, {}).get("event") for h in required):
+        # A response and the event it refers to may both be needed. Only a
+        # verified edge within this view can resolve words in a later quote.
+        keys = required | {p for h in required for p in selected[h].get("parents", ()) if p in selected}
+        correction.update(
+            evidence={k: v for k, v in selected.items() if k in keys},
+            scene=dict(source=correction["scene"]["source"], senses={}, objects=[]),
+            objective=dict(chosen=sorted(required), period=correction["objective"]["period"]),
+            revision="按原話說明具體事情，後續事件的代詞由 parents 指向的原話解釋。"
+                     "如果還問現在的感覺，另用一句符合 state 的主觀感受回答。"
+                     "不要揣測動機、推測已經和好或補充其他經歷。引用每一筆用到的記錄。")
+    elif required and all(selected.get(h, {}).get("action") and selected[h].get("shared") for h in required):
         correction.update(evidence={k: row for k, row in selected.items() if k in required},
                           scene=dict(source=correction["scene"]["source"], senses={}, objects=[]),
                           revision="按共同操作的真實回執，使用 observed_target 回答物件名，引用該回執。只說確認的事，不補充故事或聲稱重新執行。")
@@ -176,4 +187,5 @@ def speech_review(base, line):
     return dict(player_profile=base.get("player_profile", {}), character=life_history.character(card, critic=True),
                 scene={k: scene[k] for k in fields if k in scene},
                 dialogue=dialogue(base["recent"][-2:]), evidence=views(base["evidence"]),
+                state=base.get("state", {}),
                 玩家原話=base["player"], 以寧草稿=line)

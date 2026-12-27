@@ -560,6 +560,16 @@ async def confirm_named_point(judge, req, read, decision, trace):
     return True
 
 
+async def gesture_intent(judge, text, trace):
+    """Confirm the whole utterance without showing a proposed prop or action."""
+    try:
+        return await asyncio.wait_for(audit(
+            judge, adjudication.GESTURE, dict(player=text), adjudication.GestureRequest,
+            trace, "intent_review_ms"), timeout=3.)
+    except RECOVERY_ERRORS:
+        return None
+
+
 async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
     """Resolve a split vote with the original request, never the proposed speech."""
     text = req.input.text
@@ -602,16 +612,11 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
             or read.target and read.target != point.target_id):
         return read
     if "gesture_confirmed" not in trace:
-        try:
-            vote = await asyncio.wait_for(audit(
-                judge, adjudication.GESTURE, dict(player=text), adjudication.GestureRequest,
-                trace, "intent_review_ms"), timeout=3.)
-            trace["gesture_confirmed"] = vote.confirms(text)
-            if disputed or not reliable:
-                trace["player_choice_verified"] = vote.confirms(text) and vote.owner == "player"
-                trace["gesture_confirmed"] = trace["player_choice_verified"]
-        except RECOVERY_ERRORS:
-            trace["gesture_confirmed"] = False
+        vote = await gesture_intent(judge, text, trace)
+        trace["gesture_confirmed"] = bool(vote and vote.confirms(text))
+        if disputed or not reliable:
+            trace["player_choice_verified"] = trace["gesture_confirmed"] and vote.owner == "player"
+            trace["gesture_confirmed"] = trace["player_choice_verified"]
     if trace["gesture_confirmed"]:
         decision.action = point
         decision.reason = "confirmed_choice"
@@ -619,10 +624,10 @@ async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
     return read
 
 
-async def reviewed_event(model, judge, packet, line, eligible, trace):
+async def reviewed_event(model, judge, packet, line, eligible, trace, required=()):
     from . import event_recovery
     return await event_recovery.reviewed_event(model, judge, packet, line, eligible, trace,
-                                               request=request, audit=audit)
+                                               request=request, audit=audit, required=required)
 
 
 async def isolated_admission(core, judge, req, packet, correction, book, read, decision, scope, trace, old):
@@ -905,6 +910,12 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
         if verdict:
             trace["review_ground"] = verdict.grounded
             trace["review_request"] = verdict.request
+            # A new wording may fill an omission, never erase a conflicting
+            # owner, answer or time window in the original proposal.
+            if (not attempt and read.action == "none" and trace["preference_request"] == "choose"
+                    and (verdict.roles != "aligned" or verdict.speech in ("owner", "time", "ooc")
+                         or verdict.answers and set(verdict.answers) != set(read.select))):
+                trace["gesture_confirmed"] = False
         # Choosing an item on personal history needs the same evidence as a
         # recall question, even when the actor treats it as a present request.
         if resolution.present_exchange(read, verdict, line, decision, trace["preference_request"]):
@@ -932,7 +943,9 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
             issue = "owner"
         if not issue and not scope.clarify and scope.required and not scope.required.issubset(line.refs):
             issue = "missing"
-        if not issue:
+        if issue:
+            trace.setdefault("reference_issues", []).append(dict(attempt=attempt, issue=issue))
+        else:
             eligible = {} if scope.clarify else scope.allowed
             issue, reason = adjudication.speech_review_result(verdict, line, read, eligible)
             if verdict.life or line.history or reason.startswith("life_"):
@@ -964,7 +977,7 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
                 and read.action == "none" and not decision.action and not line.task and line.move == "speak"
                 and verdict.roles == "aligned" and not verdict.execution and verdict.request == "none"
                 and verdict.speech in ("ok", "unsupported", "missing")):
-            revised = await reviewed_event(model, judge, packet, line, scope.allowed, trace)
+            revised = await reviewed_event(model, judge, packet, line, scope.allowed, trace, scope.required)
             if (revised and not checked_references(revised, read, book, packet, scope)
                     and scope.required.issubset(revised.refs) and not working.repeated(revised.speech, previous)):
                 line, ticket, issue = revised, None, ""
@@ -995,8 +1008,14 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
         trace["speech_issue"] = issue
         # A failed utterance is never a grant of authority. Only an already
         # agreed choice can proceed, and only the receipt can say what happened.
-        if not attempt and issue in ("unsupported", "missing", "premature") and line and not line.task:
-            choice = resolution.ChoiceReceipt.prove(req, read, verdict, decision, scope, source, book, trace)
+        if issue in ("unsupported", "missing", "premature") and line and not line.task:
+            choice = None
+            if not attempt:
+                choice = resolution.ChoiceReceipt.prove(req, read, verdict, decision, scope, source, book, trace)
+            if not choice and (not line.refs or line.refs == read.select):
+                choice = await resolution.omitted_choice(
+                    req, read, verdict, decision, scope, source, book, trace,
+                    lambda text: gesture_intent(judge, text, trace))
             if choice:
                 trace["action_check"] = "independent_choice"
                 return receipt_performance(req, decision, trace, choice)

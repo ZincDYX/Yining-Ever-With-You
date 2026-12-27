@@ -185,6 +185,61 @@ class ChoiceReceipt:
         return cls(point, record)
 
 
+async def omitted_choice(req, read, review, decision, scope, source, book, trace, confirm):
+    """Resolve a missing proposal, never a veto of a proposed action.
+
+    The input audit examines the proposed action and the user's request
+    separately. With no proposal, an explicit selection request can still be
+    proved by a fresh reading of the words alone. Nothing in the rejected
+    performance can grant permission, name the target or be played.
+    """
+    from . import semantic
+
+    text = req.input.text
+    if (read.action != "none" or read.target or decision.action or decision.reason
+            or trace.get("action_authorized") is not False
+            or trace.get("preference_request") != "choose" or "gesture_confirmed" in trace
+            or trace.get("ignored_optional") in ("action", "target")
+            or not source or source.owner != "player" or source.presentation != "show"
+            or req.input.source not in ("text", "asr") or not semantic.direct_request(text)
+            or semantic.INSTRUCTION.search(text) or semantic.FORBIDDEN.search(text)):
+        return None
+    if (read.who not in ("self", "question") or read.confidence < .85
+            or read.event != "none" or decision.event or read.facts or decision.accepted
+            or trace.get("invalid_claims") or trace.get("incomplete_input")
+            or read.period not in ("current", "usual") or not review
+            or review.roles != "aligned" or review.period not in ("", "current", "usual")
+            or review.speech in ("owner", "time", "ooc") or review.grounded not in ("memory", "present")
+            or len(read.select) != 1 or read.select != review.answers):
+        return None
+
+    # The actor may have omitted the recall flag, or the first reviewer
+    # may not have named an answer until the wording was revised. Resolve
+    # again only inside the frozen evidence set, never across a conflict.
+    key = read.select[0]
+    if scope.clarify or key not in scope.allowed or scope.required - {key}:
+        return None
+    if not read.recall or (trace.get("repairs") and not scope.required):
+        lookup = read.model_copy(update={"recall": True})
+        scope = EvidenceScope.resolve(book, text, lookup, review, source)
+    if scope.clarify or scope.required != {key}:
+        return None
+    record = book.handles[key]
+    if (record.status != "active" or record.entry.subject_id != "player"
+            or record.entry.category != "preference"):
+        return None
+    point = recall.unique_point(req, [record])
+    if not point or review.execution and review.execution != f"{point.type}@{point.target_id}":
+        return None
+
+    # Share the negative vote as well: repairing wording cannot retry a
+    # denied gesture via a different path or a weaker owner check.
+    vote = await confirm(text)
+    approved = bool(vote and vote.owner == "player" and vote.confirms(text))
+    trace["gesture_confirmed"] = trace["player_choice_verified"] = approved
+    return ChoiceReceipt(point, record) if approved else None
+
+
 def align_action(req, read, review, decision, chosen, trace):
     """Only a unique, currently available, cited prop can drive a memory-based gesture."""
     if (trace.get("preference_request") in ("decline", "character", "recall")

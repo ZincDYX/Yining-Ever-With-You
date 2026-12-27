@@ -209,7 +209,7 @@ life 必填，獨立列出所用的角色來源代號，不抄原文。只准複
 
 SPEECH = LIFE_REVIEW + """
 任務是獨立審核「以寧草稿」。先讀「玩家原話」，判斷所問人物、時間、屬性、來源和授權，再核對整句。禁止從草稿補造證據。
-1. 只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。
+1. 只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。state 只支持此刻的主觀感受，不能證明事情發生。parents 是已核實的事件關聯，可用原事件的原話解釋後續指代。acknowledged 只表示已有回應，不代表情緒復原、和好或原話失效。
 2. 玩家資料以有效期和版本為準，簡繁等義。回應這一輪新披露不代表記得過去。曾指向、注視或提問不證明共同操作或所有權。共同執行需要成功回執及 shared=true。時間看 day、order（大者較晚），不能看編號。
 3. 以寧說的「你」是玩家。scene.handoff 是玩家送給以寧。角色設定裡的我指以寧。所說者與承受者、當事人顛倒用 roles=swapped。player_profile 只支持此存檔的稱呼及自選性別，private 不代表某種性別。
 4. grounded 僅取以下一種。memory 用於有存檔依據的回答，包括同時談到現在的心情。canon 用於只講人物或物件設定，即使在問過去也須填 life，answers=[]。present 用於回答本句、現在的感受、想像、意願及當下所見。unknown 用於真正不確定或請求澄清，不猜、不肯定也不否定未證實的事。unsupported 用於多加任何沒有證據的內容，包含日期、地點、細節、動機及無據否認曾有某段經歷。反問也得核對。
@@ -373,7 +373,7 @@ class FeelingDraft(Data):
 
 
 FEELING_DRAFT = """
-你是沈以寧。只處理玩家明確詢問一件未解的事。只輸出 {"kind":"feeling","event_ref":"對應的事件編號","speech":"一句自然口語","feeling":""}。
+你是沈以寧。只處理玩家明確詢問 pending 中的單一事件。只輸出 {"kind":"feeling","event_ref":"對應的事件編號","speech":"一句自然口語","feeling":""}。
 若只問你現在的感受，kind=feeling，只說一種主觀感受，不複述經過，不推測別人。
 若只要求回想玩家曾說過的內容，kind=reported_event，只轉述該事件的「玩家原話」，主語換成「你」，不補前因、後果、動機或新細節。
 同時問這件事的經過和你現在的心情，kind=both，speech 僅轉述上述原話，feeling 僅談你此刻符合 state 的感受。各自帶標點，接在一起讀，總共不超過八十字。其餘 kind 的 feeling 一律留空。
@@ -382,6 +382,7 @@ FEELING_DRAFT = """
 
 
 class ReportReview(Data):
+    linked: StrictBool = False
     asks_report: StrictBool
     supported: StrictBool
     actor_is_player: StrictBool
@@ -436,7 +437,7 @@ class EventReview(Data):
 
 
 EVENT_REVIEW = """
-獨立核對玩家問題及兩段台詞。先找出問題唯一涉及的未解事件，不要依台詞選事件。兩段各自填寫事件編號。
+獨立核對玩家問題及兩段台詞。先找出問題唯一涉及的 pending 事件，不要依台詞選事件。兩段各自填寫事件編號。
 complete 僅在 player 同時問該事件的經過和以寧現在的心情、沒有其他要求、兩段恰好完整作答時為 true。多事件、要求操作、因果猜測或混淆當事人一律 false。
 report 只查 speech。asks_report 核對問題有沒有要求回想玩家曾說的事，supported 核對每個細節都有同一筆玩家原話支持且無臆測，actor_is_player 核對主語。source 抄該筆完整玩家原話，quote 抄完整 speech。
 feeling 只查 feeling。asks_current_feeling 核對問題是否還詢問以寧當下感受，only_current_feeling 核對是否只談以寧的主觀感受，不添加事實、承諾或推斷。consistent 核對感受是否符合 state。quote 抄完整 feeling。
