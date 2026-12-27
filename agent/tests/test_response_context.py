@@ -48,3 +48,19 @@ def test_reaction_uses_verified_owners_and_values_without_old_persona_or_scene_f
     read.recall = True
     assert perspective.response_context(base, read, decision) is base
     assert base["scene"]["objects"] and base["evidence"]
+
+
+def test_verified_event_reaction_cannot_import_character_premises_from_previous_questions():
+    base = dict(scene=dict(source="text", objects=[dict(id="old")]), character=dict(
+        voice="轻声", routine="早上跑步"), player="对不起，我忘了我们的约定。",
+        evidence={"e0": dict(value="别人的资料")}, recent=[{"player": "你演过电影吗？"}],
+        earlier=[], state={"trust": .55}, avoid_phrasing=[])
+    decision = SimpleNamespace(accepted=[], action=None, event="apology")
+    read = SimpleNamespace(recall=False, action="none", who="self", select=[], event="apology")
+    context = perspective.response_context(base, read, decision)
+    assert context["objective"] == dict(event="apology")
+    assert context["state"] == base["state"] and context["player"] == base["player"]
+    assert not context["recent"] and not context["evidence"] and not context["scene"]["objects"]
+    assert context["character"] == dict(voice="轻声")
+    base["questions"] = [("memory", "那天发生了什么")]
+    assert perspective.response_context(base, read, decision) is base

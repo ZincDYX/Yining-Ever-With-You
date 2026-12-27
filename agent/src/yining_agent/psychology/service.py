@@ -61,7 +61,7 @@ def _timeline(records: list[MemoryRecord], cursor=None) -> list[Appraisal]:
                              certainty=p.certainty, perceived_responsibility=p.agency,
                              coping_potential=p.coping, intensity=p.intensity,
                              perceived_threat=p.threat, evaluated=True, feeling=p.feeling, beside=p.beside,
-                             reliability=p.reliability)
+                             reliability=p.reliability, repairs_threat=p.repairs_threat)
             if events and events[-1].turn_id == m.turn_id and events[-1].session_id == m.session_id:
                 # Keep the verified event and its references. Replace all of the
                 # default evaluation dimensions rather than applying emotion twice.

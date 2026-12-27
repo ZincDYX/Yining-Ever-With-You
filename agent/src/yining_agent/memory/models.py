@@ -112,6 +112,9 @@ class Perspective(StrictModel):
     date: int = Field(ge=0)
     # Optional for existing saves. Evidence and subjective effects stay separate.
     reliability: Signed | None = None
+    # A new apology can relieve jealousy only for a verified third-party event.
+    # None preserves the semantics of older appraisals during a full replay.
+    repairs_threat: bool | None = None
     initiative: str = Field(default="", max_length=90)
     plan_execution: str = Field(default="", max_length=96)
     opportunity: str = Field(default="", max_length=80)

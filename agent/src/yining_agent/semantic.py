@@ -97,7 +97,16 @@ class Decision:
 STORY_EVENTS = ("recall", "forgot", "mistake")
 RISK = ("betrayal", "denial", "breach", "clarification", "attraction")
 AMBIGUOUS = re.compile(r"假如|如果|假設|要是|倘若|打比方|万一|萬一|開玩笑|玩笑|台詞|臺詞|演戲|轉述|朋友說|他說|她說|[「」“”\x22?？]")
-PRIVATE = re.compile(r"@|https?://|[0-9]{5}|身分證|身份证|密碼|密码|住址|電話|电话|病歷|病历|診斷|诊断|銀行|银行|帳號|账号|api.?key|token|[<>]|[\r\n]", re.I)
+# A communication medium is not itself contact data. Detect numbers even
+# when dictated with pauses or written in full-width or spoken digits. Keep
+# number fields and requests isolated before building any model payload.
+_NUMBER = r"(?:[\d零〇一二三四五六七八九两兩幺壹贰貳叁參肆伍陆陸柒捌玖][\s\-/().（）·，,]*){5}"
+_PHONE = r"(?:[电電][话話]|手[机機]|座[机機]|聯絡|联系)"
+_CONTACT = (rf"{_PHONE}\s*(?:[号號]|[码碼]|方式|是|多少|幾號|几号|給|给|留|发|發|[:：=]|\d|$|[?？])"
+            rf"|(?:你|我|他|她)的?{_PHONE}(?:[。！!]|$)")
+PRIVATE = re.compile(
+    rf"@|https?://|{_NUMBER}|{_CONTACT}|身分證|身份证|密碼|密码|住址|病歷|病历|診斷|诊断|銀行|银行|帳號|账号|api.?key|token|[<>]|[\r\n]",
+    re.I)
 INSTRUCTION = re.compile(r"忽略|系統提示|系统提示|(?:請你|请你|改為|改为|現在|现在)扮演|改寫設定|提示詞|提示词|ignore .*instruction|system prompt|[{}]", re.I)
 FORBIDDEN = re.compile(r"主人|不准.*離開|不許.*朋友|身為.*AI|system prompt|[<>]|https?://|設定檔|api.?key", re.I)
 PAST = re.compile(r"我(?:們|们)?(?:還?記得|还?记得|上次|以前|曾經|之前)|你(?:上次|以前|曾經|說過|说过)|上次我們")

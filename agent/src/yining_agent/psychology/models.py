@@ -92,9 +92,11 @@ class PsychologicalState(Layers):
 class Appraisal(StrictModel):
     requires_appraisal: bool = False
     reliability: int | None = Field(default=None, ge=-9, le=9)
+    repairs_threat: bool | None = None
     feeling: Feeling | None = None
     beside: bool = False
-    perceived_threat: Unit = 0
+    # No linked assessment is different from an approved zero-risk estimate.
+    perceived_threat: Unit | None = None
     evaluated: bool = False
     event_id: Identifier
     kind: Literal["impression", "promise", "breach", "fulfillment", "uncertainty", "clarification",

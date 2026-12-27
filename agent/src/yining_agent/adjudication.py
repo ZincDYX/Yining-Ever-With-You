@@ -2,7 +2,7 @@
 import re
 from typing import Literal
 
-from pydantic import Field, PrivateAttr, StrictBool, StrictInt, ValidationInfo, model_validator
+from pydantic import Field, PrivateAttr, StrictBool, StrictInt, ValidationInfo, field_validator, model_validator
 
 from . import life_history
 from .contracts import CATALOG, Data
@@ -21,12 +21,20 @@ AffectionTarget = Literal["partner", "third_party", "other", "unclear", "none"]
 
 class Observation(Data):
     event: Event
+    new_evidence: str = Field(default="", max_length=600)
     parent: str = ""
     agent: Literal["player", "other", "unclear"] = "unclear"
     recipient: Literal["yining", "other", "unclear"] = "unclear"
     quote: str = Field(default="", max_length=600)
     affection_target: AffectionTarget = "none"
     target_span: str = Field(default="", max_length=80)
+    threat_review: StrictInt | None = Field(default=None, ge=0, le=9)
+
+    @field_validator("threat_review", mode="before")
+    @classmethod
+    def optional_rating(cls, value):
+        # A malformed secondary rating must not invalidate a verified input.
+        return value if type(value) is int and 0 <= value <= 9 else None
 
     def confirms(self, read, text):
         if (read.who != "self" or self.agent != "player" or self.recipient != "yining"
@@ -125,6 +133,7 @@ class InputAudit(Observation):
 
 
 class SpeechAudit(Data):
+    answer_spans: list[str] = Field(default_factory=list, max_length=6, exclude=True, repr=False)
     # Keep the excerpts out of serialised traces. The original JSON format is
     # readable offline, but a live review must explicitly examine this channel.
     life: list[str | tuple[str, str, str]] | None = Field(default=None, max_length=5, exclude=True, repr=False)
@@ -182,12 +191,17 @@ RELATIONSHIP_SCOPE = """
 attraction 僅限玩家自己明確對伴侶以外的真人產生戀愛意願，必填 affection_target=third_party 和 target_span（這個人的最短連續原文，必須在本輪，沒有則用 none 事件）。不可把聽者當第三人。其餘對象用 other/unclear，無情感對象填 none，target_span 留空。
 直接向當前伴侶提出結束戀愛關係是 breakup，包括簡短的提議或決定。本人承認已經有不忠行為、另一段同時存在的戀愛關係是 betrayal，與單純心動、已分開的前任或普通朋友分開。兩者都是玩家本人對以寧的關係事件，對象默認為當前伴侶（agent=player，recipient=yining），即使省略主詞或牽涉第三人。兩者同時出現優先保留實際背叛及整段證詞。
 報告別人的事、假設、詢問、否定與回顧不能當成新的分手或背叛。只有這一輪的原話能證明當前言語行為。
+先查 evidence 內的未解傷害，辨別這句話本身的行為與其中提到的事。若在為已知傷害致歉，本輪是 apology 且須關聯舊事。只有額外發生的、可獨立確認的傷害才算新事件。
 """
 FOCUS_SCOPE = """
 source 為 gaze 或 point 是玩家主動示意共同關注，沒有口述。以 pointing 和 objects 確認唯一可見目標，適合當下介紹且支援 inspect 時可共同查看。無法確認就留空，不授權其他操作或推測玩家偏好。
 """
 
-INPUT = RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
+EXPOSURE_REVIEW = """
+只在本輪新增第三人戀愛介入的證詞時附 threat_review 整數，依原話與目前關係獨立評估這次新增的風險。betrayal 須為 1..9，attraction 可為 0..9。評的是這件事的影響，不是她要表現多少嫉妒。回顧、提問、非戀愛互動不增加風險。此項單獨核對，不影響其他感受與計畫的審查。
+"""
+
+INPUT = RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE_REVIEW + """
 你只審玩家本輪輸入和可寫入的資訊。approved 只能是從 0 開始的整數索引陣列，不得放物件或字串。戀愛關係事件不另作普通偏好。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
 {"event":"none","approved":[],"coverage":true,"mind":true,"action":false,"preference_request":"unknown"}
 未涉及的附加鍵不用輸出。只在有確認項或事件時，照以下規則附相應主體和原文證據。
@@ -215,18 +229,20 @@ LIFE_REVIEW = """
 invented 任何缺乏直接來源的固定習慣、經歷、從未做過、物件來歷或補充細節，即使語氣隨意也算；
 history 有來源的上述事實；current 只有此刻感受或意願；none 沒有自述。經常做什麼即使是現在式也不是當下感受。
 life 必填，獨立列出所用的角色來源代號，不抄原文。只准複製 character.life_keys 裡的完整字串（整份興趣列表共用一個代號，不填內容或下標）或物件 id（僅其 canon、background、已公開 keepsake）。只輸出有直接支持的鍵，不加路徑。無此類自述填 []。
-逐項檢查以寧的過去、習慣、相識經歷、物品來歷、做過的準備和附加細節。每項必須有據，若任何部分無據，即使其他部分正確也判 unsupported。習慣不能證明某一次行為。玩家暗示、前文、示例和計畫不是證據。
+逐項檢查以寧的過去、習慣、相識經歷、物品來歷、做過的準備和附加細節。每項必須有據，若任何部分無據，即使其他部分正確也判 unsupported。習慣不能證明某一次行為。玩家暗示、前文、示例和計畫不是證據。聽玩家說起東西並不代表自己目擊或接觸過，沒有現場觀察或成功回執而聲稱見過、碰過，連猜測口吻也判 invented。
 """
 
 SPEECH = LIFE_REVIEW + """
 任務是獨立審核「以寧草稿」。先讀「玩家原話」，判斷所問人物、時間、屬性、來源和授權，再核對整句。禁止從草稿補造證據。
-1. current_facts 如有資料，是本輪原話中已核對的事實。只回應這些當下消息和感受，grounded=present，不用 answers；不允許額外經歷或習慣。
+1. current_facts 如有資料，是本輪原話中已核對的事實。只回應這些當下消息和感受，grounded=present，不用 answers；不允許額外經歷或習慣。對玩家自己剛陳述的長期習慣作出回應，不是以寧自述，personal 不填 history 或 invented。不能把一方的習慣算給另一方。
+answers 只能填本次 evidence 裡存在的編號。evidence 為空時 answers=[]。角色資料與物品的來源只填 life，單一事實選最直接的代號。角色資料能回答一部分、其餘坦言不確定時，grounded=canon，不把不確定本身當無據斷言。
 只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。state 只支持此刻的主觀感受，不能證明事情發生。parents 是已核實的事件關聯，可用原事件的原話解釋後續指代。acknowledged 只表示已有回應，不代表情緒復原、和好或原話失效。
-2. 玩家資料以有效期和版本為準，簡繁等義。回應這一輪新披露不代表記得過去。曾指向、注視或提問不證明共同操作或所有權。共同執行需要成功回執及 shared=true。時間看 day、order（大者較晚），不能看編號。
+2. 玩家資料以有效期和版本為準，簡繁等義。不能把偏好說成排他限制，不能把偶爾說成總是，不能從其一推測排斥其餘，即使是反問。回應這一輪新披露不代表記得過去。曾指向、注視或提問不證明共同操作或所有權。共同執行需要成功回執及 shared=true。時間看 day、order（大者較晚），不能看編號。
 3. 以寧說的「你」是玩家。scene.handoff 是玩家送給以寧。角色設定裡的我指以寧。所說者與承受者、當事人顛倒用 roles=swapped。player_profile 只支持此存檔的稱呼及自選性別，private 不代表某種性別。
 4. grounded 僅取以下一種。memory 用於有存檔依據的回答，包括同時談到現在的心情。canon 用於只講人物或物件設定，即使在問過去也須填 life，answers=[]。present 用於回答本句、現在的感受、想像、意願及當下所見。unknown 用於真正不確定或請求澄清，不猜、不肯定也不否定未證實的事。unsupported 用於多加任何沒有證據的內容，包含日期、地點、細節、動機及無據否認曾有某段經歷。反問也得核對。
 5. speech 僅取一個結論。正確 ok，人物歸屬錯 owner，時間錯 time，無據斷言 unsupported，脫離角色 ooc，僅複讀 echo，已有答案但漏答 missing，提前說操作完成 premature。不能因為使用了過去式就拒絕定稿內容，也不能因為大致符合設定就忽略額外情節。
 6. request 僅在本句要求依玩家的個人偏好挑選或展示東西時用 recommend，否則 none。只有台詞明確聲稱立刻執行某操作才加 execution，填 動作@物件id 或 unavailable，普通答應與意願省略。區分同名人時可加 qualifier，摘錄原文身分詞。需要時間才加 period，僅 current/usual/first/former/history/day。
+先逐項辨認玩家要問什麼。漏答任何一項，即使已答的事實完全正確也必須判 missing。心情和回憶分開檢查。
 只輸出 JSON。life 用人設來源代號，answers 用存檔編號，互不可替代。下列七欄必填，沒有其他資料就不要加鍵。
 {"personal":"none","life":[],"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none"}
 """
@@ -290,7 +306,7 @@ def explicit_answer(record, speech):
     return bool(value and folded(value) in folded(speech))
 
 
-RELATION = RELATIONSHIP_SCOPE + """
+RELATION = RELATIONSHIP_SCOPE + EXPOSURE_REVIEW + """
 獨立記錄這一句帶來了什麼新資訊，不要猜測潛台詞。假設、轉述、共情、詢問、回顧已知事件填 none。
 先確定原事件 parent 和它的狀態。對於 open 的承諾，只判斷有沒有報告實際結果，履行填 fulfillment，沒有履行填 breach，沒說結果填 none。
 apology 僅當已經有 unresolved 的具體傷害，且玩家有向以寧明確表達歉意，quote 要含直接致歉的用語。敘述經過或感到自責不等於表達歉意。
@@ -300,6 +316,49 @@ agent=player/other/unclear，recipient=yining/other/unclear。quote 是證明事
 
 LINKED = frozenset({"breach", "fulfillment", "apology"})
 SIGNIFICANT = LINKED | {"promise", "betrayal", "breakup"}
+
+
+OCCURRENCE = """
+先區分這句話正在做的事和它提及的舊事。prior 是已經核實的事件，先核對角色、對象和時間。
+若本輪道歉針對 prior 中的同一件事，新的行為是 apology。parent 填對應的 unresolved 編號，
+quote 包含致歉本身。不要把解釋道歉的原因當作新一次傷害。只敘述、回顧同一事件，填 none。
+若確有另一件獨立傷害，必須在 new_evidence 填逐字連續的原話，明確指出不同的對象、發生時點
+或另一次獨立行為。單純改變措辭、補充舊事的細節或仍在延續都不是新的一次。無法區分填 none。
+"""
+
+
+def prior_incidents(read, audit, evidence):
+    kinds = {read.event, audit.event} & {"betrayal", "breach", "breakup"}
+    return {k: v for k, v in evidence.items() if v.get("event") in kinds}
+
+
+def new_incident(vote, text, prior):
+    clause = locate(vote.new_evidence, text)
+    records = [row for row in prior.values() if row.get("event") == vote.event]
+    return bool(records and clause and locate(clause, vote.quote)
+                and all(not locate(clause, row.get("source") or "") for row in records))
+
+
+PARENT_EVIDENCE = """
+只判斷玩家現在的回應和哪一件既有事件有關。從 player 摘出能辨認那件事的連續原文，從 pending 中找
+唯一可與之核對的原事件，抄出同一事件的原文片段。核對當事人、對象、行為和時段。不因只有一條記錄
+就推定一定相關，不能只靠「那件事」或泛泛致歉相連。沒有明確對應或多個候選時 unique=false。
+只輸出 {"unique":false,"parent":"","current":"","original":""}。
+"""
+
+
+class ParentEvidence(Data):
+    unique: StrictBool
+    parent: str
+    current: str
+    original: str
+
+    def confirms(self, text, pending, vote):
+        if not self.unique or self.parent != vote.parent or self.parent not in pending:
+            return False
+        source = pending[self.parent].get("source") or ""
+        return (len(self.current.strip()) >= 2 and len(self.original.strip()) >= 2
+                and bool(locate(self.current, text) and locate(self.original, source)))
 
 
 def needs_event_review(read, audit, text):
@@ -326,6 +385,13 @@ def consensus(read, audit, other, text):
             or (other.parent == audit.parent and audit.confirms(candidate, text))):
         return candidate, audit.model_copy(update=other.model_dump())
     return read, audit
+
+
+INSPECTION = """
+獨立確認 player 是否此刻只請你一起查看、翻閱或檢視現場一件明確命名的物件。不能把回憶、假設、詢問經歷、
+轉述、日後打算或要求另做別的事當成單一操作。從 available 找唯一目標。quote 必須抄寫完整原句，包含標點。
+只輸出 {"target":"物件id","quote":"完整原句","immediate":true,"sole_request":true,"unconditional":true}。
+"""
 
 
 class NamedPoint(Data):
@@ -491,6 +557,18 @@ admission 不同於 quote。只從回話中逐字摘出一句能獨立成立、�
 candidate 抄出回話給出的任何可能答案，包括反問、否定或猶豫中的具體候選，若完全沒有才留空。quote 須逐字複製完整回話。只輸出 {"admission":"","assumed_context":"","candidate":"","answerable":false,"stance":"other","quote":""}。"""
 
 
+class Alternatives(Data):
+    options: list[str] = Field(min_length=2, max_length=4)
+
+
+ALTERNATIVES = """
+你是沈以寧，正在和戀人說話。只用日常口語表達你自己現在記不清、不確定。
+寫三種句法、開頭和長短都不同的說法。每種完整一句，約 6 至 24 個字。
+不要引入任何情節、時間、物品、人物、候選答案、理由或否定事件，不反問、不指揮、不承諾。
+只輸出 JSON 物件，options 欄位為字串陣列。
+"""
+
+
 class Admission(Data):
     quote: str = Field(max_length=135)
     uncertainty_only: StrictBool
@@ -524,8 +602,9 @@ def states_values(line, eligible):
 
 def needs_stance_check(issue, audit, line, read, eligible):
     """Tentative guesses can masquerade as honest uncertainty in either direction."""
+    unknown_answer = audit.grounded == "unknown" and getattr(read, "who", "") == "question"
     if (audit.life or audit._life_error or getattr(line, "history", ())
-            or not read.recall or line.refs or issue not in ("", "unsupported", "missing")):
+            or not (read.recall or unknown_answer) or line.refs or issue not in ("", "unsupported", "missing")):
         return False
     if set(read.select) & set(audit.answers) & eligible.keys():
         return False

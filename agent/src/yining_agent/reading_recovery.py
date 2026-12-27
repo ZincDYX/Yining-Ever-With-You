@@ -9,7 +9,7 @@ def reassess(invalid):
         return {key: 0 for key in fields._fields}
 
     shape = dict(appraisal=axes(episodes.AppraisalFields), feeling=axes(episodes.AffectFields), reliability=0)
-    return episodes.BOUNDARY + f"""
+    return episodes.BOUNDARY + episodes.EXPOSURE + f"""
 只重新評估以寧本輪心理變化。原始輸入、場景、已有狀態和證據都在資料中。需要修正的欄位為 {invalid}。
 只輸出這三個欄位，依本輪填整數，範例零值僅示格式。不要輸出事實、台詞、動作或意圖。
 {json.dumps(shape, separators=(',', ':'))}

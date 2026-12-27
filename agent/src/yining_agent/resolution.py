@@ -55,6 +55,42 @@ def named_point(req, read, permission):
     return candidate if names == {read.target} and allowed(req, candidate) else None
 
 
+def named_inspection(req, read, decision, source):
+    """A literal, visible, unambiguous candidate. This does not grant permission."""
+    from .contracts import CATALOG
+    from .planning import allowed
+    from .semantic import direct_request
+
+    text = req.input.text
+    if not (source and source.presentation == "show" and source.question == "other" and not source.questions
+            and req.input.source in ("text", "asr") and direct_request(text)
+            and read.who in ("self", "question") and read.action == "inspect"
+            and read.target in CATALOG and not read.recall and read.event == "none" and not read.link
+            and not read.select and not read.facts and not decision.accepted and not decision.event
+            and not decision.links and not decision.reason):
+        return None
+    matches = {k for k, item in CATALOG.items() if locate(item.name, text)}
+    candidate = Intent(type="inspect", target_id=read.target)
+    return candidate if matches == {read.target} and allowed(req, candidate) else None
+
+
+def independent_inspection(req, read, review, line, decision, source):
+    """A rejected aside can never grant an inspection or change its target."""
+    from .semantic import direct_request
+
+    action = decision.action
+    return bool(
+        source and source.presentation == "show" and source.question == "other" and not source.questions
+        and req.input.source in ("text", "asr") and direct_request(req.input.text)
+        and read.who in ("self", "question") and read.confidence >= .85 and not read.recall
+        and read.event == "none" and not read.facts and not read.select and not read.link
+        and not decision.accepted and not decision.links and not decision.event
+        and action and read.action == action.type == "inspect" and read.target == action.target_id
+        and not line.refs and not line.task and not review.answers and review.request == "none"
+        and review.roles == "aligned" and review.speech in ("ok", "unsupported")
+        and review.execution in ("", f"inspect@{action.target_id}"))
+
+
 def requires_receipt(req, read, review, line, decision):
     """An explicit, independent command may act silently and speak only after a receipt."""
     action = decision.action

@@ -124,25 +124,38 @@ def response_context(base, read, decision):
     A reappraisal may discard a draft. Recreating it from the original scene
     would once again expose unrelated backstory and superseded values.
     """
-    if (not decision.accepted or decision.action or decision.event or read.recall
+    if (decision.action or read.recall or base.get("questions")
             or read.action != "none" or read.who not in ("self", "other")
-            or read.select or read.event != "none" or base["scene"]["source"] not in ("asr", "text")):
+            or read.select or base["scene"]["source"] not in ("asr", "text")):
+        return base
+    event = decision.event and read.who == "self" and read.event == decision.event
+    if not event and (decision.event or read.event != "none" or not decision.accepted):
         return base
     facts = [dict(subject=owner_name(f.subject), attribute=f.attribute, value=f.literal,
                   operation=f.operation) for f in decision.accepted]
     voice = {k: v for k, v in base["character"].items() if k in ("voice", "address")}
-    return dict(base, character=voice, current_facts=facts, scene=dict(
+    context = dict(base, character=voice, current_facts=facts, scene=dict(
         source=base["scene"]["source"], senses={}, objects=[]),
         earlier=[], recent=[], continuity={}, evidence={}, delivery=[])
+    if event:
+        # A relationship disclosure can have an addressee without being a
+        # question about their life. Do not reintroduce a previous premise.
+        context.update(objective=dict(event=decision.event),
+                       revision="只回應玩家剛說的這件事。用一句短話說此刻自己的感受。不要補述背景、"
+                                "過往、持續時間或對方的動機，不代替對方說話，不承諾已原諒。refs=[]。")
+    return context
 
 
 def focus_setting(correction, question):
     """Regenerate from authored material, without importing stored player experiences."""
+    if question == "biography":
+        correction["scene"] = dict(source=correction["scene"]["source"], senses={}, objects=[])
     correction.update(evidence={}, earlier=[], recent=[], continuity={}, delivery=[], avoid_phrasing=[],
                       objective=dict(question=question),
-                      revision="只用角色定稿或物品原文中足以回答的部分。"
-                               "保留能辨認的關鍵詞，history 填設定代號，refs=[]。"
-                               "不增加動機或細節。資料不足就只說不確定，別否認或猜測。")
+                      revision="先逐項從 character.life、identity、物品來源核對提問中的前提與答案。"
+                               "有答案的部分只說最相關的短句，保留原文關鍵詞。每個事實只選一個最直接的來源。"
+                               "沒有來源的部分只表明不確定，切勿承認或否認那段過去，別重複問題前提。"
+                               "不增加動機、感想或細節，不反問。refs=[]，不屬於存檔記憶。")
 
 
 def limit_recall(correction, *, hide_premise=False):
@@ -211,6 +224,13 @@ SPEECH_FIELDS = frozenset({"speech", "refs", "move"})
 
 def input_review(packet, candidate):
     """Blind the second event reading to the first label, link, prose and reply."""
+    # The reviewer estimates new third-party exposure independently. Mask
+    # the score both in the streaming vector and in the validated named form.
+    appraisal = candidate.get("appraisal")
+    if isinstance(appraisal, dict):
+        candidate = dict(candidate, appraisal={k: v for k, v in appraisal.items() if k != "threat"})
+    elif isinstance(appraisal, list) and len(appraisal) == 8:
+        candidate = dict(candidate, appraisal=[*appraisal[:6], None, appraisal[7]])
     return dict(player=packet["player"], source=packet["source"], senses=packet["senses"],
                 pointing=packet["pointing"], objects=packet["objects"],
                 evidence=views(packet["evidence"]), state=packet["state"],

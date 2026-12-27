@@ -64,7 +64,7 @@ class StateUpdater:
         g = self.config.gains
         relation = dict(state.relationship)
         trait = state.traits["attachment_anxiety"]
-        if event.requires_appraisal and not event.evaluated:
+        if event.requires_appraisal and (not event.evaluated or event.perceived_threat is None):
             # No invented affect if the reviewer confirmed only the event.
             return self._next(state, state.updated_at, relation, dict(state.affect), event.event_id)
         if event.kind == "overnight":
@@ -87,6 +87,9 @@ class StateUpdater:
         loss = evidence * max(0, -event.goal_congruence)
         confirmed = event.status == "confirmed" and bool(event.evidence_refs)
         repair = positive if confirmed and event.kind in ("clarification", "denial", "apology") else 0
+        if event.kind == "apology" and event.repairs_threat is False:
+            # A different apology can be reassuring without resolving a rival.
+            repair = 0.
         # New appraisals separate a change in reliability from felt relief.
         # An apology can acknowledge harm but cannot by itself prove follow-through.
         if confirmed and event.reliability is not None:
@@ -96,7 +99,9 @@ class StateUpdater:
                 # verified conduct. Magnitude still comes from this model appraisal.
                 change = min(0., change)
                 if event.kind == "betrayal" and not change:
-                    change = min(0., event.goal_congruence, -event.perceived_threat)
+                    change = min(0., event.goal_congruence)
+                    if event.perceived_threat is not None:
+                        change = min(change, -event.perceived_threat)
             if event.kind in ("apology", "promise"):
                 change = 0.
             relation["trust"] = _clip(relation["trust"] + g.trust * evidence * change)
@@ -119,7 +124,7 @@ class StateUpdater:
         uncertainty = event.relationship_relevance * event.intensity * (1 - event.certainty)
         threat = {"none": 0.0, "uncertain": uncertainty,
                   "confirmed": loss if confirmed else uncertainty}[event.relation_threat]
-        if event.evaluated:
+        if event.evaluated and event.perceived_threat is not None:
             # A belief can produce worry, never a confirmed accusation.
             threat = event.perceived_threat * event.intensity * event.relationship_relevance
         jc = _clip(relation["cognitive_jealousy"] + g.cognitive * trait * threat - g.clear * repair)

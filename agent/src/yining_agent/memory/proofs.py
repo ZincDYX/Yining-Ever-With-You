@@ -64,6 +64,17 @@ def source_units(text):
     return {f"u{i}": part for i, part in enumerate(s for s in units if s)}
 
 
+def needs_sentence_proof(claims, text):
+    """Select a review format, never a write. Require independent whole-source approval."""
+    if (len(claims) != 1 or len(text) > 160 or re.search(r'[「」『』“”":：]', text)
+            or len(source_units(text)) != 2):
+        return False
+    fact = claims[0]
+    owner = locate(fact.subject, text)
+    value = locate(fact.value, text)
+    return bool(owner and value and _continuation(text, owner, value))
+
+
 def _indexed(index, item, candidates, verdict, text):
     key = str(index)
     ref = verdict.citations[key]

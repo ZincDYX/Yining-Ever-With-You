@@ -360,6 +360,18 @@
           "default": null,
           "title": "Reliability"
         },
+        "repairs_threat": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repairs Threat"
+        },
         "initiative": {
           "default": "",
           "maxLength": 90,

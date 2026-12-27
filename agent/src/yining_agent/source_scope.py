@@ -1,40 +1,108 @@
 """An independent, bounded reading of the player's words before the actor proposes an answer."""
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationInfo, field_validator, model_validator
 
+from . import answer_parts
 from .contracts import Data
 from .memory.anchors import locate
 from .memory.proofs import source_units
 
 
 PROMPT = """
-只閱讀這一次玩家原話，不猜房間、答案或人物設定。只輸出下列 JSON。
-{"owner":"unclear","owner_words":"","presentation":"unspecified","disclosures":[],"question":"other","premise":""}
+你正在讀玩家對沈以寧說的一句話，這是一對一的對話，第二人稱通常指沈以寧本人，引述時才按引述裡的角色判斷。只閱讀 player，不猜答案。只輸出下列 JSON。
+{"owner":"unclear","owner_words":"","presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":""}
 question 與 owner 分開。若問以寧自己的過去、個人習慣或人物經歷（含問題中預設的經歷）填 biography；問眼前物件的來歷或準備經過填 prop。玩家自身、兩人互動、現在感受、想像及其他都填 other。
 premise 僅用於 biography。若問法預先假設了以寧的某件往事，填這段前提的連續原文，否則留空。
-owner 只判斷玩家查問或請挑選的個人資料屬於誰。第一人稱單人 player，他人 other，多個主人 mixed，省略、不涉及或不明 unclear。
-owner_words 必須是這次明確指定主人的最短原文，不能憑「我」出現在動詞前就認為是在問自己的資料。
-presentation 只有玩家此刻明確要操作或展示實物才為 show。明說不動手、不展示、撤回、否定或只要口頭回答，用 voice，優先於前文。
-沒有表態一律 unspecified。偏好選擇和是否授權操作是不同問題。
+owner 只判斷被詢問或用來挑選物品的資料歸屬。owner_words 抄出所有者的最短原文，不是聽者或代為操作的人。
+player = 說話的玩家本人，第一人稱所有物、第一人稱的偏好或經歷。character = 正在被問的沈以寧本人，包括她過去做過什麼，即使有不合理前提也不准代她否認。
+third_party = 必須有獨立的第三個人作為所有者，明確寫出此人的名字、稱謂或第三人稱代詞。mixed = 同時詢問多名所有者。其餘 unclear。只問此刻的心情用 unclear。不要把 question 的 other 填進 owner。
+presentation 單獨判斷玩家是否授權當場操作。request_display 表示有，包含問句形式的邀請、一起操作、指出實物或挑選後展示。
+explicit_veto 僅限明說不要動手、撤回、否定或只要口頭回答，必須在 veto_words 抄出拒絕或限制的原文。它優先於前文。其餘一律 unspecified 且 veto_words 留空。
 disclosures 列出直接陳述可持續保存的具體資料的分句編號，包括多人各自的事情、作品、習慣、物品或屬性與更正。
-只用 source_units 中的 u 編號。假設、提問、命令、感受或戀愛事件不算資料。沒有就填 []。
-"""
+只用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受或戀愛事件不算資料。沒有就填 []。
+""" + answer_parts.EXTRACT
 
 
-class SourceScope(Data):
-    owner: Literal["player", "other", "mixed", "unclear"]
+QUESTION_ONLY = """
+請獨立辨認本輪 player 的口頭問題。只輸出 JSON，必填 question 和 questions。
+question 為 biography（問以寧的身分或個人經歷）、prop（問物件來歷）或 other。沒有要拆的問題時 questions=[]。
+""" + answer_parts.EXTRACT
+
+
+class QuestionScope(Data):
     question: Literal["other", "biography", "prop"] = "other"
+    questions: list[answer_parts.Part] = Field(max_length=6)
+
+    @field_validator("questions", mode="before")
+    @classmethod
+    def normalize_question_domain(cls, parts):
+        # The broader question field uses two subtypes of authored material.
+        # Neither alias grants a fact, a gesture or a citation.
+        if not isinstance(parts, list):
+            return parts
+        return [["setting", part[1]] if isinstance(part, (list, tuple)) and len(part) == 2
+                and part[0] in ("biography", "prop") else part for part in parts]
+
+    @field_validator("questions")
+    @classmethod
+    def check_questions(cls, parts, info: ValidationInfo):
+        # The audit retry happens before any answer is approved. A partial
+        # extraction cannot silently turn a compound request into a single one.
+        if parts and info.context and "player" in info.context:
+            player = info.context["player"]
+            units = source_units(player)
+            parts = [(kind, units.get(span, span)) for kind, span in parts]
+            if len(answer_parts.grounded(parts, player)) != len(parts):
+                raise ValueError("questions must be distinct spans of the original input")
+        return parts
+
+
+class SourceScope(QuestionScope):
+    owner: Literal["player", "character", "other", "mixed", "unclear"]
     premise: str = Field(default="", max_length=600)
     owner_words: str = Field(default="", max_length=64)
     presentation: Literal["show", "voice", "unspecified"]
     disclosures: list[str] = Field(default_factory=list, max_length=8)
+    questions: list[answer_parts.Part] = Field(default_factory=list, max_length=6)
+
+    @model_validator(mode="before")
+    @classmethod
+    def resolve_authorities(cls, data, info: ValidationInfo):
+        """Use distinct wire labels for ownership, topic and permission.
+
+        Ask for a fresh read on contradiction. Never convert a veto into
+        permission or a disputed owner's facts into the player's own.
+        """
+        if not isinstance(data, dict):
+            return data
+        fields = dict(data)
+        text = (info.context or {}).get("player", "")
+        veto = fields.pop("veto_words", "")
+        if fields.get("owner") == "third_party" or (text and fields.get("owner") == "other"):
+            words = fields.get("owner_words")
+            if (not isinstance(words, str) or not locate(words, text)
+                    or words.strip().removesuffix("的") in {"我", "你", "妳"}):
+                raise ValueError("third_party requires a distinct owner in the source")
+            fields["owner"] = "other"
+        if fields.get("presentation") == "explicit_veto":
+            if not isinstance(veto, str) or not locate(veto, text):
+                raise ValueError("a veto requires its exact source phrase")
+            fields["presentation"] = "voice"
+        elif veto:
+            raise ValueError("conflicting presentation evidence")
+        elif fields.get("presentation") == "request_display":
+            fields["presentation"] = "show"
+        return fields
 
     def grounded(self, text):
         units = source_units(text)
         owner = self.owner if locate(self.owner_words, text) else "unclear"
-        premise = locate(self.premise, text) if self.question == "biography" else ""
-        return self.model_copy(update=dict(owner=owner, premise=premise, disclosures=[
+        question = "biography" if owner == "character" and self.question == "other" else self.question
+        premise = locate(self.premise, text) if question == "biography" else ""
+        questions = answer_parts.grounded(self.questions, text)
+        return self.model_copy(update=dict(owner=owner, question=question, premise=premise,
+                                           questions=questions, disclosures=[
             units[k] for k in dict.fromkeys(self.disclosures) if k in units
         ]))
 

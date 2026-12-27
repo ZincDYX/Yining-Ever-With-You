@@ -94,13 +94,17 @@ def performance(schema, data):
     try:
         return schema.model_validate(data)
     except ValidationError as error:
-        neutral = {"gesture": "none", "movement": "stay", "face": "neutral"}
+        neutral = {"gesture": "none", "movement": "stay", "face": "neutral",
+                   "gaze": "player", "tone": "still", "strength": 0.}
         if not isinstance(data, dict):
             raise
         repaired = dict(data)
         for item in error.errors(include_input=False, include_context=False, include_url=False):
             loc = item["loc"]
-            if len(loc) != 1 or loc[0] not in neutral or item["type"] not in ("missing", "literal_error"):
+            if len(loc) != 1 or loc[0] not in neutral:
+                raise
+            if item["type"] not in ("missing", "literal_error") and not (
+                    loc[0] == "strength" and item["type"] in ("greater_than_equal", "less_than_equal")):
                 raise
             repaired[loc[0]] = neutral[loc[0]]
         return schema.model_validate(repaired)

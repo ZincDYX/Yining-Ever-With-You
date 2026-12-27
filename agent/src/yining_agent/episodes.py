@@ -15,6 +15,7 @@ from .memory.anchors import folded, locate, preference
 from .memory.proofs import direct_player_claim, support
 from .memory.models import Feeling, Perspective
 from .memory.subjects import possessive
+from .psychology.exposure import bind_exposure
 from .story import norm
 
 
@@ -163,7 +164,11 @@ evidence 的主詞「我」指玩家，source 是證詞或觀察，continuity.in
 day 是第幾次見面。until 是新版本開始的日期，不含該次。不得混淆角色背景、他人轉述及玩家事實。
 只輸出一個 JSON 物件。"""
 
-READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
+EXPOSURE = """
+threat 只評這輪新確認的第三人戀愛介入風險。伴侶承認有另一段關係或不忠行為時，按情境評估 1..9，對其他人心動的自述可為 0..9。其餘情況填 0。重提舊事可以難過，但不重複計入風險。是否生氣、難過或隱藏反應在 feeling 和 reserve 分別判斷。
+"""
+
+READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE + """
 先從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。情緒只評估以寧。
 必填欄位和順序如下，請依實際情境判斷，數值僅示意。省略無關的選填值。
 {"who":"self","event":"none","confidence":0.97,"new_facts":[],"recall":false,
@@ -195,7 +200,6 @@ event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/bet
 promise_window 表示承諾的履行期限。明確今天或本次約會內為 same_day，下次或以後為 later，不明或沒有承諾用 unknown。
 promise_target 專指以後的約定。promise 涉及場景物件就填 objects 唯一 id 或 comic，否則留空。action 和 target 只指當下，單純承諾填 none 和空字串。邀請現在執行只填 action，不算履約。
 outcome 只能填 external_report、pending 或 unknown。玩家明確自述已完成房間外的約定，填 fulfillment 和 external_report。仍打算做、正在做、邀請一起做填 pending，無履約事件填 unknown。
-threat 只評估因第三者介入而產生的猜疑或嫉妒，沒有相關跡象填 0。被冷落、難過和失信可改變焦慮、悲傷、信任，不能單憑這些感覺推測情敵。
 appraisal 是八個整數。只有 valence 可為負值 (-9..9)。relevance、certainty、agency、coping、intensity、threat、reserve 各填 0..9 整數。
 依次是相關性、利弊、確定度、責任程度、能否應對、強度、威脅、掩飾。certainty 不用小數，勿與 confidence 混用。
 feeling 是八個整數。persistence 是延續度 (0..9)，其餘為當下喜悅、憤怒、悲傷、焦慮、平靜、靠近感、釋然的變化 (-9..9)。
@@ -217,6 +221,9 @@ PRIVACY = BOUNDARY + """
 
 
 PERFORMANCE = """
+先分清這一句有幾個問題。多個人、時間、原因與當前感受都要分開回答，不能只講事件。可以分成幾個短句。
+只能看見 scene 提供的畫面。玩家剛說的私人資訊不能當成你曾親眼看見、操作過或從別處知道的事。不要聲稱之前沒聽過。
+無資料不能承認或否認問題裡的假設。否認過往也要有直接來源，保留原文完整的否定短句。只有部分有據就回答那部分，其他明說沒把握。基本身分可用 identity。回憶自己的身世或經歷，只答最直接的原文細節，不延伸推想畫面、表情、手勢或姿勢。
 以寧的個人經歷和習慣只從 character.life、interests 或已開放物品設定取材，保留原文關鍵詞。只有實際互動記錄能證明約會中發生的事。前文、計畫和台詞都不是證據。不要從習慣編出某次經歷，不補原因、地點、動機或引語。沒有資料時不能斷言自己沒說過、沒做過。缺資料時談當下感受、願望或明確想像，別把它說成往事。
 談角色定稿時在表演物件增填 history，只複製 character.life_keys 裡直接支持的完整代號或物件 id，不加路徑。只談相識設定、以寧過往或物品來歷用 history，refs=[]，不視為存檔查詢。其他時候省略 history。
 以寧平常親近，會悄悄記住對方在意的小事。感到失去對方時，佔有慾從語氣裡露出來：突然收掉笑意和撒嬌尾音，放輕、變短，停頓後只追問最在意的細節，適合時 tone=still、凝視或移開視線。避免戲劇化威脅、標語和反覆盤問。
@@ -239,7 +246,7 @@ JOINT = READ + PERFORMANCE + """
 說話者是以寧。原話和證據中的「我」是玩家，在回答中改為「你」。先接眼前話題，避免重複上一句及總結對方。
 自己想做的事可直接提議。請把未解的心結、對方當下感受和這一輪的主觀情緒落在用詞和停頓上。別念出內心分析。
 查問時 select、refs 分別列出足以回答的最少 e 編號，不能選整段歷史。多人問題每位都要答。回想關係事件的原因時沿 parents 找當時原話，原始事件和後來的回應分開引用，不能只憑後來的代詞推斷關係。提問不能證實前提。無證據就簡短承認不確定，別預設真的發生過或從未提過。
-問起玩家的細節時，直接說正確主人和具體值，不附會目擊經驗。若問關係事件要說出事情本身、區分當初說話人，可以再說自己的感受。
+問起玩家的細節時，直接說正確主人和具體值，不附會目擊經驗。若問關係事件要說出事情本身、區分當初說話人，若還問感受必須另答現在的感受。
 若只是當下披露或對關係表態，除非明確要求回顧，僅談當下感覺，不引述舊事件、歷史時間、道具或故事；不為感覺附 refs。若要查問過去，要按 select 引用直接證據，不引用僅相關的其他事件。
 只對本輪的話作回應不用 refs，切勿聲稱已保存、記得新資料或擅自補充過往。
 邀請、意願和執行分開。執行前不能宣稱結果或方位。直接點名物品的動作請求用 action 和 target，不需要從記憶推測。若依偏好選擇物件只說對應名稱，不敘述動作。請求開關操作時用現場可用的 power_intent 和正確的物件 id。
@@ -274,8 +281,8 @@ movement stay/follow/approach/bed。"""
 
 REACTION = BOUNDARY + """
 你是沈以寧，和戀人在家聊天。current_facts 是獨立核實的本輪原話，只用於分辨所屬人和新值。
-玩家給了新消息。用自然口語接他這句，選一個具體細節和自己當下的感受回應，一到兩小句。
-別補充生活經歷、日常習慣、動機、場景或舊版本，不宣稱記住，不作承諾。稱呼玩家用「你」。
+玩家給了新消息。用自然口語接他這句，只挑一個具體細節，說此刻的感受，或請他多講一點。不要說自己也有相同喜好、推測對方的生活或約定以後做什麼。
+保留原話強度，不把喜好說成唯一選擇，不推斷其他喜惡或排斥。別補充生活經歷、日常習慣、動機、場景或舊版本，不宣稱記住，不作承諾。稱呼玩家用「你」。
 按當下的關係和心情選語氣。只輸出
 {"speech":"口語短句","refs":[],"move":"speak","tone":"gentle","strength":0.55,"face":"neutral","gesture":"none","gaze":"player","movement":"stay"}
 tone 可 gentle/fond/soft/bright/questioning/relieved/clinging/still/serious，face 可 neutral/happy/angry/sad/relaxed/surprised。
@@ -546,6 +553,35 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
     if not sensor and read.event in SIGNIFICANT and not decision.event:
         decision.mind = None
         trace["assessment"] = "unconfirmed_event"
+    if decision.event == "betrayal" and decision.mind:
+        proposal = decision.mind
+        # A confirmed event concerns this relationship. A zero impact
+        # contradicts an explicit adverse appraisal, but a neutral reaction
+        # can be genuine. Reassess once instead of fabricating distress.
+        if not proposal.relevance or (not proposal.intensity and (
+                proposal.valence < 0 or (proposal.reliability or 0) < 0)):
+            decision.mind = None
+            trace["affect_conflict"] = "inconsistent_weight"
+    if decision.mind:
+        if decision.event:
+            trace["affect_status"] = "accepted"
+            trace.pop("affect_unavailable", None)
+            trace.pop("mind_rejected", None)
+            trace.pop("threat_assessment", None)
+        parent_record = book.handles.get(read.link) if decision.parent else None
+        parent_event = parent_record.value if parent_record and parent_record.id == decision.parent else None
+        decision.mind = bind_exposure(decision.mind, decision.event, verdict.threat_review, trace,
+                                      parent=parent_event)
+    elif decision.event:
+        # Approval of the event does not imply approval of the affect. Report
+        # an unavailable score explicitly, even if a reviewer suggested one.
+        missing = any(getattr(read, key) is None for key in AFFECT_KEYS)
+        trace["affect_unavailable"] = True
+        trace["affect_status"] = ("missing_fields" if missing else
+                                  "review_rejected" if not verdict.mind else "invalid_perspective")
+        trace["threat_assessment"] = dict(event=decision.event, source="unassessed", selected=None,
+                                          proposed=read.appraisal.threat if read.appraisal else None,
+                                          review=verdict.threat_review)
     # Transport identifies the input channel. A model classifying a direct
     # utterance as a sensor must never turn it into a gesture, a fact or a
     # relationship event. Only recover the request role for a separately
