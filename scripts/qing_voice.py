@@ -162,6 +162,9 @@ class QingVoice:
         self.start()
         provider.speech_streamer = self.stream
         provider.require_directed_voice = True
+        # Only this local, streaming path may render unapproved speech into
+        # memory. A discarded CPU render could block the next line for minutes.
+        provider.local_stream_preview = self.device == "cuda"
 
     def _finish_line(self, proc):
         self._pending = False

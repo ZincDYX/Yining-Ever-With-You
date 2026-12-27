@@ -64,6 +64,8 @@ def load():
 
 
 def message(code):
+    if code.startswith("review_"):
+        return "模型已响应，台词未通过证据检查。请重测或更换模型。"
     return {
         "http_401": "鉴权失败，请检查密钥。",
         "http_403": "当前账户无权使用此模型。",
@@ -72,7 +74,9 @@ def message(code):
         "http_400": "请求格式不兼容。可改输出格式或勾选旧版 max_tokens 后重测。",
         "http_422": "服务拒绝参数，请检查模型和 JSON 模式。",
         "ConnectError": "连接失败，请检查服务地址、网络和证书。",
-        "timeout": "模型处理超过等待期限，请使用响应更快的模型。",
+        "timeout": "对话超时，请检查网络或模型响应速度。",
+        "invalid_reading": "输入解读格式异常，请核对流式输出设置。",
+        "invalid_judgment": "核验格式异常，请核对模型兼容性。",
         "echoed_input": "模型只复述了问题，请更换模型后再测。",
         "unused_preference": "回答引用了偏好记录，但没有说出对应的内容。",
         "ValidationError": "模型输出不符合协议。可尝试严格 JSON Schema 或更换模型。",
@@ -95,16 +99,18 @@ async def probe(provider):
             req.input.text = "还记得我最喜欢喝什么吗？"
         with store.transaction() as db:
             store.learn(db, req.profile_id, "previous", "taste", "我喜歡烏龍茶")
-        plan = await core.turn(req)
+        async with provider.connections():
+            plan = await core.turn(req)
         with store.transaction() as db:
             trace = json.loads(db.execute("SELECT trace FROM turns WHERE turn=?", (req.turn_id,)).fetchone()[0])
         if trace["error"]:
-            return False, f"{trace['phase']} · {trace['error']}　" + message(trace["error"])
+            return False, message(trace["error"])
         recalled = plan.memory_refs and ("烏龍" in plan.speech_before or "乌龙" in plan.speech_before)
         status = "正确引用了上次的乌龙茶偏好" if recalled else "未核实乌龙茶记忆引用"
-        calls = 4 if trace.get("local_revision") else 3
-        label = "流式对话已响应" if getattr(provider, "output", "") == "live" else f"{calls} 次调用成功"
-        return bool(recalled and not plan.actions), f"{label} · {trace['elapsed_ms']/1000:.1f} 秒 · {status}\n以寧　{plan.speech_before}"
+        if plan.actions:
+            status = "模型触发了未请求的动作，请重新检查。"
+        label = "流式对话已响应" if getattr(provider, "output", "") == "live" else "对话已响应"
+        return bool(recalled and not plan.actions), f"{label} · {trace['elapsed_ms']/1000:.1f} 秒 · {status}"
     finally:
         store.close()
         ACTIVE.reset(token)

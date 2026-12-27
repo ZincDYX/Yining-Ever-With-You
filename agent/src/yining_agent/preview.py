@@ -1,6 +1,7 @@
-"""Overlap the first local CPU breath with review. No external synthesis or playback."""
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as PreviewTimeout
+"""Overlap opt-in local synthesis with review. No external synthesis or playback."""
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as PreviewTimeout
 from hashlib import sha256
+from queue import SimpleQueue
 from threading import Lock
 from time import monotonic
 from types import SimpleNamespace
@@ -25,6 +26,10 @@ class SpeechPreview:
         chunks = speech.render(body)
         return next(chunks), chunks
 
+    def _schedule(self, body):
+        job = self.executor.submit(self._start, body)
+        return job, job
+
     def start(self, text, direction, *, reuse=None):
         style = speech.delivery(SimpleNamespace(**direction))
         body = SimpleNamespace(text=text, locale="zh-CN", tone=style.tone, rate=style.rate, pitch=style.pitch)
@@ -33,8 +38,8 @@ class SpeechPreview:
         with self.lock:
             if self.last is not None and not self.last.done():
                 return None
-            self.last = self.executor.submit(self._start, body)
-            return _identity(body), self.last
+            self.last, first = self._schedule(body)
+            return _identity(body), first
 
     def commit(self, ticket, plan):
         if not ticket or not plan.provider.startswith("chat:"):
@@ -55,8 +60,7 @@ class SpeechPreview:
         try:
             return entry[1].result(timeout=4)
         except PreviewTimeout:
-            # The CPU worker is still occupied. Let the endpoint select the
-            # independent fallback instead of starting a competing render.
+            # The worker is still occupied. Do not start a competing render.
             raise ValueError("voice_preview_timeout") from None
         except speech.UNAVAILABLE:
             return None
@@ -64,3 +68,39 @@ class SpeechPreview:
     def close(self):
         self.executor.shutdown(wait=True, cancel_futures=True)
         self.last = self.approved = None
+
+
+class DirectedPreview(SpeechPreview):
+    """Warm the single local streaming worker without lending its lock to a draft."""
+
+    def __init__(self, streamer):
+        super().__init__()
+        self.streamer = streamer
+
+    def _schedule(self, body):
+        first = Future()
+        return self.executor.submit(self._render, body, first), first
+
+    def _render(self, body, first):
+        # The worker holds its pipe lock until EOF. Drain even a rejected or
+        # disconnected draft. directed_chunks caps each job at 60 s of PCM.
+        tail = SimpleQueue()
+        try:
+            chunks = speech.directed_chunks(self.streamer, body)
+            first.set_result((next(chunks), self._remaining(tail)))
+            for chunk in chunks:
+                tail.put(chunk)
+        except Exception:
+            if not first.done():
+                first.set_exception(ValueError("voice_preview_unavailable"))
+            else:
+                tail.put(b"")  # A partial line must not be acknowledged as complete.
+        finally:
+            tail.put(None)
+
+    @staticmethod
+    def _remaining(tail):
+        while (chunk := tail.get()) is not None:
+            if not chunk:
+                raise RuntimeError("voice_preview_interrupted")
+            yield chunk

@@ -1,13 +1,16 @@
 """Opt-in offline Mandarin rendering. Text and waveforms stay in memory."""
 
+import base64
 import inspect
 import io
 import os
 import re
 import struct
+import subprocess
 import wave
 from functools import lru_cache
 from itertools import chain
+from pathlib import Path
 from threading import Lock, Thread
 
 from .contracts import ROOT, SpeechStyle
@@ -259,6 +262,26 @@ def frames(first, remaining):
             piece = chunk[offset:offset + 4096]
             yield struct.pack("<I", len(piece)) + piece
     yield bytes(4)
+
+
+def windows_voice(body):
+    """Use exactly the same offline fallback for preflight and game playback."""
+    if os.name != "nt":
+        raise ValueError("voice_unavailable")
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith(("YINING_", "OPENAI_", "AZURE_"))}
+    try:
+        proc = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-File",
+                               str(ROOT / "scripts/speech-local.ps1")],
+                              input=(body.model_dump_json() + "\n").encode(), env=env,
+                              timeout=16, capture_output=True, check=True,
+                              creationflags=subprocess.CREATE_NO_WINDOW)
+    except subprocess.SubprocessError:
+        raise ValueError("voice_unavailable") from None
+    audio = base64.b64decode(proc.stdout.strip(), validate=True)
+    if audio[:4] != b"RIFF" or audio[8:12] != b"WAVE":
+        raise ValueError("invalid_wave")
+    return audio
 
 
 def wav(pcm):

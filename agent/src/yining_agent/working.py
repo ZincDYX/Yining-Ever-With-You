@@ -7,7 +7,7 @@ from threading import RLock
 from time import monotonic
 
 from . import semantic
-from .psychology.service import verified_records
+from .psychology.service import open_issues, verified_records
 from .story import ACTIVE, norm
 from .memory.models import Perspective, MemoryRecord
 from .memory.store import MemoryStore, _id, _write
@@ -151,16 +151,35 @@ class WorkingSet:
             row["proposed"] += tail
             return True
 
+    @staticmethod
+    def _can_finish_replay(entry, row, receipt, db):
+        """A cut may advance once to the exact current, fully delivered reply."""
+        if (row is not entry[2][-1] or not row["cut"] or not receipt.complete
+                or len(row["said"]) >= len(row["proposed"]) or not row["proposed"].startswith(row["said"])
+                or entry[0][2] != ACTIVE.get()[0].revision or monotonic() - entry[1] >= 1800):
+            return False
+        if db is None:
+            return True  # Session-only history, without a delivery index.
+        # A newer pending turn or a deleted/replaced plan can exist even if no
+        # additional utterance has yet been appended to the conversation.
+        latest = db.execute("""SELECT session, turn, date_number, status, json_extract(plan,'$.speech_before')
+                               FROM turns WHERE profile=? ORDER BY rowid DESC LIMIT 1""",
+                            (receipt.profile_id,)).fetchone()
+        return latest is not None and tuple(latest) == (
+            receipt.session_id, receipt.turn_id, entry[0][1], "done", row["proposed"])
+
     def present(self, receipt, db=None):
         with self.lock:
             entry = self.profiles.get(receipt.profile_id)
             if not entry or entry[0][0] != receipt.session_id:
                 return False
             for row in reversed(entry[2]):
-                if row["id"] == receipt.turn_id and row["pending"]:
+                if row["id"] == receipt.turn_id:
                     size = len(row["proposed"])
                     n = receipt.characters
                     if n > size or receipt.complete and n != size:
+                        return False
+                    if not row["pending"] and not self._can_finish_replay(entry, row, receipt, db):
                         return False
                     if db is not None and receipt.complete and n:
                         index_delivery(db, receipt, entry[0][2], row["player"])
@@ -261,26 +280,31 @@ def relationship_arc(records, day, notes):
     Only exact consented accounts and verified events can supply a subject.
     """
     records = verified_records(records)
-    minds = {m.turn_id: m.perspective for m in records if m.status == "active" and m.perspective
+    minds = {(m.session_id, m.turn_id): m.perspective for m in records if m.status == "active" and m.perspective
              and m.perspective.feeling and 0 < m.perspective.date <= day}
-    eligible = [m for m in records if m.status == "active" and m.turn_id in minds
+    eligible = [m for m in records if m.status == "active" and (m.session_id, m.turn_id) in minds
                 and ((m.kind == "relationship" and m.source_kind != "date")
                      or (notes and m.kind == "note" and m.key.startswith("moment_")))]
 
     def impact(m):
-        p = minds[m.turn_id]
+        p = minds[m.session_id, m.turn_id]
         peak = max(abs(getattr(p.feeling, axis))
                    for axis in ("joy", "anger", "sadness", "anxiety", "calmness", "relief"))
         return p.intensity * (peak + p.feeling.persistence) * p.relevance
 
-    chosen = eligible[:2]
-    if len(eligible) > 2:
-        chosen.append(max(eligible[2:], key=impact))
-    if len(eligible) > 3 and eligible[-1] not in chosen:
-        chosen.append(eligible[-1])
+    chosen = eligible
+    if len(eligible) > 4:
+        # Preserve both endpoints and a live concern even when newer,
+        # unrelated moments have higher intensity. Sort by insertion order.
+        open_ids = {m.id for m in open_issues(records)}
+        middle = eligible[1:-1]
+        concern = max((m for m in middle if m.id in open_ids), key=impact, default=middle[0])
+        shift = max((m for m in middle if m.id != concern.id), key=impact)
+        retained = {eligible[0].id, eligible[-1].id, concern.id, shift.id}
+        chosen = [m for m in eligible if m.id in retained]
     arc = []
     for m in reversed(chosen):
-        p = minds[m.turn_id]
+        p = minds[m.session_id, m.turn_id]
         shifts = p.feeling.model_dump(exclude={"closeness", "persistence"})
         moves = sorted(shifts, key=lambda k: abs(shifts[k]), reverse=True)[:2]
         source = m.value if m.kind == "relationship" else m.content[:100]

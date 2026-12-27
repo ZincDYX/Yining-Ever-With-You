@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import local_services
 import model_session as local
 import qing_voice as qing
+import recording_check
 
 PAPER = "#fcf9f4"
 INK = "#312937"
@@ -102,7 +103,7 @@ class Window:
         self.legacy = tk.BooleanVar()
         self.effort = tk.StringVar(value="")
         self.fields = []
-        self.status = tk.StringVar(value="尚未连接。测试使用虚构数据。流式模式通常调用四次模型，重试会额外计费。")
+        self.status = tk.StringVar(value="录制前建议先做预检。使用虚构数据测试一轮，可能调用模型多次并计费。")
         self.label("EVER  WITH  YOU     /     沈以寧", 9, WINE, True)
         self.label("连接对话模型", 20, INK, True).pack_configure(pady=(3, 2))
         self.label("OpenAI 兼容接口   ·   Chat Completions", 10, MUTED)
@@ -154,6 +155,9 @@ class Window:
         buttons = self.row()
         self.test_btn = self.button(buttons, "测试连接", self.test)
         self.test_btn.pack(side="left")
+        check = self.button(buttons, "录制预检", self.preflight)
+        check.pack(side="left", padx=(9, 0))
+        self.fields.append(check)
         self.stop_btn = self.button(buttons, "停止服务", self.stop)
         self.stop_btn.pack(side="left", padx=9)
         self.start_btn = self.button(buttons, "启动模型与游戏", self.start, primary=True)
@@ -172,7 +176,7 @@ class Window:
                 self.key.set(cfg["key"])
                 self.save.set(saved)
                 if self.model.get():
-                    self.status.set("已读取当前账户的连接资料。" if saved else "已加载本机配置。测试使用虚构数据。流式模式通常调用四次模型。")
+                    self.status.set("已加载本机配置。录制前建议先做预检。测试使用虚构数据，可能计费。")
             except (OSError, KeyError, StopIteration, ValueError, TypeError):
                 self.status.set("无法读取旧连接资料，请重新输入。")
         self.lock(False)
@@ -288,6 +292,22 @@ class Window:
                 return None, ("通过 · " if ok else "未通过 · ") + detail
             self.background(check, f"正在测试示例记忆，模型最多等待 {provider.budget} 秒…")
 
+    def preflight(self):
+        if not messagebox.askokcancel(
+                "录制预检", "本次用虚构偏好向所选模型发送一轮测试，可能计费。"
+                "\n识别测试使用本地合成样音，不会开启麦克风或读写游戏存档。"
+                "\n将试听所选本机语音，CPU 模式可能需要几分钟。", parent=self.root):
+            return
+        provider = self.configure()
+        if provider:
+            selected, mic = self.voice.get(), self.mic.get()
+
+            def check():
+                return None, recording_check.run(
+                    self.services, provider, self.qing, selected, mic, self.progress.put)
+
+            self.background(check, "正在准备录制预检…")
+
     def audition(self):
         setup = not qing.installed()
         if setup and not messagebox.askokcancel(
@@ -315,15 +335,21 @@ class Window:
         if selected == qing.QING and not qing.installed():
             self.status.set("请先点「安装并试听晴」。试听不需要 API Key。")
             return
-        if not local.PLAYER.is_file():
-            self.status.set("尚未构建 Windows 客户端。请先运行 scripts\\unity.ps1 build。")
+        if not recording_check.build_present(local.PLAYER):
+            self.status.set(r"客户端不完整。运行 .\scripts\unity.ps1 build")
             return
+        port = recording_check.agent_port()
+        if not port.ok:
+            self.status.set(port.detail)
+            return
+        build = recording_check.client(local.PLAYER, local.ROOT / "unity/Yining-Ever-With-You/Assets/Scripts")
         provider = self.configure()
         if not provider:
             return
         path = local.ROOT / ("runtime/local.sqlite3" if self.old.get() else "runtime/chat.sqlite3")
         host = urlsplit(provider.url).hostname
-        if not messagebox.askokcancel("开始约会", f"将使用 {host} 的模型与 {path.name} 存档。"
+        warning = "" if build.ok else build.detail + "\n"
+        if not messagebox.askokcancel("开始约会", warning + f"将使用 {host} 的模型与 {path.name} 存档。"
                                       "\n游戏会发送对话、相关记忆、角色资料和场景状态。\n约会中停顿时也会主动调用模型，可能计费。允许继续？", parent=self.root):
             return
 
@@ -369,6 +395,15 @@ class Window:
             self.status.set(self.progress.get_nowait())
         try:
             self.session, detail = self.queue.get_nowait()
+            if isinstance(detail, list):
+                issues = sum(not check.ok for check in detail)
+                summary = f"预检完成，有 {issues} 项需检查" if issues else "预检通过，请在游戏内试说一句"
+                lines = [("通过" if item.ok else "注意") + "　" + item.detail for item in detail]
+                show = messagebox.showwarning if issues else messagebox.showinfo
+                show(summary, "\n\n".join(lines) +
+                     "\n\n首块合成耗时不含模型等待和游戏播放。开录前请按住 V 说话并核对实际声音。",
+                     parent=self.root)
+                detail = summary + "。预检不含麦克风采集或游戏内播放。"
             self.status.set(detail)
             self.launch_message = detail
             self.lock(False)

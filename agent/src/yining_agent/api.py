@@ -3,10 +3,7 @@
 from contextlib import AsyncExitStack, asynccontextmanager
 import json
 import os
-import base64
-import subprocess
 import sqlite3
-from pathlib import Path
 from threading import BoundedSemaphore
 from typing import Literal
 
@@ -98,6 +95,10 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         os.getenv("YINING_LOCAL_VOICE") == "1" if local_voice is None else local_voice)
 
     require_directed = bool(getattr(selected, "require_directed_voice", False))
+    if (local_voice_enabled and require_directed and getattr(selected, "local_stream_preview", False)
+            and getattr(selected, "output", None) == "live" and callable(getattr(selected, "speech_streamer", None))):
+        from .preview import DirectedPreview
+        core.preview = DirectedPreview(selected.speech_streamer)
     if local_voice_enabled and not require_directed and speech.installed():
         speech.preload()
         if (getattr(selected, "output", None) == "live"
@@ -121,9 +122,13 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             if (renderer or streamer) and os.getenv("YINING_VOICE_ENGINE") != "windows":
                 try:
                     if streamer and framed:
-                        chunks = speech.directed_chunks(streamer, body)
-                        # Prime once so a startup failure can still use an offline voice.
-                        response = LocalStream(next(chunks), chunks, voice, "directed")
+                        ready = core.preview.take(body) if require_directed and core.preview else None
+                        if ready:
+                            first, chunks = ready
+                        else:
+                            chunks = speech.directed_chunks(streamer, body)
+                            first = next(chunks)
+                        response = LocalStream(first, chunks, voice, "directed")
                         transfer = True
                         return response
                     if renderer:
@@ -153,19 +158,9 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                 except speech.UNAVAILABLE:
                     # Only fall back before playback starts. Never replay a half-spoken line.
                     pass
-            if os.name != "nt":
-                raise ValueError("voice_unavailable")
-            shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-            proc = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-File",
-                                   str(ROOT / "scripts/speech-local.ps1")],
-                                  input=(body.model_dump_json() + "\n").encode(),
-                                  timeout=16, capture_output=True, check=True,
-                                  creationflags=subprocess.CREATE_NO_WINDOW)
-            wav = base64.b64decode(proc.stdout.strip(), validate=True)
-            if wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
-                raise ValueError("invalid_wave")
-            return Response(wav, media_type="audio/wav", headers={"X-Yining-Voice": "windows"})
-        except (OSError, ValueError, subprocess.SubprocessError):
+            return Response(speech.windows_voice(body), media_type="audio/wav",
+                            headers={"X-Yining-Voice": "windows"})
+        except (OSError, ValueError):
             raise HTTPException(503, "speech_unavailable") from None
         finally:
             if not transfer:
