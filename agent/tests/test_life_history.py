@@ -30,7 +30,7 @@ def view_for(speech):
 
 
 def vote(view, **kwargs):
-    review = dict(roles="aligned", answers=[], grounded="present", speech="ok")
+    review = dict(personal="none", roles="aligned", answers=[], grounded="present", speech="ok")
     return adjudication.SpeechAudit.model_validate_json(json.dumps({**review, **kwargs}), context=view)
 
 

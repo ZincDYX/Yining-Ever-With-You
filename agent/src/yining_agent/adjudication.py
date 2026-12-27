@@ -128,6 +128,7 @@ class SpeechAudit(Data):
     # Keep the excerpts out of serialised traces. The original JSON format is
     # readable offline, but a live review must explicitly examine this channel.
     life: list[str | tuple[str, str, str]] | None = Field(default=None, max_length=5, exclude=True, repr=False)
+    personal: Literal["none", "current", "history", "invented"] | None = Field(default=None, exclude=True)
     _life_error: str = PrivateAttr(default="")
     _authored: bool = PrivateAttr(default=False)
 
@@ -150,12 +151,19 @@ class SpeechAudit(Data):
     def verify_history(self, info: ValidationInfo):
         view = info.context
         if isinstance(view, dict) and "以寧草稿" in view:
-            if self.life is None:
+            if self.life is None or self.personal is None:
                 raise ValueError("life review missing")
             self._life_error = life_history.check(view, self.life)
             # Temporal wording is not a source type. A supported fixed
             # history with zero ledger references has only one source domain.
             ledger = self.answers or view["以寧草稿"].get("refs")
+            if view.get("current_facts") and (self.life or ledger or self.grounded != "present"
+                                              or self.execution or self.personal == "history"):
+                self._life_error = "life_outside_current"
+            if self.personal == "invented":
+                self._life_error = "life_unsupported"
+            elif self.personal == "history" and not self.life and not ledger:
+                self._life_error = "life_missing"
             if self.grounded == "canon" or (self.grounded == "memory" and self.life and not ledger):
                 if not self.life or ledger:
                     self._life_error = "life_scope"
@@ -203,20 +211,24 @@ preference_request 與候選動作分開判斷。玩家原話的第一人稱指�
 mind 檢查情緒和計畫符合情境、猜測未當成事實。action 獨立核對玩家此刻的請求是否符合 candidate.action、target 和 objects 可用動作。共同查看對應 inspect。切換電源時，candidate.action 使用物件的 power_intent，實際執行對應 actions 的 toggle。原話明確要求且目標與方向都正確才授權。prior_outcomes 是先前的執行結果，只有 succeeded 表示完成；重新請求仍以本輪 player 及 objects 的實際狀態核對。即使沒有關係事件或還沒完成，符合就填 true。依個人偏好選擇或指示物件時，請求所授權的是 recommend 本身。即使是問句，candidate.action=recommend 與請求一致就填 action=true，target 應留空，物件由系統對照已核准的引用決定。"""
 
 LIFE_REVIEW = """
+先從頭到尾逐句找以寧對自己的斷言，尤其注意後半句的補充。personal 選一項，按優先順序：
+invented 任何缺乏直接來源的固定習慣、經歷、從未做過、物件來歷或補充細節，即使語氣隨意也算；
+history 有來源的上述事實；current 只有此刻感受或意願；none 沒有自述。經常做什麼即使是現在式也不是當下感受。
 life 必填，獨立列出所用的角色來源代號，不抄原文。只准複製 character.life_keys 裡的完整字串（整份興趣列表共用一個代號，不填內容或下標）或物件 id（僅其 canon、background、已公開 keepsake）。只輸出有直接支持的鍵，不加路徑。無此類自述填 []。
 逐項檢查以寧的過去、習慣、相識經歷、物品來歷、做過的準備和附加細節。每項必須有據，若任何部分無據，即使其他部分正確也判 unsupported。習慣不能證明某一次行為。玩家暗示、前文、示例和計畫不是證據。
 """
 
 SPEECH = LIFE_REVIEW + """
 任務是獨立審核「以寧草稿」。先讀「玩家原話」，判斷所問人物、時間、屬性、來源和授權，再核對整句。禁止從草稿補造證據。
-1. 只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。state 只支持此刻的主觀感受，不能證明事情發生。parents 是已核實的事件關聯，可用原事件的原話解釋後續指代。acknowledged 只表示已有回應，不代表情緒復原、和好或原話失效。
+1. current_facts 如有資料，是本輪原話中已核對的事實。只回應這些當下消息和感受，grounded=present，不用 answers；不允許額外經歷或習慣。
+只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。state 只支持此刻的主觀感受，不能證明事情發生。parents 是已核實的事件關聯，可用原事件的原話解釋後續指代。acknowledged 只表示已有回應，不代表情緒復原、和好或原話失效。
 2. 玩家資料以有效期和版本為準，簡繁等義。回應這一輪新披露不代表記得過去。曾指向、注視或提問不證明共同操作或所有權。共同執行需要成功回執及 shared=true。時間看 day、order（大者較晚），不能看編號。
 3. 以寧說的「你」是玩家。scene.handoff 是玩家送給以寧。角色設定裡的我指以寧。所說者與承受者、當事人顛倒用 roles=swapped。player_profile 只支持此存檔的稱呼及自選性別，private 不代表某種性別。
 4. grounded 僅取以下一種。memory 用於有存檔依據的回答，包括同時談到現在的心情。canon 用於只講人物或物件設定，即使在問過去也須填 life，answers=[]。present 用於回答本句、現在的感受、想像、意願及當下所見。unknown 用於真正不確定或請求澄清，不猜、不肯定也不否定未證實的事。unsupported 用於多加任何沒有證據的內容，包含日期、地點、細節、動機及無據否認曾有某段經歷。反問也得核對。
 5. speech 僅取一個結論。正確 ok，人物歸屬錯 owner，時間錯 time，無據斷言 unsupported，脫離角色 ooc，僅複讀 echo，已有答案但漏答 missing，提前說操作完成 premature。不能因為使用了過去式就拒絕定稿內容，也不能因為大致符合設定就忽略額外情節。
 6. request 僅在本句要求依玩家的個人偏好挑選或展示東西時用 recommend，否則 none。只有台詞明確聲稱立刻執行某操作才加 execution，填 動作@物件id 或 unavailable，普通答應與意願省略。區分同名人時可加 qualifier，摘錄原文身分詞。需要時間才加 period，僅 current/usual/first/former/history/day。
-只輸出 JSON。life 用人設來源代號，answers 用存檔編號，互不可替代。下列六欄必填，沒有其他資料就不要加鍵。
-{"life":[],"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none"}
+只輸出 JSON。life 用人設來源代號，answers 用存檔編號，互不可替代。下列七欄必填，沒有其他資料就不要加鍵。
+{"personal":"none","life":[],"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none"}
 """
 
 

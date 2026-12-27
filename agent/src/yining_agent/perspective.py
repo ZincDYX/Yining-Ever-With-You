@@ -15,6 +15,8 @@ def owner_name(subject):
 
 def views(evidence):
     """Make assistant-facing records referential. Raw player text stays attributed."""
+    from .resolution import EvidenceScope
+
     result = {}
     for ref, data in evidence.items():
         item = dict(data)
@@ -40,6 +42,11 @@ def views(evidence):
         if "event" in item:
             item["actor"] = "玩家"
             item["玩家原話"] = item.pop("source", "")
+            # Recompute from this view, never copy a previously expanded edge.
+            item.pop("linked_origin", None)
+            parent = EvidenceScope.origin(evidence, ref)
+            if parent:
+                item["linked_origin"] = {"ref": parent, "玩家原話": evidence[parent]["source"]}
         result[ref] = item
     return result
 
@@ -72,12 +79,16 @@ def focus_recall(correction, required):
     if required and all(selected.get(h, {}).get("event") for h in required):
         # A response and the event it refers to may both be needed. Only a
         # verified edge within this view can resolve words in a later quote.
-        keys = required | {p for h in required for p in selected[h].get("parents", ()) if p in selected}
+        from .resolution import EvidenceScope
+
+        origins = {EvidenceScope.origin(selected, h) for h in required} - {None}
+        keys = set(required) | origins
         correction.update(
             evidence={k: v for k, v in selected.items() if k in keys},
             scene=dict(source=correction["scene"]["source"], senses={}, objects=[]),
             objective=dict(chosen=sorted(required), period=correction["objective"]["period"]),
-            revision="按原話說明具體事情，後續事件的代詞由 parents 指向的原話解釋。"
+            revision="按原話說明具體事情。若問起後續回應的原因，用 linked_origin 的玩家原話說清原事件，"
+                     "不要僅複述代詞。原事件和後續回應若都用到，分別引用兩筆。"
                      "如果還問現在的感覺，另用一句符合 state 的主觀感受回答。"
                      "不要揣測動機、推測已經和好或補充其他經歷。引用每一筆用到的記錄。")
     elif required and all(selected.get(h, {}).get("action") and selected[h].get("shared") for h in required):
@@ -105,6 +116,33 @@ def focus_disclosure(correction, recent):
         revision="對方在告訴你一件事，不是在考記憶。接住這句話，只說你現在聽到後的直接感受，"
                  "照顧當下的關係狀態。不要推測目的、代對方作主、提之前發生的事或暗示已經和好。"
                  "不說動作，不作承諾，不用反問句。口語短句，refs=[]。")
+
+
+def response_context(base, read, decision):
+    """Limit a fresh performance about a disclosure to verified current facts.
+
+    A reappraisal may discard a draft. Recreating it from the original scene
+    would once again expose unrelated backstory and superseded values.
+    """
+    if (not decision.accepted or decision.action or decision.event or read.recall
+            or read.action != "none" or read.who not in ("self", "other")
+            or read.select or read.event != "none" or base["scene"]["source"] not in ("asr", "text")):
+        return base
+    facts = [dict(subject=owner_name(f.subject), attribute=f.attribute, value=f.literal,
+                  operation=f.operation) for f in decision.accepted]
+    voice = {k: v for k, v in base["character"].items() if k in ("voice", "address")}
+    return dict(base, character=voice, current_facts=facts, scene=dict(
+        source=base["scene"]["source"], senses={}, objects=[]),
+        earlier=[], recent=[], continuity={}, evidence={}, delivery=[])
+
+
+def focus_setting(correction, question):
+    """Regenerate from authored material, without importing stored player experiences."""
+    correction.update(evidence={}, earlier=[], recent=[], continuity={}, delivery=[], avoid_phrasing=[],
+                      objective=dict(question=question),
+                      revision="只用角色定稿或物品原文中足以回答的部分。"
+                               "保留能辨認的關鍵詞，history 填設定代號，refs=[]。"
+                               "不增加動機或細節。資料不足就只說不確定，別否認或猜測。")
 
 
 def limit_recall(correction, *, hide_premise=False):
@@ -151,6 +189,8 @@ def actor(packet):
                       evidence={k: v for k, v in result["evidence"].items() if v.get("event")})
     if "decision" in packet:
         result["confirmed_decision"] = packet["decision"]
+    if packet.get("current_facts"):
+        result["current_facts"] = packet["current_facts"]
     if packet.get("player_profile"):
         result["player_profile"] = packet["player_profile"]
     if packet.get("delivery"):
@@ -187,5 +227,5 @@ def speech_review(base, line):
     return dict(player_profile=base.get("player_profile", {}), character=life_history.character(card, critic=True),
                 scene={k: scene[k] for k in fields if k in scene},
                 dialogue=dialogue(base["recent"][-2:]), evidence=views(base["evidence"]),
-                state=base.get("state", {}),
+                state=base.get("state", {}), current_facts=base.get("current_facts", []),
                 玩家原話=base["player"], 以寧草稿=line)

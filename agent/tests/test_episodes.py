@@ -55,7 +55,7 @@ class Stage(ChatProvider):
             return json.dumps(self.stance)
         else:
             assert system.startswith(episodes.BOUNDARY + adjudication.SPEECH)
-            audit = dict(roles="aligned", answers=self.line["refs"], life=[])
+            audit = dict(personal="none", roles="aligned", answers=self.line["refs"], life=[])
             schema = adjudication.SpeechAudit
         if schema is adjudication.SpeechAudit and self.input.get("action") == "recommend":
             audit["request"] = getattr(self, "request", "recommend")

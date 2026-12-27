@@ -91,6 +91,26 @@ class EvidenceScope:
     blocked: frozenset
     clarify: bool
 
+    @staticmethod
+    def origin(evidence, child):
+        """Return only a direct, verified antecedent visible in this projection."""
+        from .event_recovery import linked_sources
+
+        item = evidence.get(child, {})
+        parents = item.get("parents", ())
+        if (not isinstance(parents, (tuple, list)) or len(parents) != 1
+                or not isinstance(parents[0], str) or parents[0] not in evidence):
+            return None
+        key = parents[0]
+        origin = evidence[key]
+        if (item.get("status") not in ("observed", "acknowledged", "unresolved")
+                or not all(isinstance(row.get("source"), str) and row["source"].strip()
+                           and type(row.get("order")) is int and type(row.get("day", 0)) is int
+                           for row in (item, origin))
+                or origin.get("day", 0) > item.get("day", 0)):
+            return None
+        return key if linked_sources(evidence, {child, key}) == (key, child) else None
+
     @classmethod
     def resolve(cls, book, text, read, review, source=None):
         timed = book.eligible(read.period, read.day)
@@ -143,6 +163,11 @@ class EvidenceScope:
         # A partial intersection only proves the common subset. The
         # question may cover additional people or attributes.
         keys = set(selected) | self.required
+        # Expand before trimming. A later look-up inside the already narrowed
+        # correction cannot recover the original testimony. Never follow a
+        # second edge, and never promote context into a required citation.
+        origins = {self.origin(self.allowed, h) for h in keys}
+        keys.update(origins - {None})
         return {k: v for k, v in self.allowed.items() if not keys or k in keys}
 
 

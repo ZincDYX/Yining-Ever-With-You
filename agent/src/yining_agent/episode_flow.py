@@ -179,7 +179,7 @@ async def read_input(model, packet, trace, review):
 async def perform(provider, packet, trace, review):
     start = perf_counter()
     view = perspective.actor(packet)
-    system = episodes.SPEAK
+    system = episodes.REACTION if packet.get("current_facts") else episodes.SPEAK
     if perspective.contact(packet["scene"]):
         system = episodes.CONTACT
     elif packet["scene"]["source"] == "ambient":
@@ -776,7 +776,7 @@ async def read_source(judge, text, trace):
         trace["source_unavailable"] = True
         return None
     result = answer.grounded(text)
-    trace.update(source_owner=result.owner, presentation_request=result.presentation)
+    trace.update(source_owner=result.owner, presentation_request=result.presentation, question=result.question)
     return result
 
 
@@ -885,7 +885,8 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 # This is the first performance for the confirmed interpretation.
                 # It retains the same single correction as a staged performance.
                 trace["consistency"] = "rebind"
-                line, verdict, ticket = await reviewed_line(core, judge, base, trace, reading)
+                context = perspective.response_context(base, read, decision)
+                line, verdict, ticket = await reviewed_line(core, judge, context, trace, reading)
             return await deliver(core, judge, req, packet, base, book, read, decision, line,
                                  verdict, ticket, reading, trace, source)
         finally:
@@ -901,6 +902,10 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
     read = resolution.reconcile_period(book, read, verdict, line)
     trace["time_window"] = read.period
     scope = None
+    setting = (source and source.question in ("biography", "prop") and not read.select
+               and not read.facts and not decision.accepted and not decision.action
+               and read.event == "none" and read.action == "none" and not decision.event
+               and not decision.links and not read.link and read.plan[0] == "none")
     if (line and verdict and not line.refs and not line.task and not verdict.answers
             and verdict.roles == "aligned" and verdict.speech not in ("ooc", "owner", "time")
             and (not trace["action_authorized"] or verdict.request == "recommend")
@@ -948,6 +953,9 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
         else:
             eligible = {} if scope.clarify else scope.allowed
             issue, reason = adjudication.speech_review_result(verdict, line, read, eligible)
+            if (setting and not verdict.life and not line.refs and not verdict.answers
+                    and verdict.grounded != "unknown"):
+                issue, reason = "unsupported", "life_missing"
             if verdict.life or line.history or reason.startswith("life_"):
                 trace["life_check"] = dict(cited=len(verdict.life_keys), declared=len(line.history),
                                            accepted=not issue, reason=reason)
@@ -1079,7 +1087,17 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
                     and not verdict.execution and verdict.request == "none"):
                 return await isolated_admission(core, judge, req, packet, correction, book, read,
                                                 decision, scope, trace, line)
+        if setting and not scope.required and not scope.clarify:
+            if (source.premise and line and not line.refs and not line.task and verdict
+                    and not verdict.life and not verdict.answers and not verdict.execution
+                    and verdict.request == "none"):
+                perspective.limit_recall(correction, hide_premise=True)
+                return await isolated_admission(core, judge, req, packet, correction, book, read,
+                                                decision, scope, trace, line)
+            perspective.focus_setting(correction, source.question)
         if scope.clarify:
             correction.update(continuity={}, recent=[], earlier=[], evidence={}, avoid_phrasing=[],
                               revision="有同名或歸屬不明。只問對方指的是哪一位或哪件物品。不要提供候選值、不要猜，refs=[]。")
+        if not scope.clarify and not scope.required:
+            correction = perspective.response_context(correction, read, decision)
         line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket)
