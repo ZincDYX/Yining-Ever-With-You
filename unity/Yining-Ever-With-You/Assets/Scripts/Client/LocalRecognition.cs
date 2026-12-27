@@ -25,6 +25,7 @@ namespace Yining
         private AudioClip recording;
         private string device;
         private DateTime startedAt;
+        private double lastProgress;
         private string utterance;
         private CancellationTokenSource preview;
         private int nextFrame, captured;
@@ -59,14 +60,31 @@ namespace Yining
             }
             device = null;
             string selection = Environment.GetEnvironmentVariable("WH_MIC");
-            if (chosen != null) device = Array.IndexOf(devices, chosen) >= 0 ? chosen : null;
-            else if (!string.IsNullOrWhiteSpace(selection))
+            if (!string.IsNullOrEmpty(chosen))
+            {
+                if (Array.IndexOf(devices, chosen) < 0)
+                    throw new AgentException("已選麥克風中斷 · 按 F4 切換裝置");
+                device = chosen;
+            }
+            else if (chosen == null && !string.IsNullOrWhiteSpace(selection))
             {
                 if (!int.TryParse(selection, out int index) || index < 0 || index >= devices.Length)
                     throw new AgentException("麥克風編號無效，請檢查 WH_MIC");
                 device = devices[index];
             }
-            Begin(Microphone.Start(device, false, 25, 16000), true);
+            Microphone.GetDeviceCaps(device, out int minimum, out int maximum);
+            int rate = CaptureRate(minimum, maximum);
+            Begin(Microphone.Start(device, false, 25, rate), true);
+        }
+
+        static int CaptureRate(int minimum, int maximum)
+        {
+            // 0/0 means the driver advertises arbitrary rates. The streaming
+            // recognizer accepts mono WAV between 8 and 48 kHz including 44.1.
+            int low = Mathf.Max(8000, minimum);
+            int high = maximum > 0 ? Mathf.Min(48000, maximum) : 48000;
+            if (low > high) throw new AgentException("麥克風取樣率不相容 · 按 F4 切換裝置");
+            return Mathf.Clamp(16000, low, high);
         }
 
         internal void Begin(AudioClip clip, bool live)
@@ -75,6 +93,7 @@ namespace Yining
             recording = clip;
             microphone = live;
             startedAt = DateTime.UtcNow;
+            lastProgress = Time.realtimeSinceStartupAsDouble;
             utterance = Guid.NewGuid().ToString("N");
             preview = new CancellationTokenSource();
             Interim = "";
@@ -88,8 +107,16 @@ namespace Yining
         public void Poll()
         {
             if (!recording || !microphone) return;
-            int position = Microphone.GetPosition(device);
-            if (position <= captured) return;
+            int position = CurrentPosition();
+            if (position <= captured)
+            {
+                // Silence advances the recording cursor too. A frozen cursor is
+                // a device failure, not a reason to drop a quiet utterance.
+                if (Time.realtimeSinceStartupAsDouble - lastProgress > 1.5)
+                    throw new AgentException("麥克風未收到訊號 · 按 F4 切換裝置");
+                return;
+            }
+            lastProgress = Time.realtimeSinceStartupAsDouble;
             captured = position;
             int offset = position - samples.Length / recording.channels;
             if (offset >= 0 && recording.GetData(samples, offset))
@@ -99,6 +126,26 @@ namespace Yining
                 Level = Mathf.Max(peak, Level * .86f);
             }
             Poll(position);
+        }
+
+        int CurrentPosition()
+        {
+            try { return Microphone.GetPosition(device); }
+            catch (Exception error) when (error is ArgumentException or UnityException) { return 0; }
+        }
+
+        void Release(AudioClip clip)
+        {
+            try { if (microphone) Microphone.End(device); }
+            catch (Exception error) when (error is ArgumentException or UnityException)
+            {
+                Debug.LogWarning($"YINING_ASR device_end={error.GetType().Name}");
+            }
+            finally
+            {
+                microphone = false;
+                if (clip) UnityEngine.Object.Destroy(clip);
+            }
         }
 
         // Decode growing prefixes. Never enqueue a backlog or submit a partial to the Agent.
@@ -120,8 +167,8 @@ namespace Yining
                 string text = await Decode(wav, utterance, true, deadline.Token);
                 if (!token.IsCancellationRequested && text.Length > 0) Interim = text;
             }
-            catch (Exception e) when (e is OperationCanceledException || e is AgentException ||
-                                      e is HttpRequestException || e is ArgumentException)
+            catch (Exception e) when (e is OperationCanceledException or AgentException or
+                                      HttpRequestException or ArgumentException or IOException or UnityException)
             {
                 // Silent prefixes and interrupted previews do not fail the final pass.
             }
@@ -147,29 +194,20 @@ namespace Yining
             recording = null;
             var start = startedAt;
             int rate = clip.frequency;
-            int frames = microphone ? Mathf.Max(captured, Microphone.GetPosition(device)) : clip.samples;
+            int frames = microphone ? Mathf.Max(captured, CurrentPosition()) : clip.samples;
             Debug.Log($"YINING_ASR final frames={frames} rate={rate}");
             byte[] wav;
             try
             {
-                if (frames <= 0) throw new AgentException("沒有錄到聲音，請重試");
+                if (frames <= 0) throw new AgentException("沒有錄到聲音 · 按 F4 切換麥克風");
                 wav = EncodeWav(clip, frames);
             }
             finally
             {
-                if (microphone) Microphone.End(device);
-                UnityEngine.Object.Destroy(clip);
+                Release(clip);
             }
 
-            string text;
-            try
-            {
-                text = await Decode(wav, utterance, false, token);
-            }
-            catch (HttpRequestException)
-            {
-                throw new AgentException("無法連接本機語音辨識，請稍後重試。");
-            }
+            string text = await DecodeFinal(wav, utterance, token);
             if (text.Length == 0)
                 throw new AgentException("沒聽清楚 · 按 F4 切換麥克風");
             return new ASRResult
@@ -177,6 +215,22 @@ namespace Yining
                 Text = text, Locale = "zh-TW", StartUtc = start,
                 EndUtc = start.AddSeconds((double)frames / rate)
             };
+        }
+
+        static async Task<string> DecodeFinal(byte[] wav, string id, CancellationToken token)
+        {
+            // Retry the same captured audio once, never the player's turn.
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                token.ThrowIfCancellationRequested();
+                try { return await Decode(wav, id, false, token); }
+                catch (Exception error) when (error is HttpRequestException or IOException)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (attempt == 0) await Task.Delay(120, token);
+                }
+            }
+            throw new AgentException("無法連接本機語音辨識，請稍後重試。");
         }
 
         private static async Task<string> Decode(byte[] wav, string utterance, bool partial, CancellationToken token)
@@ -208,8 +262,7 @@ namespace Yining
             StopPreview();
             Interim = "";
             if (!recording) return;
-            if (microphone) Microphone.End(device);
-            UnityEngine.Object.Destroy(recording);
+            Release(recording);
             recording = null;
         }
 

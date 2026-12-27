@@ -274,6 +274,7 @@ namespace Yining
             listenText = listen.GetComponentInChildren<Text>();
             stop = Btn(bar, "打斷", 314, 0, 108, Ink, () =>
             {
+                if (client.ReplayVoice()) return;
                 if (client.State == DialogueState.Review) input.text = "";
                 client.CancelTurn();
             });
@@ -861,8 +862,9 @@ namespace Yining
             if (review && previousReview && !TextFocused && !Modal && Keyboard.current?.enterKey.wasPressedThisFrame == true)
                 Submit();
             previousReview = review;
-            stop.gameObject.SetActive(client.Busy || review);
-            stopText.text = review ? "取消" : "打斷";
+            bool replay = client.CanReplayVoice;
+            stop.gameObject.SetActive(client.Busy || review || replay);
+            stopText.text = replay ? "重播" : review ? "取消" : "打斷";
             message.anchoredPosition = new Vector2(stop.gameObject.activeSelf ? 35 : 94, 0);
             speechBox.gameObject.SetActive(review || client.Busy || (!failed && client.Subtitle != ""));
             if (hardware && Modal != latched) SetPanelPose();

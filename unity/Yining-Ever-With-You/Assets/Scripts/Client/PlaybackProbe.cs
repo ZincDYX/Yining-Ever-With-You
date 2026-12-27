@@ -745,6 +745,9 @@ namespace Yining
             Require(enter.Result && client.Date.phase == "playing", "enter date");
             yield return new WaitForSecondsRealtime(4);
             while (client.Busy) yield return null;
+            var actor = FullVoice ? client.Character : null;
+            var lips = actor ? actor.GetComponent<YiningLipSyncController>() : null;
+            var face = actor ? actor.GetComponent<YiningExpressionController>() : null;
             int index = 0;
             foreach (var raw in lines)
             {
@@ -788,13 +791,45 @@ namespace Yining
                 }
                 bool revoke = text.StartsWith("!hide ");
                 if (revoke) text = text.Substring(6);
+                bool fromClip = text == "!asr";
+                if (fromClip)
+                {
+                    Require(FullVoice, "ASR probe requires --local-voice");
+                    client.BindSpeech(new ClipInput(), new LocalSpeech());
+                    Require(client.BeginListening(), "start ASR");
+                    double until = Time.realtimeSinceStartupAsDouble + 6;
+                    while (client.PartialTranscript.Length == 0 && Time.realtimeSinceStartupAsDouble < until)
+                        yield return null;
+                    int partialLength = client.PartialTranscript.Length;
+                    client.EndListening();
+                    while (client.Busy) yield return null;
+                    Require(client.State == DialogueState.Review && client.Transcript.Length > 0 &&
+                            client.Error == "", "ASR final " + client.Error);
+                    text = client.Transcript;
+                    Debug.Log($"COURSE_ASR partialChars={partialLength} finalChars={text.Length}");
+                }
                 bool lamp = client.LampOn;
+                var info = new CourseTurn { index = ++index, lampBefore = lamp,
+                    source = fromClip ? "asr" : "text", transcript = fromClip ? text : "" };
                 double start = Time.realtimeSinceStartupAsDouble;
-                Require(client.Submit(text), "submit");
-                bool blocked = !client.Submit(text);
+                Require(fromClip ? client.SubmitReviewed(text, client.World.VoiceLockedTarget) :
+                    client.Submit(text), "submit");
+                info.blocked = !client.Submit(text);
                 GameObject removed = null;
                 while (client.Busy)
                 {
+                    float elapsed = (float)(Time.realtimeSinceStartupAsDouble - start);
+                    if (info.firstSubtitleSeconds < 0 && client.Subtitle.Length > 0)
+                        info.firstSubtitleSeconds = elapsed;
+                    if (actor && actor.Voice && actor.Voice.isPlaying && actor.Voice.timeSamples > 0)
+                    {
+                        if (info.firstPlaybackSeconds < 0) info.firstPlaybackSeconds = elapsed;
+                        if (lips && lips.Weight > .1f)
+                        {
+                            info.voicedFrames++;
+                            if (face && face.Delivery != null) info.expressiveFrames++;
+                        }
+                    }
                     if (revoke && !removed && client.State == DialogueState.Acting &&
                         client.LastTargetId == "lamp_01")
                     {
@@ -804,13 +839,18 @@ namespace Yining
                     yield return null;
                 }
                 if (removed) removed.SetActive(true);
-                double seconds = Time.realtimeSinceStartupAsDouble - start;
-                var info = new CourseTurn {
-                    index = ++index, turn = client.LastTurnId, seconds = (float)seconds,
-                    state = client.State.ToString(), blocked = blocked, removed = removed != null,
-                    lampBefore = lamp, lampAfter = client.LampOn, text = client.Subtitle,
-                    error = client.Error, target = client.LastTargetId, status = client.LastActionStatus
-                };
+                info.seconds = (float)(Time.realtimeSinceStartupAsDouble - start);
+                info.turn = client.LastTurnId;
+                info.state = client.State.ToString();
+                info.removed = removed != null;
+                info.lampAfter = client.LampOn;
+                info.text = client.Subtitle;
+                info.error = client.Error;
+                info.target = client.LastTargetId;
+                info.status = client.LastActionStatus;
+                info.subtitleOnly = client.SubtitleOnly;
+                if (info.firstSubtitleSeconds < 0 && !string.IsNullOrEmpty(info.text))
+                    info.firstSubtitleSeconds = info.seconds;
                 Debug.Log("COURSE_TURN " + JsonUtility.ToJson(info));
                 if (index == 1 || info.status != "" || info.error != "")
                     Capture("step-" + index);
@@ -825,10 +865,10 @@ namespace Yining
         [Serializable]
         sealed class CourseTurn
         {
-            public int index;
-            public float seconds;
-            public bool blocked, removed, lampBefore, lampAfter;
-            public string turn, state, text, error, target, status;
+            public int index, voicedFrames, expressiveFrames;
+            public float seconds, firstPlaybackSeconds = -1, firstSubtitleSeconds = -1;
+            public bool blocked, removed, lampBefore, lampAfter, subtitleOnly;
+            public string turn, state, text, error, target, status, source, transcript;
         }
 
         IEnumerator Exercise()

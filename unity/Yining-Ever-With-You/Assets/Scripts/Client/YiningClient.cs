@@ -24,6 +24,8 @@ namespace Yining
         CancellationTokenSource lifetime, turn;
         IRecognitionProvider asr;
         ISpeechPlaybackProvider speech;
+        (string turn, string line, SpeechStyle style, Presentation completion, Heard heard) failedVoice;
+        bool replaying;
         string sessionId;
         bool inFlight, editing, awaitingResult;
         double listenStart;
@@ -44,6 +46,8 @@ namespace Yining
         public string Error { get; private set; } = "";
         public bool SubtitleOnly { get; private set; }
         public bool VoiceUnavailable => SubtitleOnly && !subtitles;
+        internal bool CanReplayVoice => VoiceUnavailable && !Busy && State == DialogueState.Idle &&
+            failedVoice.turn == LastTurnId && failedVoice.line == Subtitle && !string.IsNullOrWhiteSpace(Subtitle);
         public string Transcript { get; private set; } = "";
         public string LastActionStatus { get; private set; } = "";
         public string LastTargetId { get; private set; } = "";
@@ -101,7 +105,11 @@ namespace Yining
                 if (!rig.TryGetComponent(out whItems))
                     whItems = rig.gameObject.AddComponent<WHRoomInteraction>();
             }
-            if (world) world.Companion = Room;
+            if (world)
+            {
+                world.Companion = Room;
+                world.Hands = whItems;
+            }
         }
 
         /// <summary>仅在空闲时更换本地 Agent 或存档，同时创建独立会话。</summary>
@@ -122,6 +130,7 @@ namespace Yining
         void ClearView()
         {
             Interrupted = false;
+            failedVoice = default;
             world?.ClearVoiceContext();
             sessionId = Guid.NewGuid().ToString("N");
             if (LastTurnId != "" || State == DialogueState.Review) Subtitle = "";
@@ -144,7 +153,12 @@ namespace Yining
             ? $"{mic.Device}  {new string('▮', Mathf.Clamp(Mathf.CeilToInt(mic.Level * 60), 0, 8))}  · 鬆開 V 或點結束"
             : "說完鬆開 V 或點結束";
 
-        public string NextMicrophone() => !Busy && asr is LocalRecognition mic ? mic.CycleDevice() : "";
+        public string NextMicrophone()
+        {
+            if (Busy || asr is not LocalRecognition mic) return "";
+            if (State == DialogueState.Recovery) Error = "";
+            return mic.CycleDevice();
+        }
 
         public bool BeginListening()
         {
@@ -181,7 +195,17 @@ namespace Yining
                 pageSeconds += Mathf.Min(.1f, Time.unscaledDeltaTime);
                 if (pageSeconds >= .8f) readPages |= 1 << (page - 1);
             }
-            if (State == DialogueState.Listening && asr is IRecognitionPreview preview) preview.Poll();
+            if (State == DialogueState.Listening && asr is IRecognitionPreview preview)
+            {
+                try { preview.Poll(); }
+                catch (Exception error) when (error is AgentException or ArgumentException or UnityException)
+                {
+                    // Finalize the last captured samples on device removal.
+                    // EndListening only opens review and never submits the draft.
+                    Debug.LogWarning($"YINING_ASR capture={error.GetType().Name}");
+                    EndListening();
+                }
+            }
             if (State == DialogueState.Listening && Time.realtimeSinceStartupAsDouble > listenStart + 20)
             {
                 EndListening();
@@ -207,7 +231,8 @@ namespace Yining
                     if (string.IsNullOrWhiteSpace(result?.Text)) throw new AgentException("辨識失敗，請重試");
                 }
                 catch (Exception error) when (!token.IsCancellationRequested &&
-                    (error is OperationCanceledException or HttpRequestException or AgentException) &&
+                    (error is OperationCanceledException or HttpRequestException or AgentException or
+                        System.IO.IOException or ArgumentException or UnityException) &&
                     asr is IRecognitionPreview preview &&
                     !string.IsNullOrWhiteSpace(preview.Interim))
                 {
@@ -347,6 +372,7 @@ namespace Yining
             };
             world.ClearVoiceContext();
             LastTurnId = request.turn_id;
+            failedVoice = default;
             Transcript = LastActionStatus = LastTargetId = Error = DebugInfo = Provider = "";
             SubtitleOnly = false;
             LastInitiative = "";
@@ -584,9 +610,14 @@ namespace Yining
             {
                 await PlayTurn(request, token);
             }
-            catch (Exception error) when (!token.IsCancellationRequested && !Ambient &&
-                (State == DialogueState.Speaking || State == DialogueState.Acting))
+            catch (Exception error) when (!token.IsCancellationRequested)
             {
+                // If the last local transport attempt failed, release only this
+                // turn's pending/acting lock. A completed turn is immutable.
+                if (whTurnId != request.turn_id && Provider?.StartsWith("fallback:", StringComparison.Ordinal) != true)
+                    await AbandonPendingTurn(request);
+                token.ThrowIfCancellationRequested();
+                if (Ambient || State is not (DialogueState.Speaking or DialogueState.Acting)) throw;
                 // A lost suffix, action receipt or calendar refresh must not
                 // restore the original command and invite a second execution.
                 Error = LastActionStatus != "" ? "動作結果未能同步 · 請勿重送" :
@@ -594,6 +625,40 @@ namespace Yining
                     "回覆未能完整同步 · 請勿重送";
                 Debug.LogWarning($"YINING_DELIVERY interrupted={error.GetType().Name} phase={State}");
             }
+        }
+
+        async Task AbandonPendingTurn(TurnRequest request)
+        {
+            if (!this || lifetime.IsCancellationRequested) return;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(1));
+            try { await bridge.Cancel(request.turn_id, request.profile_id, request.session_id, deadline.Token); }
+            catch (Exception error)
+            {
+                Debug.LogWarning($"YINING_TURN release={error.GetType().Name}");
+            }
+        }
+
+        async Task<ActionResult> PrepareFirstAction(PlannedAction action, CancellationToken token)
+        {
+            // A handover, missing tracking or a paused pose blend can stall
+            // Room.Update. Don't seize an occupied arm or leave the Agent acting.
+            double start = Time.realtimeSinceStartupAsDouble;
+            ActionResult Blocked(bool timeout) => new ActionResult
+            {
+                action_id = action.action_id, world_revision = world.Revision,
+                status = timeout ? "timed_out" : "failed",
+                reason_code = timeout ? "timeout" : "busy",
+                duration_ms = (int)((Time.realtimeSinceStartupAsDouble - start) * 1000)
+            };
+            if (world.CanObserveWithFullHands(action)) return null;
+            if (TravelLocked || HandlingItem) return Blocked(false);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(4));
+            try { await Room.PrepareAction(deadline.Token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { return Blocked(true); }
+            token.ThrowIfCancellationRequested();
+            return TravelLocked || HandlingItem ? Blocked(false) : null;
         }
 
         async Task PlayTurn(TurnRequest request, CancellationToken token)
@@ -608,6 +673,7 @@ namespace Yining
                 return;
             }
             TurnPlan plan = null;
+            ActionResult blockedAction = null;
             string opening = "";
             int delivered = 0;
             bool acknowledge = false, complete = false;
@@ -633,7 +699,8 @@ namespace Yining
                 if (!ValidateReply(request, plan, token)) return;
                 if (opening.Length == 0)
                 {
-                    if (plan.actions.Length > 0 && Room) await Room.PrepareAction(token);
+                    if (plan.actions.Length > 0 && Room)
+                        blockedAction = await PrepareFirstAction(plan.actions[0], token);
                     else Room?.Intent(plan);
                     if (Ambient)
                     {
@@ -645,25 +712,42 @@ namespace Yining
                         }
                     }
                     if (plan.initiative == "offer") Offered?.Invoke();
-                    DirectReply(plan);
+                    if (blockedAction == null) DirectReply(plan);
                 }
 
-                if (string.IsNullOrEmpty(plan.speech_before))
+                if (blockedAction != null)
                 {
-                    if (plan.gesture != "none") character.PlayGesture(plan.gesture);
-                    await Task.Delay(1150, token);
+                    // Mark the unplayed line as cut and report the real result.
+                    acknowledge = !string.IsNullOrEmpty(plan.speech_before);
+                }
+                else if (string.IsNullOrEmpty(plan.speech_before))
+                {
+                    if (plan.gesture != "none" && character.PlayGesture(plan.gesture))
+                        await Task.Delay(1150, token);
                 }
                 else
                 {
                     acknowledge = true;
                     string remaining = plan.speech_before.Substring(opening.Length);
-                    if (remaining.Length > 0)
+                    if (remaining.Length > 0 && !VoiceUnavailable)
                         await Speak(remaining, plan.speech_style, token, opening.Length == 0 ? plan.gesture : null,
                             opening.Length == 0 ? plan.expression : null);
                     complete = !token.IsCancellationRequested && (!SubtitleOnly || subtitles);
                     if (complete)
                         delivered = System.Text.Encoding.UTF32.GetByteCount(plan.speech_before) / 4;
                     if (opening.Length > 0) Subtitle = plan.speech_before;
+                    if (VoiceUnavailable && !token.IsCancellationRequested)
+                    {
+                        // Only a validated final plan can upgrade a cut opening.
+                        // Keep the original receipt IDs even if a later replay also fails.
+                        var completion = request.world.senses == null ? null : new Presentation
+                        {
+                            profile_id = request.profile_id, session_id = request.session_id,
+                            turn_id = request.turn_id, complete = true,
+                            characters = System.Text.Encoding.UTF32.GetByteCount(plan.speech_before) / 4
+                        };
+                        failedVoice = (request.turn_id, plan.speech_before, plan.speech_style, completion, null);
+                    }
                 }
             }
             finally
@@ -673,7 +757,7 @@ namespace Yining
                 {
                     var receipt = new Presentation
                     {
-                        profile_id = profile, session_id = sessionId, turn_id = request.turn_id,
+                        profile_id = request.profile_id, session_id = request.session_id, turn_id = request.turn_id,
                         complete = complete, characters = delivered
                     };
                     try { await bridge.Presented(receipt, lifetime.Token); }
@@ -686,7 +770,7 @@ namespace Yining
                 token.ThrowIfCancellationRequested();
                 State = DialogueState.Acting;
                 LastTargetId = action.target_id;
-                var result = await world.ExecuteAsync(action, revision, token);
+                var result = blockedAction ?? await world.ExecuteAsync(action, revision, token);
                 result.profile_id = request.profile_id;
                 result.turn_id = request.turn_id;
                 result.session_id = request.session_id;
@@ -704,25 +788,24 @@ namespace Yining
                 {
                     ack = await bridge.Report(result, lifetime.Token);
                 }
-                catch (HttpRequestException) when (!lifetime.IsCancellationRequested)
-                {
-                    ack = await bridge.Report(result, lifetime.Token);
-                }
                 finally
                 {
                     awaitingResult = false;
+                    if (token.IsCancellationRequested) await AbandonPendingTurn(request);
                 }
                 token.ThrowIfCancellationRequested();
                 string line = ActionDelivery(result, ack);
                 if (ack.reconciled) break;
                 await Speak(line, plan.speech_style, token);
                 if (result.status != "succeeded") break;
-                if (!SubtitleOnly && Date != null && plan.actions.Length == 1 && action.type == "inspect" &&
+                if (Date != null && plan.actions.Length == 1 && action.type == "inspect" &&
                     !string.IsNullOrWhiteSpace(line))
                 {
                     // Playback completion means the line was presented, not that anyone understood it.
-                    await bridge.Heard(new Heard { profile_id = profile, session_id = sessionId,
-                        turn_id = request.turn_id, action_id = action.action_id }, token);
+                    var heard = new Heard { profile_id = request.profile_id, session_id = request.session_id,
+                        turn_id = request.turn_id, action_id = action.action_id };
+                    if (!SubtitleOnly) await bridge.Heard(heard, token);
+                    else if (VoiceUnavailable) failedVoice.heard = heard;
                 }
             }
             if (Date != null) Date = await bridge.ReadDate(profile, token);
@@ -750,10 +833,45 @@ namespace Yining
             _ => "啊，剛才那下沒能完成。"
         };
 
+        // A replay only renders the last approved, still-visible subtitle.
+        // It cannot resubmit the input, reapply an action or advance the story.
+        internal bool ReplayVoice()
+        {
+            if (!CanReplayVoice || !isActiveAndEnabled) return false;
+            var failed = failedVoice;
+            SubtitleOnly = false;
+            _ = Run(async token =>
+            {
+                replaying = true;
+                try
+                {
+                    await Speak(failed.line, failed.style, token);
+                    token.ThrowIfCancellationRequested();
+                    if (LastTurnId != failed.turn || Subtitle != failed.line) return;
+                    if (VoiceUnavailable)
+                    {
+                        failedVoice = failed;
+                        return;
+                    }
+                    // Record only the newly completed playback. The input and
+                    // all scene actions have already been processed.
+                    if (failed.completion != null) await bridge.Presented(failed.completion, lifetime.Token);
+                    else if (failed.heard != null) await bridge.Heard(failed.heard, lifetime.Token);
+                }
+                catch (Exception error) when (!token.IsCancellationRequested)
+                {
+                    Error = "重播未能完整同步 · 請勿重送";
+                    Debug.LogWarning($"YINING_REPLAY sync={error.GetType().Name}");
+                }
+                finally { replaying = false; }
+            });
+            return true;
+        }
+
         async Task Speak(string text, SpeechStyle style, CancellationToken token, string gesture = null,
             ExpressionPlan face = null)
         {
-            bool gesturePlayed = false;
+            bool gesturePlayed = false, started = false, ended = false;
 
             void PlayReplyGesture()
             {
@@ -762,7 +880,7 @@ namespace Yining
                 if (face != null && style?.tone != "still")
                     character.SetExpression(face.preset, face.weight, face.transition_seconds);
                 if (!string.IsNullOrWhiteSpace(text))
-                    character.BeginDelivery(style?.tone, text.Length, !SubtitleOnly);
+                    character.BeginDelivery(style?.tone ?? "gentle", text.Length, started);
                 if (!string.IsNullOrEmpty(gesture) && gesture != "none") character.PlayGesture(gesture);
             }
 
@@ -773,6 +891,9 @@ namespace Yining
             }
 
             State = DialogueState.Speaking;
+            // A failed pre-action line must not mask a successful scene reply.
+            SubtitleOnly = false;
+            failedVoice = default;
             if (style?.tone == "still") character.PrepareStill();
             Subtitle = text;
             if (subtitles)
@@ -797,9 +918,24 @@ namespace Yining
 
             void OnPlayback(SpeechPlaybackEvent playbackEvent)
             {
-                if (playbackEvent.SpeechId == request.SpeechId &&
-                    playbackEvent.Status == "started")
+                if (playbackEvent.SpeechId != request.SpeechId || playbackEvent.TurnId != request.TurnId) return;
+                if (playbackEvent.Status == "started")
+                {
+                    started = true;
                     PlayReplyGesture();
+                    if (speech is IVisemeProvider provider &&
+                        provider.TryGetCues(request.SpeechId, out var cues) &&
+                        character.TryGetComponent<YiningLipSyncController>(out var lips))
+                        lips.BeginVisemes(request.SpeechId, cues);
+                }
+                else if (playbackEvent.Status == "ended" && started) ended = true;
+            }
+
+            async Task PlayOnce(CancellationToken ct)
+            {
+                await speech.PlayAsync(request, character.Voice, ct);
+                ct.ThrowIfCancellationRequested();
+                if (!ended) throw new System.IO.InvalidDataException("Incomplete playback");
             }
 
             speech.Playback += OnPlayback;
@@ -814,9 +950,9 @@ namespace Yining
                 timeout.CancelAfter(TimeSpan.FromSeconds(cpuVoice ? 240 : 30));
                 try
                 {
-                    await speech.PlayAsync(request, character.Voice, timeout.Token);
+                    await PlayOnce(timeout.Token);
                 }
-                catch (Exception error) when (!gesturePlayed && !timeout.IsCancellationRequested &&
+                catch (Exception error) when (!started && !timeout.IsCancellationRequested &&
                     (error is HttpRequestException || error is System.IO.IOException ||
                      error is System.IO.InvalidDataException || error is OperationCanceledException))
                 {
@@ -824,7 +960,7 @@ namespace Yining
                     Debug.LogWarning($"YINING_SPEECH retry={error.GetType().Name}");
                     speech.Stop();
                     await Task.Delay(150, timeout.Token);
-                    await speech.PlayAsync(request, character.Voice, timeout.Token);
+                    await PlayOnce(timeout.Token);
                 }
             }
             catch (Exception error) when (!token.IsCancellationRequested)
@@ -833,12 +969,16 @@ namespace Yining
                 Debug.LogWarning($"YINING_SPEECH fallback={error.GetType().Name} provider={speech.Label}");
                 speech.Stop();
                 SubtitleOnly = true;
+                failedVoice = (request.TurnId, text, style, null, null);
                 PlayReplyGesture();
             }
             finally
             {
                 speech.Playback -= OnPlayback;
-                if (character && !SubtitleOnly) character.ReleaseDelivery(!token.IsCancellationRequested);
+                // A cut after playback started must release the face, even if
+                // this segment degraded to subtitles. Do not end a newer line.
+                if (character && started && LastTurnId == request.TurnId)
+                    character.ReleaseDelivery(ended && !token.IsCancellationRequested);
             }
 
             token.ThrowIfCancellationRequested();
@@ -847,7 +987,7 @@ namespace Yining
         public void CancelTurn()
         {
             world?.ClearVoiceContext();
-            bool cancelAgent = inFlight && !whLocalTurn && LastTurnId != whTurnId && !awaitingResult &&
+            bool cancelAgent = inFlight && !replaying && !whLocalTurn && LastTurnId != whTurnId && !awaitingResult &&
                 turn?.IsCancellationRequested == false && State != DialogueState.Recognizing && LastTurnId != "";
             if (State == DialogueState.Speaking) Interrupted = true;
             turn?.Cancel();
@@ -856,7 +996,7 @@ namespace Yining
             if (character)
             {
                 character.ReleaseDelivery();
-                if (!HandlingItem || State == DialogueState.Acting)
+                if (!HandlingItem)
                 {
                     character.CancelGesture();
                     character.ClearPoint();

@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.AI;
+using Holder = Yining.WHRoomInteraction.Holder;
 
 namespace Yining
 {
@@ -15,7 +16,7 @@ namespace Yining
         [SerializeField] YiningCharacterController character;
         [SerializeField, Min(.1f)] float tabletopRadius = 1.4f;
         readonly Dictionary<string, RoomItem> registry = new();
-        readonly Dictionary<string, (bool available, bool active, Vector3 position, Quaternion rotation)> previous = new();
+        readonly Dictionary<string, (bool available, bool active, Holder holder, Vector3 position, Quaternion rotation)> previous = new();
         const double SelectionLifetimeSeconds = 8;
         const double VoiceLockLifetimeSeconds = 30;
 
@@ -31,6 +32,7 @@ namespace Yining
         bool executing;
         bool facePlayerAfterAction;
         internal RoomCompanion Companion { get; set; }
+        internal WHRoomInteraction Hands { get; set; }
         Vector3 ActorPosition => Companion && Companion.enabled ? Companion.Position : character.transform.position;
 
         void Update()
@@ -184,13 +186,22 @@ namespace Yining
             return item && item.Available && Find(item.Id) == item ? item : null;
         }
 
+        // Once carried, a prop moves continuously with the player or wrist.
+        // Track custody rather than tiny pose changes as a discrete world edit.
+        // Capture and execution still use the actual current target coordinates.
+        static (bool, bool, Holder, Vector3, Quaternion) ItemState(
+            bool available, bool active, Holder holder, Vector3 position, Quaternion rotation) =>
+            holder == Holder.None ? (available, active, holder, position, rotation) :
+                (available, active, holder, Vector3.zero, Quaternion.identity);
+
         void Refresh()
         {
             foreach (var pair in registry)
             {
                 RoomItem item = pair.Value;
                 Transform anchor = item ? item.LookPoint : null;
-                var current = (item && item.Available, item && item.Active,
+                var holder = Hands && Hands.ItemId == pair.Key ? Hands.Owner : Holder.None;
+                var current = ItemState(item && item.Available, item && item.Active, holder,
                     anchor ? anchor.position : Vector3.zero, item ? item.transform.rotation : Quaternion.identity);
                 if (previous.TryGetValue(pair.Key, out var last) && !last.Equals(current)) Revision++;
                 previous[pair.Key] = current;
@@ -267,13 +278,20 @@ namespace Yining
         public WorldSnapshot CaptureForTurn()
         {
             WorldSnapshot snapshot = Capture();
+            if (Hands && (Hands.TravelLocked || Hands.ControlsBody))
+            {
+                // Report only physically available actions. Looking at a nearby
+                // prop does not require dropping a cup or disturbing the grasp.
+                snapshot.capabilities = Carrying ? new[] { "look_at", "inspect" } : Array.Empty<string>();
+                return snapshot;
+            }
             if (!character || executing) return snapshot;
             var nav = character.GetComponent<YiningNavigationController>();
             if (!nav || !nav.isActiveAndEnabled || nav.IsMoving) return snapshot;
             var capabilities = new List<string>(snapshot.capabilities);
             foreach (var record in snapshot.objects)
             {
-                if (record.reachable || !record.visible) continue;
+                if (record.reachable || !record.visible || (Hands && record.id == Hands.ItemId)) continue;
                 RoomItem item = Find(record.id);
                 if (!item || !item.Available || record.id.Length > 71 || capabilities.Count >= 32) continue;
                 if (WhStand(item, out Vector3 stand))
@@ -409,6 +427,11 @@ namespace Yining
             }
         }
 
+        bool Carrying => Hands && Hands.Holding && !Hands.TravelLocked && Hands.Owner == Holder.Yining;
+
+        internal bool CanObserveWithFullHands(PlannedAction action) =>
+            character && Carrying && (action.type is "look_at" or "inspect") && Reachable(Find(action.target_id));
+
         public async Task<ActionResult> ExecuteAsync(PlannedAction action, int revision, CancellationToken token)
         {
             double start = Time.realtimeSinceStartupAsDouble;
@@ -426,7 +449,9 @@ namespace Yining
             }
             token.ThrowIfCancellationRequested();
             RoomItem item = Find(action.target_id);
-            if (executing || (character && character.IsReaching)) return Finish("failed", "busy");
+            bool observing = CanObserveWithFullHands(action);
+            bool occupied = (character && character.IsReaching) || (Hands && (Hands.TravelLocked || Hands.ControlsBody));
+            if (executing || (occupied && !observing)) return Finish("failed", "busy");
             if (!item) return Finish("failed", "unknown_target");
             if (!item.Supports(action.type)) return Finish("failed", "unsupported_action");
             if (!item.Available) return Finish("failed", "unavailable");
@@ -441,7 +466,7 @@ namespace Yining
             executing = true;
             try
             {
-                character.CancelGesture();
+                if (!observing) character.CancelGesture();
                 if (!Reachable(item))
                 {
                     facePlayerAfterAction = true;
@@ -457,7 +482,7 @@ namespace Yining
                 bool point = action.type == "point_at";
                 if (point && !character.PointAt(item.LookPoint)) return Finish("failed", "ik_unavailable");
                 // A look can be accompanied by an optional gesture, never by moving the prop.
-                if (action.type == "inspect" && item.Supports("point_at")) character.PointAt(item.LookPoint);
+                if (!observing && action.type == "inspect" && item.Supports("point_at")) character.PointAt(item.LookPoint);
                 double stable = -1;
                 //等待实际到位后再保持一小段展示时间，超时绝不生成成功观察。
                 while (true)
@@ -491,7 +516,7 @@ namespace Yining
             {
                 if (character)
                 {
-                    character.ClearPoint();
+                    if (!observing) character.ClearPoint();
                     character.LookAtPlayer();
                 }
                 executing = false;

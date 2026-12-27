@@ -52,13 +52,34 @@ namespace Yining
             Send<DateView>("POST", "/v1/dates", command, token);
 
         public Task Presented(Presentation body, CancellationToken token) =>
-            Send<object>("POST", "/v1/presentation", body, token);
+            Deliver<object>("/v1/presentation", body, token);
 
         public Task Heard(Heard body, CancellationToken token) =>
-            Send<object>("POST", "/v1/dates/heard", body, token);
+            Deliver<object>("/v1/dates/heard", body, token);
 
         public Task<TurnPlan> Turn(TurnRequest request, CancellationToken token) =>
-            Send<TurnPlan>("POST", "/v1/turns", request, token);
+            Deliver<TurnPlan>("/v1/turns", request, token);
+
+        // Only endpoints whose server records the original turn/action identity
+        // are eligible. Do not replay edits, calendar transitions or a new turn.
+        Task<T> Deliver<T>(string path, object body, CancellationToken token) where T : class =>
+            RecoverTransport(ct => Send<T>("POST", path, body, ct), token);
+
+        static async Task<T> RecoverTransport<T>(Func<CancellationToken, Task<T>> send,
+            CancellationToken token, Func<bool> started = null, Func<CancellationToken, Task<T>> recover = null)
+        {
+            try { return await send(token); }
+            catch (Exception ex) when (!token.IsCancellationRequested && started?.Invoke() != true &&
+                                       ex is HttpRequestException or IOException or OperationCanceledException)
+            {
+                // A response can be lost after commit. Keep both IDs, the world
+                // snapshot and observations unchanged so the server can replay it.
+                using var recovery = CancellationTokenSource.CreateLinkedTokenSource(token);
+                recovery.CancelAfter(TimeSpan.FromSeconds(3));
+                await Task.Delay(120, recovery.Token);
+                return await (recover ?? send)(recovery.Token);
+            }
+        }
 
         // An older service or classic flow may need a slow local model even
         // when the room has senses. Query once per bridge, before the first turn.
@@ -97,8 +118,23 @@ namespace Yining
 
         // A plain JSON reply remains a single plan. A streamed reply carries
         // one approved opening, then the same plan with an optional suffix.
-        public async Task<TurnPlan> SpokenTurn(TurnRequest body, Func<TurnPlan, Task> opening,
-                                               CancellationToken token)
+        public Task<TurnPlan> SpokenTurn(TurnRequest body, Func<TurnPlan, Task> opening,
+                                         CancellationToken token)
+        {
+            bool started = false;
+            Task Present(TurnPlan plan)
+            {
+                started = true;
+                return opening(plan);
+            }
+            // Recover as a single committed plan. Never include local playback
+            // in the network retry deadline or replay an already heard prefix.
+            return RecoverTransport(ct => RequestSpokenTurn(body, Present, ct), token, () => started,
+                ct => Send<TurnPlan>("POST", "/v1/turns", body, ct));
+        }
+
+        async Task<TurnPlan> RequestSpokenTurn(TurnRequest body, Func<TurnPlan, Task> opening,
+                                                CancellationToken token)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/turns");
             request.Headers.Accept.ParseAdd("application/x-ndjson");
@@ -154,6 +190,7 @@ namespace Yining
         {
             var line = await input.ReadLineAsync();
             token.ThrowIfCancellationRequested();
+            if (line == null) throw new EndOfStreamException("Missing response frame");
             if (string.IsNullOrEmpty(line) || line.Length > 65536)
                 throw new AgentException("回應不完整");
             return JsonUtility.FromJson<TurnPlan>(line) ?? throw new AgentException("Agent 回傳空資料");
@@ -172,7 +209,7 @@ namespace Yining
         }
 
         public Task<ActionReceipt> Report(ActionResult result, CancellationToken token) =>
-            Send<ActionReceipt>("POST", "/v1/actions/results", result, token);
+            Deliver<ActionReceipt>("/v1/actions/results", result, token);
 
         public Task Cancel(string turn, string profile, string session, CancellationToken token) =>
             Send<object>("POST", "/v1/turns/" + Escape(turn) + "/cancel",

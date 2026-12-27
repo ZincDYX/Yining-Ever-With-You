@@ -53,7 +53,6 @@ namespace Yining
 
         public float WeightFor(ExpressionPreset preset)
         {
-            if (timeline != null) return Vowel == preset ? Weight : 0;
             for (int i = 0; i < blend.Length; i++) if (preset == Vowels[i]) return Weight * blend[i];
             return 0;
         }
@@ -71,6 +70,9 @@ namespace Yining
         // Explicit phoneme cues from a provider always take precedence.
         void ShapeFromVoice(float amplitude)
         {
+            // Silence has no formants. Release the last shape with the energy
+            // envelope instead of forming a spurious "ou" in every short pause.
+            if (amplitude <= .01f) return;
             voice.GetSpectrumData(spectrum, 0, FFTWindow.Hanning);
             float low = Band(190, 520), middle = Band(520, 1050);
             float back = Band(1050, 1750), front = Band(1750, 3400);
@@ -92,7 +94,6 @@ namespace Yining
                 blend[i] = Mathf.Lerp(blend[i], target, alpha);
                 if (blend[i] > peak) { peak = blend[i]; Vowel = Vowels[i]; }
             }
-            Accent = Mathf.Lerp(Accent, amplitude, 1 - Mathf.Exp(-10 * Time.unscaledDeltaTime));
         }
         AudioSource voice;
         VisemeCue[] timeline;
@@ -173,6 +174,14 @@ namespace Yining
                     _ => ExpressionPreset.neutral
                 };
                 desired = Vowel == ExpressionPreset.neutral ? 0 : cue.Weight;
+                // Keep cue timing tied to the actual playback cursor. Cross-fade
+                // neighbouring vowels rather than snapping all five VRM weights.
+                if (desired > 0)
+                {
+                    float alpha = 1 - Mathf.Exp(-55 * Time.unscaledDeltaTime);
+                    for (int i = 0; i < blend.Length; i++)
+                        blend[i] = Mathf.Lerp(blend[i], Vowels[i] == Vowel ? 1 : 0, alpha);
+                }
             }
             else
             {
@@ -180,6 +189,7 @@ namespace Yining
                 desired = Mathf.Clamp01(gain * (Rms(samples) - noiseFloor));
                 ShapeFromVoice(desired);
             }
+            Accent = Mathf.Lerp(Accent, desired, 1 - Mathf.Exp(-10 * Time.unscaledDeltaTime));
             Weight = Mathf.Lerp(Weight, desired, 1 - Mathf.Exp(-2f * smoothing * Time.unscaledDeltaTime));
         }
 

@@ -50,11 +50,14 @@ namespace Yining
         // This beat runs while the voice warms up. No delay or silence is added to the audio.
         public void PrepareStill()
         {
+            // A streamed suffix can start inside the previous line's hold.
+            // Keep the same gaze throughout the gap instead of flashing warm.
+            float now = Time.unscaledTime;
+            if (Delivery != "still" || now > releaseAt) coldStart = now;
             Delivery = "still";
             anticipating = true;
             speech = null;
-            coldStart = Time.unscaledTime;
-            releaseAt = coldStart + 31;
+            releaseAt = now + 31;
         }
 
         public void BeginDelivery(string tone, AudioSource source, int letters)

@@ -17,6 +17,96 @@ namespace Yining.Tests
         const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
         static Type RuntimeType(string name) => Type.GetType("Yining." + name + ", Assembly-CSharp", true);
 
+        [Test]
+        public void HeldPoseDoesNotInvalidateUnrelatedPlansButCustodyAndAvailabilityDo()
+        {
+            var state = RuntimeType("DemoWorld").GetMethod("ItemState", BindingFlags.NonPublic | BindingFlags.Static);
+            var owner = RuntimeType("WHRoomInteraction+Holder");
+            object At(string who, float offset, bool available = true, bool active = false) =>
+                state.Invoke(null, new object[] { available, active, Enum.Parse(owner, who),
+                    new Vector3(offset, 1, 0), Quaternion.Euler(0, offset, 0) });
+            Assert.AreEqual(At("Player", 0), At("Player", .2f));
+            Assert.AreEqual(At("Yining", 0), At("Yining", .2f));
+            Assert.AreNotEqual(At("Player", 0), At("Yining", 0));
+            Assert.AreNotEqual(At("Yining", 0), At("None", 0));
+            Assert.AreNotEqual(At("Player", 0), At("Player", 0, false));
+            Assert.AreNotEqual(At("Player", 0), At("Player", 0, true, true));
+            Assert.AreNotEqual(At("None", 0), At("None", .2f));
+        }
+
+        [TestCase(0, 0, 16000)]
+        [TestCase(8000, 48000, 16000)]
+        [TestCase(44100, 48000, 44100)]
+        [TestCase(48000, 48000, 48000)]
+        [TestCase(8000, 8000, 8000)]
+        public void CaptureRateIsSupportedByBothDriverAndDecoder(int min, int max, int expected)
+        {
+            var rate = RuntimeType("LocalRecognition").GetMethod("CaptureRate", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.AreEqual(expected, rate.Invoke(null, new object[] { min, max }));
+        }
+
+        [Test]
+        public void UnsupportedCaptureRateDoesNotStartAnUndecodableRecording()
+        {
+            var rate = RuntimeType("LocalRecognition").GetMethod("CaptureRate", BindingFlags.Static | BindingFlags.NonPublic);
+            var error = Assert.Throws<TargetInvocationException>(() => rate.Invoke(null, new object[] { 96000, 96000 }));
+            Assert.AreEqual("AgentException", error.InnerException.GetType().Name);
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator TransportRecoveryDoesNotRepeatAnOpeningOrCancelledTurn()
+        {
+            var method = RuntimeType("AgentBridge").GetMethod("RecoverTransport",
+                BindingFlags.Static | BindingFlags.NonPublic).MakeGenericMethod(typeof(int));
+            int original = 0, recovery = 0;
+            Func<CancellationToken, Task<int>> send = _ =>
+            {
+                original++;
+                return Task.FromException<int>(new IOException("lost response"));
+            };
+            Func<CancellationToken, Task<int>> replay = _ => Task.FromResult(++recovery);
+            Task<int> Request(bool spoken, CancellationToken token) => (Task<int>)method.Invoke(null,
+                new object[] { send, token, (Func<bool>)(() => spoken), replay });
+            var first = Request(false, CancellationToken.None);
+            while (!first.IsCompleted) yield return null;
+            Assert.AreEqual(1, first.Result);
+            var spoken = Request(true, CancellationToken.None);
+            while (!spoken.IsCompleted) yield return null;
+            Assert.IsInstanceOf<IOException>(spoken.Exception?.InnerException);
+            using var cancel = new CancellationTokenSource();
+            var interrupted = Request(false, cancel.Token);
+            cancel.Cancel();
+            while (!interrupted.IsCompleted) yield return null;
+            Assert.IsTrue(interrupted.IsCanceled);
+            Assert.AreEqual(3, original);
+            Assert.AreEqual(1, recovery);
+        }
+
+        [Test]
+        public void ReplayIsBoundToTheVisibleTurnAndCannotRestoreAnOlderActionLine()
+        {
+            var host = new GameObject("Voice recovery test");
+            host.SetActive(false);
+            try
+            {
+                var type = RuntimeType("YiningClient");
+                var client = host.AddComponent(type);
+                var failed = type.GetField("failedVoice", Hidden);
+                failed.SetValue(client, Activator.CreateInstance(failed.FieldType, "t1", "你好", null, null, null));
+                type.GetProperty("SubtitleOnly").SetValue(client, true);
+                type.GetProperty("Subtitle").SetValue(client, "你好");
+                type.GetProperty("LastTurnId").SetValue(client, "t1");
+                bool CanPlay() => (bool)type.GetProperty("CanReplayVoice", Hidden).GetValue(client);
+                Assert.IsTrue(CanPlay());
+                type.GetProperty("Subtitle").SetValue(client, "操作失敗");
+                Assert.IsFalse(CanPlay());
+                type.GetProperty("Subtitle").SetValue(client, "你好");
+                type.GetProperty("LastTurnId").SetValue(client, "t2");
+                Assert.IsFalse(CanPlay());
+            }
+            finally { UnityEngine.Object.DestroyImmediate(host); }
+        }
+
         [TestCase("failed", "unavailable", "沒能完成")]
         [TestCase("failed", "unknown_target", "找不到")]
         [TestCase("timed_out", "timeout", "沒趕上")]
