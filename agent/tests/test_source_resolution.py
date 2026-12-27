@@ -194,3 +194,24 @@ def test_decline_veto_precedes_a_present_tense_action_even_without_memory(action
                             spoken="好，我不動。", verdict=speech)
         assert not frames[-1]["actions"]
         assert not tr["action_authorized"] and not tr.get("receipt_only")
+
+
+@pytest.mark.parametrize("source, permission, authorized, allow", [
+    ("text", "choose", True, True),
+    ("asr", "choose", True, True),
+    ("text", "choose", False, False),
+    ("text", "decline", True, False),
+    ("text", "recall", True, False),
+    ("text", "character", True, False),
+    ("asr", "unknown", True, False),
+])
+def test_channel_is_authoritative_without_granting_sensor_testimony(source, permission, authorized, allow):
+    with app() as (client, model):
+        ask(client, model, "我最常喝烏龍茶。", facts=[("我", "飲品", "烏龍茶", "add", "", "drink")])
+        model.secondary = dict(action=authorized, preference_request=permission)
+        tr, frames, _ = ask(client, model, "照我的習慣選一杯給我看。", source=source, who="sensor",
+                            action="recommend", grounded="memory", spoken="烏龍茶。", recall=True, refs=["e0"])
+        assert not tr["fact_results"] and not tr["story_event"]
+        assert bool(frames[-1]["actions"]) == allow
+        if allow:
+            assert frames[-1]["actions"][0]["target_id"] == "tea_oolong"

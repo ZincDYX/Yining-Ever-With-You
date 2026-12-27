@@ -19,7 +19,10 @@ function Get-YiningNumber {
     param($Body, [string]$Name, [double]$Minimum, [double]$Maximum)
     $value = $Body.$Name
     if ($null -eq $value) { return 1.0 }
-    if (($value -isnot [double] -and $value -isnot [int] -and $value -isnot [long]) -or
+    # Windows PowerShell can parse JSON fractions as Decimal, including 1.0.
+    # Only accept JSON numbers. Casting strings or booleans would hide bad requests.
+    if (($value -isnot [double] -and $value -isnot [decimal] -and
+         $value -isnot [int] -and $value -isnot [long]) -or
         $value -lt $Minimum -or $value -gt $Maximum -or [double]::IsNaN($value)) {
         throw "invalid_option"
     }

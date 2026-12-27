@@ -112,7 +112,17 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
             pass
         if isinstance(review, ReviewStream):
             await review.discard_partial()
-        return await invoke()
+        try:
+            return await invoke()
+        except (BrokenPipeError, ConnectionResetError, httpx.NetworkError, httpx.RemoteProtocolError):
+            # A cancelled stream can leave a half-closed pooled connection.
+            # Only recover the affected model call, inside its original deadline.
+            if retry_trace is None or not retry_trace.get(stage + "_timeout_retry"):
+                raise
+            if isinstance(review, ReviewStream):
+                await review.discard_partial()
+            retry_trace[stage + "_reconnect"] = True
+            return await invoke()
 
     return await asyncio.wait_for(bounded(), budget)
 
@@ -432,7 +442,13 @@ class InputLane:
             decision = semantic.Decision(embodied=True, episode=True, mind=decision.mind)
         retain(confirmed, self.book, decision)
         gaps = ("unbound", "ambiguous", "unconfirmed")
-        incomplete = (verdict.has_omission(self.reader["player"]) or trace.get("invalid_claims")
+        # The overall confidence covers the entire interpretation, including
+        # ambiguous details. A fact-only read has its own confidence and a new
+        # independent owner/citation check. Never relax the original threshold.
+        uncertain_facts = ("confidence" in trace["claims"] and read.confidence < .88
+                           and read.who in ("self", "other") and self.req.input.source in ("text", "asr")
+                           and not read.recall and not semantic.AMBIGUOUS.search(self.reader["player"]))
+        incomplete = (uncertain_facts or verdict.has_omission(self.reader["player"]) or trace.get("invalid_claims")
                       or any(s in gaps for s in trace["claims"]))
         retryable = self.notes and self.reader["player"] and not trace.get("reading_retry_field")
         if retryable and incomplete:
@@ -616,6 +632,27 @@ async def reviewed_event(model, judge, packet, line, eligible, trace):
         valid = False
     trace["feeling_verified"] = valid
     return line.model_copy(update=dict(movement="stay", gaze="player")) if valid else None
+
+
+async def isolated_admission(core, judge, req, packet, correction, book, read, decision, scope, trace, old):
+    """After a verified evidence gap, neither generator nor critic sees the disputed premise."""
+    async def check(candidate):
+        return await audit(judge, adjudication.ADMISSION, candidate, adjudication.Admission,
+                           trace, "stance_review_ms")
+
+    async with ReviewStream({"speech"}, check) as review:
+        line = await perform(core.provider, correction, trace, review)
+        if (line.refs or line.task or line.move != "speak" or not 2 <= len(line.speech) <= 36
+                or checked_references(line, read, book, packet, scope)
+                or norm(line.speech) in (norm(old.speech), norm(packet["player"]))
+                or working.repeated(line.speech, correction["previous"])):
+            raise ValueError("review_unsupported")
+        vote = await review.resolve(line)
+    if not vote.accepts(line.speech):
+        raise ValueError("review_unsupported")
+    trace.update(abstention_verified=True, admission_verified=True)
+    safe = line.model_copy(update=dict(gesture="none", gaze="player", movement="stay"))
+    return commit_performance(req, packet, book, input_only(decision), safe, None, trace)
 
 
 async def check_abstention(judge, text, line, eligible, trace):
@@ -812,8 +849,9 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 trace["assessment"] = "incoherent_delivery"
             if draft and (read.event != bound.event or trace.get("affect_recovered")
                           or trace.get("assessment") or not decision.mind):
+                # This is the first performance for the confirmed interpretation.
+                # It retains the same single correction as a staged performance.
                 trace["consistency"] = "rebind"
-                trace["repairs"] = 1
                 line, verdict, ticket = await reviewed_line(core, judge, base, trace, reading)
             return await deliver(core, judge, req, packet, base, book, read, decision, line,
                                  verdict, ticket, reading, trace)
@@ -958,6 +996,14 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
         if read.recall and not correction["evidence"] and not ambient:
             perspective.limit_recall(correction, hide_premise=trace.get("unsupported_premise", False))
             trace["evidence_free_repair"] = True
+            if (trace.get("unsupported_premise") and not scope.clarify and not scope.required
+                    and not read.select and not read.facts and not read.link and read.event == "none"
+                    and read.action == read.plan[0] == "none" and not decision.action
+                    and not decision.event and not decision.accepted and not decision.links
+                    and line and not line.refs and not line.task and verdict and not verdict.answers
+                    and not verdict.execution and verdict.request == "none"):
+                return await isolated_admission(core, judge, req, packet, correction, book, read,
+                                                decision, scope, trace, line)
         if scope.clarify:
             correction.update(continuity={}, recent=[], earlier=[], evidence={}, avoid_phrasing=[],
                               revision="有同名或歸屬不明。只問對方指的是哪一位或哪件物品。不要提供候選值、不要猜，refs=[]。")

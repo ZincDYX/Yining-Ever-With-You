@@ -372,3 +372,27 @@ def test_a_stalled_actor_discards_its_own_partial_draft():
         trace, frames, _ = ask(client, model, "今天過得怎麼樣？", spoken="今天挺好的。")
         assert calls == 2 and trace["response_timeout_retry"]
         assert not trace["error"] and frames[-1]["speech_before"] == "今天挺好的。"
+
+
+def test_timeout_then_stale_connection_restarts_only_interpretation():
+    with app() as (client, model):
+        events = model.events
+        attempts = 0
+
+        async def generate(job):
+            nonlocal attempts
+            if job["messages"][0]["content"].startswith(episodes.READ):
+                attempts += 1
+                if attempts < 3:
+                    yield '{"event":"betrayal",'
+                    if attempts == 1:
+                        raise httpx.ReadTimeout("stalled")
+                    raise BrokenPipeError()
+            async for piece in events(job):
+                yield piece
+
+        model.events = generate
+        trace, frames, _ = ask(client, model, "我的筆袋叫小舟。", facts=[("我", "筆袋名字", "小舟", "add", "")])
+        assert attempts == 3 and trace["interpretation_reconnect"]
+        assert not trace["error"] and not trace["story_event"]
+        assert trace["fact_results"] == ["ADD"] and not frames[-1]["actions"]

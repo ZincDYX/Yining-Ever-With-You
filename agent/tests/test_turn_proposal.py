@@ -141,3 +141,50 @@ def test_rejected_event_cannot_persist_as_trust_or_actor_goal(event):
         bound = model.actor_input["confirmed_decision"]
         assert bound["event"] == "none" and not bound["emotion"] and not bound["goal"]
         assert frames[-1]["speech_before"] != update["delivery"]["speech"]
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_invented_premise_cannot_reach_admission_actor_or_judge(valid):
+    with app() as (client, model):
+        old = "那次展覽，我想不起來了。"
+        answer = "我有點拿不準。"
+        model.stance = dict(stance="abstention", quote=old, answerable=False,
+                            assumed_context="那次展覽")
+        original = model._complete
+        reviews = []
+
+        async def check(job):
+            if job["messages"][0]["content"].startswith(episodes.BOUNDARY + adjudication.ADMISSION):
+                view = json.loads(job["messages"][-1]["content"])
+                reviews.append(view)
+                return json.dumps(dict(quote=answer, uncertainty_only=True, fact_free=valid))
+            return await original(job)
+
+        model._complete = check
+        tr, frames, _ = ask(client, model, "我們當時看展覽的門票是多少？", who="question",
+                            grounded="unknown", recall=True, spoken=answer, update={**plain(old), "reliability": 1})
+        assert reviews == [{"speech": answer}]
+        assert not {"player_profile", "confirmed_decision", "玩家剛說", "state", "scene"} & model.actor_input.keys()
+        assert not frames[-1]["actions"] and not frames[-1]["memory_refs"]
+        assert bool(tr["error"]) != valid
+        assert (frames[-1]["speech_before"] == answer) == valid
+
+
+@pytest.mark.parametrize("second_confidence, saved", [(.99, True), (.49, False)])
+def test_uncertain_interpretation_requires_new_fact_read_and_source_review(second_confidence, saved):
+    with app() as (client, model):
+        original = model._complete
+        claims = [["我", "筆袋顏色", "淺綠色", "add", "", "attribute"]]
+        model.secondary = dict(subjects={"0": "我"}, spans={"0": "我的筆袋是淺綠色"})
+
+        async def reread(job):
+            if job["messages"][0]["content"].startswith(episodes.READ):
+                data = json.loads(job["messages"][-1]["content"])
+                if "invalid" in data:
+                    return json.dumps(dict(who="self", new_facts=claims, confidence=second_confidence))
+            return await original(job)
+
+        model._complete = reread
+        trace, _, _ = ask(client, model, "我的筆袋是淺綠色。", facts=claims, update={"confidence": .53})
+        assert trace["coverage_retry"] and bool(trace.get("coverage_recovered")) == saved
+        assert bool(trace["fact_results"]) == saved

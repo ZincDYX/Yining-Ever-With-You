@@ -112,6 +112,11 @@ def limit_recall(correction, *, hide_premise=False):
 def actor(packet):
     """Only this view can generate utterances. Do not put instructions into history."""
     current = packet["player"]
+    if packet.get("objective", {}).get("hide_premise"):
+        # The player's profile, the current goal and the original question may
+        # all repeat unverified context. Build from an allowlist, not a copy.
+        return {"玩家詢問一段無法確認的經歷": True, "evidence": {},
+                "objective": {"answerable": False}, "revision": packet["revision"]}
     room = dict(packet["scene"])
     if not room["senses"].get("room"):
         room.pop("layout", None)
@@ -140,9 +145,7 @@ def actor(packet):
     if "objective" in packet:
         result["revision"] = packet["revision"]
         result["objective"] = packet["objective"]
-    if current and packet.get("objective", {}).get("hide_premise"):
-        result["玩家詢問一段無法確認的經歷"] = True
-    elif current:
+    if current:
         result["玩家剛說"] = current
     else:
         result["玩家未說話"] = True

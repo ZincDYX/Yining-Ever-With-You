@@ -173,7 +173,7 @@ READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + """
 先讀 player。confidence 為對解讀的把握 (0 到 1)，明確陳述高於 0.95。不可挪用對未來是否成真的信心。
 若是玩家本人提出分手、承認不忠、承諾、失約或道歉，who 用 self，事件依本次言語行為分類。link 須為既有的 e 代號或空字串。
 第三人的習慣資訊用 other，兩位同名但身分不同的人必須分開建立，不能當成更正或澄清。原文主詞必須包含身分和人名，不能用玩家自己代替，不能將身分塞進屬性。
-who 是 self/other/question/unclear/hypothetical/sensor。玩家直接問你的物品時 who=question，即使主人是以寧。普通生活陳述、改名、提問都用 event=none。
+who 是 self/other/question/unclear/hypothetical/sensor。sensor 僅限 source 為 point、gaze 或 ambient。文字與語音請求即使涉及房內物品也用 self 或 question。玩家直接問你的物品時 who=question，即使主人是以寧。普通生活陳述、改名、提問都用 event=none。
 new_facts 只讀 player 這一句，提取本輪新增的具體愛好、人物、物件屬性、命名、狀態或變化。沒有就填 []。禁止把 evidence 或 recent 抄進 new_facts。每條都是有下列六鍵的 JSON 物件。
 {"subject":"原文主體","attribute":"穩定屬性","value":"原文值","operation":"add","previous":"","domain":"attribute"}
 domain 必填。玩家持久偏好從 drink/music/book 選一個，其餘生活資訊一律 attribute。previous 只填被更新的 e 編號。
@@ -531,6 +531,18 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
     if not sensor and read.event in SIGNIFICANT and not decision.event:
         decision.mind = None
         trace["assessment"] = "unconfirmed_event"
+    # Transport identifies the input channel. A model classifying a direct
+    # utterance as a sensor must never turn it into a gesture, a fact or a
+    # relationship event. Only recover the request role for a separately
+    # approved, single-purpose command. Target and receipt checks still apply.
+    command_role = read.who in ("self", "question")
+    if (read.who == "sensor" and req.input.source in ("text", "asr")
+            and verdict.action and read.confidence >= .9 and not read.facts
+            and read.event == verdict.event == "none" and not read.link
+            and verdict.preference_request not in ("decline", "recall", "character")
+            and (read.action != "recommend" or verdict.preference_request == "choose")):
+        command_role = True
+        trace["request_source"] = req.input.source
     if req.input.source in ("point", "gaze"):
         decision.action = focused_action(req, read, verdict, now)
     elif verdict.action and read.action != "none" and read.confidence >= .85:
@@ -543,7 +555,7 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
         elif not sensor and read.action == "recommend":
             # A question is not testimony. Asking for a recommendation still
             # requires independent authorization, matching speech and one live prop.
-            if read.who in ("self", "question") and semantic.direct_request(text):
+            if command_role and semantic.direct_request(text):
                 decision.reason = "recommend"
         elif not sensor and read.action in ("lamp_on", "lamp_off"):
             # A command and a factual assertion have different admission rules.
@@ -553,7 +565,7 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
                           if obj.visible and obj.active != (read.action == "lamp_on")
                           and obj.id in CATALOG and "toggle" in CATALOG[obj.id].actions
                           and allowed(req, Intent(type="toggle", target_id=obj.id))]
-            if (read.who in ("self", "question") and read.confidence >= .9
+            if (command_role and read.confidence >= .9
                     and text and semantic.direct_request(text) and not semantic.INSTRUCTION.search(text)
                     and len(candidates) == 1 and read.target == candidates[0].id):
                 decision.action = Intent(type="toggle", target_id=candidates[0].id)
