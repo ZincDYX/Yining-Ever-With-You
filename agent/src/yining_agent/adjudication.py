@@ -424,12 +424,12 @@ proposal 單獨核對玩家是否直接邀請以寧未來一起參與某項明�
 唯一例外是同一句逗號後省略了相同的主詞。逐項獨立確認兩個分句確實是同一人、前句明寫主人、緊接的後句只有該人的動作或屬性。此時 citations 仍填含值的後句編號，另填 antecedents（該事實索引對應前句編號），兩者都只填 source_units 中的 u 字串，禁止填另一項事實的索引。subjects 填前句主人，玩家本人也要列入 direct。不要把主人和另一人的值拼接。換人、指代不明、轉述、否定、假設、引用一律不核准。不要同時填 spans。值前置而主人在後時才用 spans 填連續原文。
 temporary 依原話獨立核對時效，只有明確短期選擇才以從 0 開始的索引字串為鍵，值逐字複製同時包含時效限定與選擇值的連續原句。長期偏好或更正不填。
 retractions 僅列玩家明說舊說法本來就錯的索引。"""
-INPUT_CHECKS = """coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
+COMMON_CHECKS = """coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
 不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。
 preference_request 與候選動作分開判斷。玩家原話的第一人稱指玩家，第二人稱才是以寧。串接的多句要一起讀，前句指定喜好歸屬，後句可以再要求實物操作。只看玩家原話，只在要求依玩家本人的喜好選出或指出眼前實物（含問句）時填 choose。詢問以寧自己喜歡、想介紹或想展示什麼填 character，不需要玩家記憶。即使 candidate.action 寫成 look_at 或 point_at 而應該否決該具體動作，仍要獨立判斷有沒有選物請求。逐句檢查有沒有後續動作請求。只查記憶且沒有動作要求才填 recall。查詢後又要求選物或指示，整體填 choose。明確否定、撤回、假設、引用、轉述、僅將來執行填 decline。其餘 unknown。
 mind 檢查情緒和計畫符合情境、猜測未當成事實。action 獨立核對玩家此刻的請求是否符合 candidate.action、target 和 objects 可用動作。共同查看對應 inspect。切換電源時，candidate.action 使用物件的 power_intent，實際執行對應 actions 的 toggle。原話明確要求且目標與方向都正確才授權。prior_outcomes 是先前的執行結果，只有 succeeded 表示完成；重新請求仍以本輪 player 及 objects 的實際狀態核對。即使沒有關係事件或還沒完成，符合就填 true。依個人偏好選擇或指示物件時，請求所授權的是 recommend 本身。即使是問句，candidate.action=recommend 與請求一致就填 action=true，target 應留空，物件由系統對照已核准的引用決定。"""
 
-INPUT_CHECKS += CONTINUATION_PROMPT
+INPUT_CHECKS = COMMON_CHECKS + CONTINUATION_PROMPT
 INPUT = INPUT_POLICY + INDEXED_HEADER + EVENT_CHECKS + INDEXED_CLAIMS + INPUT_CHECKS
 
 LIFE_REVIEW = """

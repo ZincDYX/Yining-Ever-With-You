@@ -9,7 +9,7 @@ import httpx
 from pydantic import ValidationError
 
 from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, resolution, semantic, working
-from . import answer_parts, life_history, oral, reactions, reading_recovery, recall, version_review
+from . import answer_parts, life_history, occurrence_review, oral, reactions, reading_recovery, recall, version_review
 from .adjudication import InputAudit, SpeechAudit
 from .contracts import CATALOG, Proposal, TurnRequest
 from .dialogue import check_pending, elapsed
@@ -333,7 +333,7 @@ def receipt_performance(req, decision, trace, choice=None):
 async def audit(judge, message, view, schema, trace, timer):
     started = perf_counter()
     system = episodes.BOUNDARY + message
-    critical = schema in (InputAudit, version_review.ChangeAudit, SpeechAudit, PassiveCheck, oral.Audit)
+    critical = issubclass(schema, (InputAudit, SpeechAudit))
     # Source recovery already has a separate, less privileged question-only pass.
     # Do not multiply that fallback by transport and schema retries.
     source_check = schema in (source_scope.SourceScope, source_scope.QuestionScope)
@@ -399,11 +399,15 @@ def input_check(judge, packet, trace, overlap=None):
         instruction = adjudication.INPUT
         schema = InputAudit
         view = perspective.input_review(packet, candidate)
-        if (trace.get("input_staged") and reactions.enabled() and not packet.get("verify_sentence")
-                and not packet.get("verify_split") and version_review.eligible(candidate, packet)):
+        primary = (trace.get("input_staged") and reactions.enabled() and not packet.get("verify_sentence")
+                   and not packet.get("verify_split") and not packet.get("citation_errors"))
+        if primary and version_review.eligible(candidate, packet):
             schema = version_review.ChangeAudit
             instruction = version_review.PROMPT
             view["source_units"] = {}
+        elif primary and occurrence_review.coordinates(view):
+            schema = occurrence_review.OccurrenceAudit
+            instruction = occurrence_review.PROMPT
         if "feedback" in packet["continuity"]:
             instruction += episodes.CONVERSATION_SPACE
             view["dialogue"] = perspective.dialogue(packet["recent"])
@@ -614,7 +618,13 @@ class InputLane:
             trace["invitation"] = episodes.conversation_space(verdict, self.reader["recent"])
         # A blind binding vote has already resolved (or vetoed) the entire
         # pair. Do not replace its evidence with the initial split spans.
-        return verdict if report else corroborate(verdict, source)
+        result = verdict if report else corroborate(verdict, source)
+        if isinstance(result, occurrence_review.OccurrenceAudit):
+            if not result._report or not result.approved:
+                trace["report_binding"] = "rejected"
+                return result.model_copy(update={"approved": [], "direct": []})
+            trace["report_binding"] = "confirmed"
+        return result
 
     async def understand(self, read, review, trace, confirmed, deadline, override=None, source=None):
         # The independent source reader knows about omissions before the

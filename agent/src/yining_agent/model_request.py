@@ -1,12 +1,42 @@
 """Bound one model task across transport retries and schema correction."""
 import asyncio
-from time import perf_counter
+from email.utils import parsedate_to_datetime
+from time import perf_counter, time
 
 import httpx
 
 from . import live, reactions, timing
 from .providers import GenerationLimit
 from .review_stream import ReviewStream, finish
+
+
+class RateLimited(httpx.HTTPError):
+    """Local suppression. No HTTP request was made or charged to this stage."""
+
+
+def _retry_delay(value):
+    """Retry-After is an integer delay or HTTP date. Never store the header."""
+    value = value.strip()
+    if value.isascii() and value.isdecimal() and len(value) <= 12:
+        return int(value)
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is not None:
+            return max(0., date.timestamp() - time())
+    except (ValueError, TypeError, OverflowError, OSError):
+        pass
+    return 3.
+
+
+def rate_limited(model):
+    gate = getattr(model, "_rate_gate", None)
+    if not gate:
+        return False
+    received, until = gate
+    started = timing.turn_started()
+    # A short cooldown may expire while another stage of this turn finishes.
+    # In-flight work may still succeed, but no new attempts belong to that turn.
+    return perf_counter() < until or (started is not None and started <= received)
 
 
 class RequestBudget:
@@ -68,7 +98,7 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
     job["response_format"] = {"type": "json_object"}
     window = window or RequestBudget(model)
 
-    async def invoke(watch=False):
+    async def send(watch):
         if review is not None:
             pieces = model.events(job)
             if watch:
@@ -78,6 +108,21 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
         # mid-window cancellation just requeues the identical prompt behind
         # the first one. The outer deadline still bounds the entire review.
         return await model._complete(job)
+
+    async def invoke(watch=False):
+        if rate_limited(model):
+            raise RateLimited("model_rate_limited")
+        try:
+            return await send(watch)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 429:
+                now = perf_counter()
+                delay = _retry_delay(exc.response.headers.get("Retry-After", ""))
+                # Parallel requests can return out of order. A later short
+                # delay cannot shorten an earlier instruction to back off.
+                _, previous = getattr(model, "_rate_gate", (0., 0.))
+                model._rate_gate = now, max(previous, now + delay)
+            raise
 
     async def bounded():
         window.take()

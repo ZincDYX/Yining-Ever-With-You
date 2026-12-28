@@ -26,7 +26,7 @@ FLAGS = (
 )
 CLIENT = ("recognition_ms", "queue_ms", "reaction_ms", "subtitle_ms", "playback_ms", "complete_ms")
 ERRORS = frozenset({
-    "http_400", "http_401", "http_403", "http_404", "http_422", "http_429",
+    "http_400", "http_401", "http_403", "http_404", "http_422", "http_429", "RateLimited",
     "http_500", "http_502", "http_503", "http_504", "timeout", "ConnectError",
     "invalid_reading", "invalid_judgment", "ValidationError", "invalid_content",
     "incomplete_response", "unavailable_action", "wrong_speaker", "untrusted_speech",

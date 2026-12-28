@@ -23,6 +23,12 @@ _turn = ContextVar("model_calls", default=None)
 _request = ContextVar("model_request", default=None)
 
 
+def turn_started():
+    """Sibling calls share a monotonic origin, including deferred reviews."""
+    current = _turn.get()
+    return current[1] if current else None
+
+
 @contextmanager
 def collect(trace):
     """Sibling tasks share counters. A completed trace never retains mutable task state."""

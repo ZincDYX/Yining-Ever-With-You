@@ -3,7 +3,7 @@ from typing import Literal
 
 from pydantic import Field, StrictInt, ValidationInfo, model_validator
 
-from .adjudication import EVENT_CHECKS, INPUT_CHECKS, INPUT_POLICY, InputAudit
+from .adjudication import COMMON_CHECKS, EVENT_CHECKS, INPUT_POLICY, InputAudit
 from .contracts import Data
 from .memory.anchors import folded, locate
 from .memory.facts import Claim
@@ -22,7 +22,7 @@ INSTRUCTION = """
 """
 
 
-PROMPT = INPUT_POLICY + INSTRUCTION + EVENT_CHECKS + INPUT_CHECKS
+PROMPT = INPUT_POLICY + INSTRUCTION + EVENT_CHECKS + COMMON_CHECKS
 
 
 def eligible(candidate, packet):

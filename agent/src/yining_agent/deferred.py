@@ -201,6 +201,9 @@ def apply(core, job, facts, metrics):
 async def recover_one(core):
     if not core.review_enabled:
         return False
+    from .model_request import rate_limited
+    if rate_limited(core.provider) or rate_limited(core.provider.reviewer):
+        return False
     store = core.store
     with store.transaction() as db:
         if not db.execute("SELECT 1 FROM mem_input_journal LIMIT 1").fetchone():
