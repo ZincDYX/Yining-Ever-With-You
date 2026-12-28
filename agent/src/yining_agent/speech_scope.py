@@ -68,10 +68,12 @@ def decode(raw, view):
         disclosure = bool(fields["disclosures"] or fields.get("continuations"))
         grounded = source_scope.SourceScope(owner="unclear", presentation="voice" if disclosure else "unspecified")
     else:
+        if not fields["questions"]:
+            return None
         scope = source_scope.SourceScope.model_validate(
             dict(fields, question="other", presentation="unspecified"), context={"player": player})
         grounded = scope.grounded(player)
-        if (not scope.questions or scope.owner != grounded.owner or scope.questions != grounded.questions
+        if (scope.owner != grounded.owner or scope.questions != grounded.questions
                 or scope.disclosures or scope.continuations or scope.owner == "character"
                 or any(kind not in ("memory", "feeling", "other") for kind, _ in scope.questions)):
             return None
