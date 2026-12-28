@@ -7,7 +7,7 @@ import pytest
 
 from test_episodes import app, ask, command, memories
 from test_turn_proposal import plain
-from yining_agent import episodes, oral, reactions
+from yining_agent import episodes, oral, reactions, speech_scope
 from yining_agent.preview import SpeechPreview
 
 
@@ -57,12 +57,19 @@ def split(client, model, *, wait_for_commit, approve=True, damaged=False, overri
 
     async def review(job):
         data = await complete(job)
-        if oral.REVIEW in job["messages"][0]["content"]:
+        if any(instruction in job["messages"][0]["content"] for instruction in (oral.REVIEW, speech_scope.SCOPE)):
             if override:
                 # The actor's changed header is already known before approval.
                 await asyncio.wait_for(tail.wait(), 1)
             reviewed.set()
-            return json.dumps(dict(json.loads(data), independent=approve, answer_spans=list(spans)))
+            vote = dict(json.loads(data), independent=approve, answer_spans=list(spans))
+            if speech_scope.SCOPE in job["messages"][0]["content"]:
+                raw = getattr(model, "source_vote", {})
+                vote.update(owner="unclear", questions=[], disclosures=[])
+                vote.update({k: v for k, v in raw.items() if k != "presentation"})
+                if raw.get("presentation") == "show":
+                    return json.dumps({"defer": True})
+            return json.dumps(vote)
         return data
 
     async def events(job):

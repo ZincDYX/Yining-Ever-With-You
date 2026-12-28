@@ -29,6 +29,12 @@ def turn_started():
     return current[1] if current else None
 
 
+def request_count():
+    """Count actual transport starts at a publication boundary, including retries."""
+    current = _turn.get()
+    return sum(stage["calls"] for stage in current[0].values()) if current else 0
+
+
 @contextmanager
 def collect(trace):
     """Sibling tasks share counters. A completed trace never retains mutable task state."""

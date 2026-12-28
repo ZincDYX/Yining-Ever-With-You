@@ -62,7 +62,8 @@ class Stage(ChatProvider):
             assert json.loads(job["messages"][-1]["content"]) == {}
             return json.dumps(dict(options=[self.line["speech"]] * 3))
         else:
-            assert system.startswith(episodes.BOUNDARY + adjudication.SPEECH)
+            from yining_agent import speech_scope
+            assert system.startswith((episodes.BOUNDARY + adjudication.SPEECH, episodes.BOUNDARY + speech_scope.SCOPE))
             audit = dict(personal="none", roles="aligned", answers=self.line["refs"], life=[])
             schema = adjudication.SpeechAudit
         if schema is adjudication.SpeechAudit and self.input.get("action") == "recommend":

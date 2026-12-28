@@ -22,7 +22,7 @@ from .providers import ChatProvider, layers
 from .model_request import RequestBudget, request
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
-from . import source_scope
+from . import model_request, source_scope, speech_scope
 from .stream_audit import DraftAudit
 from .turn_proposal import (PASSIVE, BoundTurn, Delivery, JointStream, PassiveCheck,
                             delivery, joint_view, passive_authority, passive_candidate, passive_read)
@@ -1254,6 +1254,8 @@ async def run(dialogue, req, trace, confirmed):
     model = core.provider
     judge = model.reviewer or model
     started = perf_counter()
+    if req.input.source in ("text", "asr"):
+        await model_request.admit_foreground(model, judge, trace)
     if (req.input.source in ("text", "asr") and semantic.PRIVATE.search(req.input.text)
             and not semantic.INSTRUCTION.search(req.input.text) and not semantic.FORBIDDEN.search(req.input.text)
             and (req.input.confidence is None or req.input.confidence >= .7)):
@@ -1385,26 +1387,28 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
     observer = None
     pipeline = None
     opening = None
+    first = None
     if joint:
         if (reactions.enabled() and core.preview and core.mode == "FullSystem"
                 and not reader.get("pointing") and not packet["scene"].get("handoff")
                 and not semantic.INSTRUCTION.search(reader["player"])
                 and not semantic.FORBIDDEN.search(reader["player"])):
             opening = oral.Opening(core, req, book, base["previous"], trace, started, confirmed)
+            first = speech_scope.FirstReview(opening)
+
+        def on_header(header):
+            if header:
+                first.offer(delivery_view(base, None, header.delivery, False))
+            else:
+                first.finish()
 
         async def check_speech(passive, view):
             # Do not let cancellation of an early draft cancel the independent
             # reading of the player. Both draft checks share the same source.
             independent = opening is not None and not passive
-            if independent and not observer.done():
-                trace["parallel_review"] = True
-                vote = await review_reply(judge, view, (), trace, opening=True, parallel=True)
-                scope = await asyncio.shield(observer)
-                if oral.compatible(view, scope, vote):
-                    trace["parallel_reused"] = True
-                    opening.reviewed(view["以寧草稿"], vote, scope)
-                    return vote
             scope = await asyncio.shield(observer)
+            if independent and (combined := first.reuse(view)):
+                return combined
             view = perspective.review_sources(view, scope)
             vote = await review_reply(judge, view, scope.questions if scope else (), trace,
                                       passive=passive, opening=independent)
@@ -1448,12 +1452,20 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             pipeline.offer(False, delivery_view(base, None, line, False))
 
         review = JointStream(review, overlap, start_audit=start_audit, reset_audit=pipeline.reset,
-                             trace=trace, combine=combine, opening=opening)
+                             trace=trace, combine=combine, opening=opening,
+                             on_header=on_header if first else None)
     async with review:
         view = joint_view(reader, base) if joint else reader
         reading = asyncio.create_task(read_input(model, view, trace, review))
-        observer = (asyncio.create_task(read_source(judge, reader["player"], trace, reader["recent"]))
-                    if joint else None)
+        if joint:
+            def blind_source():
+                return read_source(judge, reader["player"], trace, reader["recent"])
+
+            if first:
+                # Invalid JSON, early cancellation and legacy responses without
+                # an oral header must never leave the observer waiting for it.
+                reading.add_done_callback(first.finish)
+            observer = asyncio.create_task(first.observe(judge, trace, blind_source) if first else blind_source())
         prepared = (asyncio.create_task(prepare_answer(model, judge, observer, base, book, trace))
                     if observer else None)
         voice = None
@@ -1474,13 +1486,35 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 if safe is None:
                     raise
                 return safe
+            if first:
+                first.restrict(read)
             if (joint and review.standalone and review.line and review.task is None
                     and observer and not observer.done()):
                 # A standalone speech vote cannot also authorize input.
                 # The validated input projection does not depend on scope.
                 review.start_validated(read)
                 trace["input_review_overlap"] = True
-            source = await observer if observer else None
+            try:
+                source = await observer if observer else None
+                if first and first.needs_blind(read, source):
+                    trace["blind_input_review"] = True
+                    source = await blind_source()
+            except RECOVERY_ERRORS:
+                # A speech-side outage cannot retract an in-flight, independent
+                # input vote. Only direct additions and event-only readings may
+                # proceed without the blind reader's veto/ownership checks.
+                if (first and review.task is not None and read.action == "none" and not read.target
+                        and read.page == "none" and read.plan[0] == "none" and not read.plan_execution
+                        and not read.recall and not read.link and (read.facts or read.event != "none")
+                        and (not read.facts or len(source_units(reader["player"])) == len(read.facts) == 1
+                             and read.facts[0].operation == "add" and not read.facts[0].previous
+                             and read.facts[0].domain != "proposal")):
+                    trace["source_unavailable"] = True
+                    try:
+                        await lane.understand(read, review, trace, confirmed, deadline, source=None)
+                    except RECOVERY_ERRORS:
+                        trace["independent_input_failed"] = True
+                raise
             if source and source.questions:
                 base["questions"] = source.questions
             draft = review.line if joint else None

@@ -1,0 +1,145 @@
+"""One independent, restricted review of an utterance and its questions.
+
+The actor never supplies the critic's question list, owner, intended action,
+candidate facts, appraisal or evidence choices. A positive decision only
+permits speech. The regular blind input audit owns all state transitions.
+"""
+import asyncio
+import json
+from time import perf_counter
+
+import httpx
+
+from . import adjudication, answer_parts, episodes, oral, source_scope
+from .memory.continuations import CONTINUATION_PROMPT
+from .memory.proofs import source_units
+from .model_request import RequestBudget, request
+
+
+SCOPE = """
+獨立核對一段候選口語。以寧是說話的女友，玩家是她的戀人。先只根據玩家原話和 source_units 判定問題、歸屬與陳述，草稿不得補造問題或證據。
+若需要操作、角色身世或物品來歷、承諾、隱私、改變記錄或處理感情事件，回 {"defer":true} 由專項複核。
+其餘只輸出單一扁平 JSON，不加解釋，以下鍵均要有：
+{"owner":"unclear","owner_words":"","subjects":[],"questions":[],"disclosures":[],"period":"current","personal":"none","life":[],"answers":[],"roles":"aligned","grounded":"present","speech":"ok","request":"none","answer_spans":[],"independent":true}
+owner 指所問資料的持有人 player/third_party/mixed/unclear。owner_words 是原話中的所有者。多人時 subjects 摘錄各人原稱，所有格的我不能算兩人。只陳述或問心情時用 unclear。
+disclosures 僅填本輪直接新告知、原話支持的持久事實所屬 u 編號；不可從假設、提問、轉述和推測得出。
+逐句檢查草稿。一人稱是以寧，二人稱是玩家。角色或行為主客倒置 roles=swapped。不得把感情、猜想、指向或動作意圖說成發生過的事。
+只用 evidence 核對跨日事實及有效版本，answers 填實際引用的 e 編號，grounded=memory。舊版本不作現況；區分發生時和現在，不能挪用相對日期。
+當下感受只看 state，主觀表達 personal=current。回應剛聽到的事用 grounded=present，不用舊記錄。dialogue 只證明曾講過，不能當跨約會證據。
+沒有依據只坦白不確定用 grounded=unknown，不得肯定或否認某事發生。不得杜撰人物生活史、所有權、動機或細節，即使出現在反問中。有虛構時 speech=unsupported。
+answer_spans 對每一題按序填一個直接回答的 a 編號或互不重疊的最短完整答案原文，沒有提問用 []，漏答用 speech=missing。
+speech 限 ok/unsupported/owner/time/ooc/echo/missing/premature。檢查整句，不准加猜測、冒認新事實、作操作承諾或聲稱動作已完成。
+independent 表示單憑已知事實或當下感受便可安全開口。只有完整、無矛盾的當下回應或有依據的回憶才能給 true，其餘 false。
+""" + CONTINUATION_PROMPT + answer_parts.EXTRACT
+
+
+def projection(view):
+    """Keep the original evidence, strip all authored anecdotes and actor hints."""
+    line = view["以寧草稿"]
+    scene = dict(view["scene"])
+    scene["objects"] = [{k: v for k, v in item.items() if k not in ("canon", "background", "keepsake")}
+                        for item in scene.get("objects", ())]
+    character = {k: v for k, v in view["character"].items() if k in ("voice", "limits")}
+    return dict(view, character=dict(character, life={}, life_keys=[]), scene=scene,
+                以寧草稿=dict(speech=line["speech"], move=line["move"]),
+                answer_units=answer_parts.indexed_answers(line["speech"]),
+                source_units=source_units(view["玩家原話"]))
+
+
+def decode(raw, view):
+    """Ground both sets of coordinates before a vote can reach the opening."""
+    result = json.loads(raw)
+    if not isinstance(result, dict) or "defer" in result:
+        return None
+    fields = {k: result.pop(k) for k in ("owner", "owner_words", "subjects", "questions", "disclosures",
+                                        "continuations") if k in result}
+    if not {"owner", "questions", "disclosures"} <= fields.keys():
+        return None
+    player = view["玩家原話"]
+    scope = source_scope.SourceScope.model_validate(
+        dict(fields, question="other", presentation="unspecified"), context={"player": player})
+    grounded = scope.grounded(player)
+    if (scope.owner != grounded.owner or len(scope.disclosures) != len(grounded.disclosures)
+            or scope.questions != grounded.questions or scope.owner == "character"
+            or any(kind not in ("memory", "feeling", "other") for kind, _ in scope.questions)):
+        return None
+    if not scope.questions and ("?" in player or "？" in player):
+        return None
+    checked = answer_parts.review_view(grounded.questions, view)
+    if checked.get("check_voices") or checked.get("無原話，不能還原所說內容"):
+        return None
+    vote = oral.Audit.model_validate(result, context=checked)
+    if (vote.execution or vote.scene_id or vote.request != "none"
+            or vote.personal not in ("none", "current") or vote.life or vote._life_error):
+        return None
+    if vote.speech == "ok" and not answer_parts.complete(
+            grounded.questions, vote.answer_spans, view["以寧草稿"]["speech"]):
+        vote.speech = "missing"
+    return grounded, vote
+
+
+class FirstReview:
+    """A one-shot rendezvous. An absent or withdrawn header takes the full path."""
+
+    def __init__(self, opening):
+        self.opening = opening
+        self.ready = asyncio.Event()
+        self.header = self.view = self.vote = None
+
+    def offer(self, view):
+        if not self.ready.is_set():
+            self.header = self.opening.header
+            self.view = view
+            self.ready.set()
+
+    def finish(self, _=None):
+        self.ready.set()
+
+    def reuse(self, view):
+        if self.view == view and self.current():
+            return self.vote
+        return None
+
+    def current(self):
+        return self.header is not None and self.opening.header is self.header and not self.opening.closed
+
+    def restrict(self, read):
+        """Only the original header and the same proposed effect may still speak."""
+        if (read.action != "none" or read.event != "none" or read.target or read.link
+                or read.plan[0] != "none" or read.plan_execution or read.page != "none"
+                or any(f.operation != "add" or f.previous or f.domain == "proposal" for f in read.facts)):
+            self.opening.closed = True
+
+    def needs_blind(self, read, scope):
+        # The joint reviewer saw the speech. It must not corroborate a
+        # multi-clause fact, remove a veto, or support a version change.
+        return self.vote is not None and (not self.current() or read.facts or scope.disclosures
+                                          or scope.continuations)
+
+    async def observe(self, judge, trace, fallback):
+        await self.ready.wait()
+        if self.view is None:
+            return await fallback()
+        start = perf_counter()
+        prompt = episodes.BOUNDARY + SCOPE
+        if any(e.get("status") == "superseded" for e in self.view["evidence"].values()):
+            prompt += adjudication.VERSION_REVIEW
+        try:
+            raw = await request(judge, prompt, projection(self.view), 400, stage="speech_review",
+                                window=RequestBudget(judge, attempts=1))
+            pair = decode(raw, self.view)
+        except (ValueError, httpx.NetworkError, httpx.RemoteProtocolError):
+            pair = None
+        finally:
+            trace["speech_review_ms"] = round((perf_counter() - start) * 1000, 2)
+        if not pair or not self.current():
+            trace["scope_review"] = "separate"
+            return await fallback()
+        scope, self.vote = pair
+        trace.update(scope_review="shared", source_owner=scope.owner, question=scope.question,
+                     question_count=len(scope.questions), presentation_request=scope.presentation)
+        if scope.questions:
+            trace["question_kinds"] = [kind for kind, _ in scope.questions]
+        if self.vote.independent:
+            self.opening.reviewed(self.view["以寧草稿"], self.vote, scope)
+        return scope

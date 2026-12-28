@@ -138,7 +138,7 @@ class JointStream(ReviewStream):
     """
 
     def __init__(self, review, overlap, *, start_audit=None, reset_audit=None, trace=None, combine=None,
-                 opening=None):
+                 opening=None, on_header=None):
         super().__init__(review.fields, review.check, aliases=review.aliases)
         self.overlap = overlap
         self.start_audit = start_audit
@@ -148,6 +148,7 @@ class JointStream(ReviewStream):
         self.standalone = False
         self.combine = combine
         self.opening = opening
+        self.on_header = on_header
 
     def _observe(self, data):
         if self.overlap and self.overlap.observe_reading(data):
@@ -168,12 +169,16 @@ class JointStream(ReviewStream):
                 self.start_audit(self.opening.header.delivery)
             if self.overlap:
                 self.overlap.ticket = self.opening.ticket
+        if self.on_header and ("independent" in row or row.get("event", "none") != "none"
+                               or row.get("action", "none") != "none"):
+            self.on_header(self.opening.header)
+            self.on_header = None
         checked = None
         if (self.task is None and ("new_facts" in row or "facts" in row)
                 # The oral projection is already under review. Starting a
                 # write audit with a guessed empty plan causes two requests
                 # when a nonempty plan arrives in the trailing fields.
-                and (not self.opening or "plan" in row)
+                and (not self.opening or "plan" in row and not self.opening.header)
                 and {"who", "event", "confidence", "recall", "appraisal", "feeling", "reliability"} <= row.keys()):
             try:
                 checked = episodes.decode(json.dumps(row), {})
