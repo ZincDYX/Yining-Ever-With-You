@@ -16,7 +16,7 @@ STEPS = (
     *(stage + "_ms" for stage in sorted(timing.STAGES) if stage.endswith("_review")),
 )
 FLAGS = (
-    "input_review_overlap", "current_scope", "state_only_repair",
+    "input_review_overlap", "current_scope", "state_only_repair", "fact_list_recovered",
     "invalid_judgment", "source_recovered", "source_unavailable", "coverage_retry",
     "coverage_recovered", "coverage_unverified", "affect_recovered", "affect_unavailable",
     "audit_reused", "preview_ready_at_approval", "obsolete_audit_cancelled", "revision_context",

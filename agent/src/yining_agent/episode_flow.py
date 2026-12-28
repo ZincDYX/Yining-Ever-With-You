@@ -118,6 +118,25 @@ async def read_input(model, packet, trace, review):
                 loc = exc.errors(include_input=False, include_context=False, include_url=False)[0]["loc"]
                 if loc and loc[0] in episodes.Reading.model_fields:
                     field = loc[0]
+                if field == "facts" and not attempt and window.available and isinstance(review, JointStream):
+                    # Do not replace a valid performance or re-roll an event
+                    # because its list of ordinary facts was omitted. Consume
+                    # the same retry budget, then run the normal input audit.
+                    try:
+                        draft = reading_recovery.without_missing_list(raw)
+                    except ValueError:
+                        pass
+                    else:
+                        facts_view = dict(packet, source_units=source_units(packet["player"]))
+                        patch = await request(model, episodes.READ + reading_recovery.FACTS_ONLY,
+                                              facts_view, 430, stage="fact_repair", window=window)
+                        try:
+                            restored = reading_recovery.restore_list(draft, patch)
+                        except ValueError:
+                            trace["reading_failed_field"] = field
+                            raise ValueError("invalid_reading") from None
+                        trace["fact_list_recovered"] = True
+                        return restored
                 if field in episodes.AFFECT_KEYS:
                     # Only a separately valid observation can survive a missing
                     # appraisal. It still goes through normal independent review.
@@ -589,7 +608,8 @@ class InputLane:
         # The independent source reader knows about omissions before the
         # authority vote completes. Overlap only extraction, never a decision.
         gap = self.missing(source, read)
-        retryable = bool(self.notes and self.reader["player"] and not trace.get("reading_retry_field"))
+        retryable = bool(self.notes and self.reader["player"] and not trace.get("reading_retry_field")
+                         and not trace.get("fact_list_recovered"))
         supplement = None
         if (gap and retryable and read.event == "none" and deadline - perf_counter() >= 1.5
                 and not pending_report(source, read, source_units(self.reader["player"]), self.reader["player"])):

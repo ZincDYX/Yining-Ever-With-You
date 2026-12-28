@@ -47,3 +47,26 @@ def supplement(read, raw):
     # Ownership may be re-read only for the supplementary facts. The caller
     # retains the original decision, including every action and emotional axis.
     return episodes.Reading.model_validate({**read.model_dump(mode="json"), **updates})
+
+
+def without_missing_list(raw):
+    """Validate the rest of a draft without accepting a missing list as empty."""
+    draft = json.loads(raw)
+    if (not isinstance(draft, dict) or draft.get("facts") is not None
+            or draft.get("new_facts") is not None):
+        raise ValueError("conflicting_claims")
+    draft.pop("new_facts", None)
+    draft["facts"] = []
+    return episodes.decode(json.dumps(draft), {})
+
+
+def restore_list(draft, raw):
+    """Recover facts only. A second pass cannot change who spoke or raise confidence."""
+    patch = json.loads(raw)
+    if not isinstance(patch, dict) or set(patch) not in (
+            {"who", "confidence", "new_facts"}, {"who", "confidence", "facts"}):
+        raise ValueError("invalid_fact_patch")
+    revised = supplement(draft, raw)
+    if revised.who != draft.who:
+        raise ValueError("changed_speaker")
+    return draft.model_copy(update=dict(facts=revised.facts, confidence=min(draft.confidence, revised.confidence)))

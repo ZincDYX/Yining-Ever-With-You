@@ -7,9 +7,52 @@ import pytest
 
 from test_episodes import app, ask, memories
 from test_turn_proposal import plain
-from yining_agent import adjudication, episode_flow, episodes
+from yining_agent import adjudication, episode_flow, episodes, reading_recovery
 from yining_agent.review_stream import ReviewStream, finish
 from yining_agent.turn_proposal import PASSIVE
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_missing_fact_list_uses_one_scoped_read_and_the_normal_authority(approved):
+    with app() as (client, model):
+        model.source_vote = dict(owner="player", presentation="unspecified", disclosures=["u0"])
+        model.secondary = dict(citations={"0": "u0"}, subjects={"0": "我"}, direct=[0])
+        seen = []
+        complete = model._complete
+
+        async def check(job):
+            system = job["messages"][0]["content"]
+            if system.endswith(reading_recovery.FACTS_ONLY):
+                seen.append("facts")
+                return json.dumps(dict(who="self", confidence=.96, new_facts=model.input["facts"]))
+            if system.startswith(episodes.JOINT):
+                seen.append("joint")
+                return json.dumps({k: v for k, v in model.input.items() if k != "facts"})
+            return await complete(job)
+
+        model._complete = check
+        phrase = "聽起來好可愛。"
+        trace, frames, _ = ask(client, model, "我養的兔子叫棉花。", approved=approved,
+                               facts=[("我", "寵物名", "棉花", "add", "")], update=plain(phrase))
+        assert seen == ["joint", "facts"] and trace.get("fact_list_recovered")
+        # An independent veto must still invalidate a performance which
+        # relied on the rejected disclosure.
+        assert (frames[-1]["speech_before"] == phrase) == approved
+        assert bool(trace.get("fact_results")) == approved
+
+
+@pytest.mark.parametrize("field,value", [
+    ("who", "other"), ("event", "breakup"), ("delivery", {}), ("new_facts", None), ("action", "inspect"),
+])
+def test_fact_patch_cannot_reroll_the_original_proposal(field, value):
+    draft = reading_recovery.without_missing_list(json.dumps(
+        dict(who="self", confidence=.9, recall=False, event="none", **plain("你繼續說。"))))
+    patch = dict(who="self", confidence=.99, new_facts=[])
+    restored = reading_recovery.restore_list(draft, json.dumps(patch))
+    assert restored.confidence == .9 and restored.event == draft.event
+    patch[field] = value
+    with pytest.raises(ValueError):
+        reading_recovery.restore_list(draft, json.dumps(patch))
 
 
 def test_question_checks_overlap_without_waiting_for_a_joint_vote():
