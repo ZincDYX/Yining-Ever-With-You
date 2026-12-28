@@ -35,8 +35,8 @@ disclosures 是 source_units 的字串鍵陣列，沒有陳述就填 []。不要
 
 
 QUESTION_ONLY = """
-請獨立辨認本輪 player 的口頭問題。只輸出 JSON，必填 question 和 questions。
-question 為 biography（問以寧的身分或個人經歷）、prop（問物件來歷）或 other。沒有要拆的問題時 questions=[]。
+請獨立辨認本輪 player 的口頭問題。只輸出 JSON，必填 questions。每一項都要有原文依據。
+額外的 question 僅在問以寧的身分或個人經歷時填 biography，問物件來歷填 prop。其餘省略。沒有要拆的問題時 questions=[]。
 """ + answer_parts.EXTRACT
 
 
@@ -119,6 +119,26 @@ def _shared_question(fields, text):
 class QuestionScope(Data):
     question: Literal["other", "biography", "prop"] = "other"
     questions: list[answer_parts.Part] = Field(max_length=6)
+
+    @model_validator(mode="before")
+    @classmethod
+    def conversational_scope(cls, data, info: ValidationInfo):
+        # A voice-only retry must never grant a capability. When all original
+        # units have their own conversational label, a redundant fine-grained
+        # top-level label adds no scope. Preserve all citation checks below.
+        if (cls is not QuestionScope or not isinstance(data, dict)
+                or data.get("question") not in ("memory", "feeling")
+                or not info.context or not info.context.get("player")):
+            return data
+        parts = data.get("questions")
+        if not isinstance(parts, list) or not parts or not all(
+                isinstance(p, (tuple, list)) and len(p) == 2 and p[0] in ("memory", "feeling")
+                and isinstance(p[1], str) for p in parts):
+            return data
+        units = source_units(info.context["player"])
+        if {p[1] for p in parts} != set(units) or data["question"] not in {p[0] for p in parts}:
+            return data
+        return dict(data, question="other")
 
     @field_validator("questions", mode="before")
     @classmethod

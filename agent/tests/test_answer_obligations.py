@@ -12,7 +12,7 @@ from yining_agent.memory import MemoryRecord, MemoryStore
 from yining_agent.memory.context import directory
 from yining_agent.memory.ledger import Assertion, apply
 from yining_agent.resolution import EvidenceScope
-from yining_agent.source_scope import SourceScope
+from yining_agent.source_scope import QuestionScope, SourceScope
 from yining_agent.turn_proposal import PASSIVE
 
 
@@ -146,3 +146,19 @@ def test_cross_session_owner_review_in_answer_order(tmp_path):
         assert not trace["error"] and trace["repairs"] == 0
         assert frames[-1]["speech_before"] == line and len(frames[-1]["memory_refs"]) == 2
         assert not frames[-1]["actions"]
+
+
+@pytest.mark.parametrize("summary", ["memory", "feeling"])
+def test_voice_only_recovery_requires_all_obligations_and_cannot_grant_ownership(summary):
+    text = "我之前住在哪儿？你现在还开心吗？"
+    parts = [["memory", "u0"], ["feeling", "u1"]]
+    data = dict(question=summary, questions=parts)
+    scope = QuestionScope.model_validate(data, context={"player": text})
+    result = SourceScope.voice_only(scope)
+    assert len(result.questions) == 2 and result.question == "other"
+    assert result.owner == "unclear" and result.presentation == "voice"
+    for rows in (parts[:1], parts + [parts[0]], [["memory", "u1"], ["feeling", "u8"]]):
+        with pytest.raises(ValueError):
+            QuestionScope.model_validate(dict(data, questions=rows), context={"player": text})
+    with pytest.raises(ValueError):
+        SourceScope.model_validate(dict(data, owner="player", presentation="show"), context={"player": text})
