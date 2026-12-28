@@ -7,12 +7,20 @@ import httpx
 import pytest
 
 from yining_agent import deferred, model_request, timing
+from yining_agent.dialogue import error_code, fallback_label
 from yining_agent.providers import ChatProvider
 from yining_agent.review_stream import ReviewStream
 
 
 def provider():
     return ChatProvider("http://127.0.0.1/v1", "fixture", output="live")
+
+
+def test_busy_status_is_consistent_without_counting_suppression_as_http():
+    blocked = error_code(model_request.RateLimited("model_rate_limited"))
+    assert blocked == "RateLimited"
+    assert fallback_label(blocked) == fallback_label("http_429") == "fallback:http_429"
+    assert fallback_label("timeout") == "fallback:timeout"
 
 
 @pytest.mark.parametrize("stream", [True, False])

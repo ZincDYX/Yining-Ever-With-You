@@ -47,6 +47,11 @@ def error_code(exc):
     return type(exc).__name__
 
 
+def fallback_label(error):
+    """Keep suppressed requests separate in traces, but share Unity's busy state."""
+    return "fallback:" + ("http_429" if error == "RateLimited" else error)
+
+
 async def await_decision(task, budget, trace):
     """Keep the original turn timeout and the Unity terminal-frame deadline."""
     signal = reactions.opening_signal()
@@ -321,7 +326,7 @@ class Dialogue:
         except (ValueError, TypeError, KeyError, IndexError, RecursionError,
                 httpx.HTTPError, OSError, asyncio.TimeoutError) as exc:
             trace["error"] = error_code(exc)
-            label = "fallback:" + trace["error"]
+            label = fallback_label(trace["error"])
             proposal = say("這次沒能確認回答的內容，請再試一次。")
             decision = semantic.Decision() if unattended else confirmed.decision or semantic.Decision()
             candidates = []
