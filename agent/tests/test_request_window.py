@@ -9,6 +9,49 @@ from yining_agent.review_stream import ReviewStream
 from test_episodes import app, ask, memories
 
 
+def test_slow_nonstreaming_vote_keeps_its_original_request():
+    provider = ChatProvider("http://127.0.0.1/v1", "fixture", output="live")
+    provider.budget = .6
+    calls = []
+
+    async def slow(job):
+        calls.append(job)
+        await asyncio.sleep(.4)
+        return "complete"
+
+    provider._complete = slow
+    trace = {}
+    result = asyncio.run(episode_flow.request(provider, "check", {}, 100, retry_trace=trace,
+                                              stage="input_review"))
+    assert result == "complete" and len(calls) == 1
+    assert not trace.get("input_review_timeout_retry")
+
+
+def test_prestarted_vote_never_reuses_a_different_projection():
+    from types import SimpleNamespace
+
+    async def run():
+        calls = []
+
+        async def check(projection):
+            calls.append(projection["value"])
+            return projection["value"]
+
+        def candidate(value):
+            return SimpleNamespace(model_dump=lambda mode: dict(value=value))
+
+        async with ReviewStream({"value"}, check) as review:
+            review.start_validated(candidate(1))
+            await asyncio.sleep(0)
+            assert calls == [1]
+            assert await review.resolve(candidate(1)) == 1
+            assert calls == [1]
+            assert await review.resolve(candidate(2)) == 2
+            assert calls == [1, 2]
+
+    asyncio.run(run())
+
+
 def test_active_stream_can_outlive_initial_silence_deadline_without_replay():
     model = ChatProvider("http://127.0.0.1/v1", "fixture", output="live")
     model.budget = .6

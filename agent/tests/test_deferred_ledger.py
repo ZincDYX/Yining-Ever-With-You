@@ -102,6 +102,18 @@ def test_older_attribute_does_not_shadow_updated_preference_even_if_label_change
         assert store.list(db, "p", history=True) == current
 
 
+@pytest.mark.parametrize("old_label,new_label", [("常住地", "住所"), ("居住区域", "家在哪里")])
+def test_later_disclosure_cannot_split_a_predecessor_by_paraphrasing(store, old_label, new_label):
+    first = replace(SOURCE, turn_id="first", text="我原来住在北区")
+    later = replace(SOURCE, turn_id="next", date_number=3, created_at=STAMP + timedelta(days=1),
+                    text="我现在搬到南区了")
+    with store.transaction() as db:
+        assert admit(store, db, first, Assertion("我", old_label, "北区", "add")) == "ADD"
+        before = store.list(db, "p", history=True)
+        assert apply_deferred(store, db, later, Assertion("我", new_label, "南区", "add")) == "CLARIFY"
+        assert store.list(db, "p", history=True) == before
+
+
 def test_different_session_with_reused_turn_number_is_not_the_same_source(store):
     recent = replace(SOURCE, session_id="visit_b", date_number=3, text="我一直住在中区")
     old = replace(SOURCE, text="我住在北区")

@@ -94,10 +94,10 @@ def _deferred_attribute(job, fact, known):
             if slot_key != prior_slot:
                 continue
         elif label != other:
-            # Distinct prose labels alone cannot establish independent slots
-            # after a newer write. Never infer a replacement by similarity.
-            stale = not same_source and (old.day > job.date_number or old.updated_at >= job.created_at)
-            if stale or label in other or other in label or old.value == fact.literal:
+            # Neither direction of time proves that free-form labels describe
+            # distinct attributes. A deferred reviewer has no predecessor
+            # authority. Require independent canonical slots across turns.
+            if not same_source or label in other or other in label or old.value == fact.literal:
                 return "CLARIFY"
             continue
         if old.status == "active" and not old.expires_at and old.value == fact.literal:

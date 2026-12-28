@@ -46,9 +46,21 @@ def test_stalled_interpretation_cannot_extend_the_original_deadline():
             calls.append("cancelled")
 
     model._complete = slow
-    with pytest.raises(asyncio.TimeoutError):
-        asyncio.run(episode_flow.request(model, "read", {}, 100, retry_trace={}, stage="interpretation"))
-    assert calls == ["started", "cancelled", "started", "cancelled"]
+    trace = {}
+
+    async def run():
+        task = asyncio.create_task(episode_flow.request(model, "read", {}, 100, retry_trace=trace,
+                                                        stage="interpretation"))
+        done, _ = await asyncio.wait({task}, timeout=.5)
+        assert task in done, "the logical deadline must cover all attempts"
+        with pytest.raises(asyncio.TimeoutError):
+            await task
+
+    asyncio.run(run())
+    # No transport error was raised. The non-streaming call has no
+    # heartbeat, so a slow request is cancelled only at the hard deadline.
+    assert calls == ["started", "cancelled"]
+    assert not trace.get("interpretation_timeout_retry")
 
 
 def test_confirmed_failure_is_not_a_second_invitation_to_submit():

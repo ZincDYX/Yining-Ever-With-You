@@ -74,8 +74,9 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
             if watch:
                 return await _progressive(review, pieces, window.seconds)
             return await review.consume(pieces)
-        if watch:
-            return await asyncio.wait_for(model._complete(job), window.seconds * .55)
+        # A non-streaming reviewer has no observable progress signal. A
+        # mid-window cancellation just requeues the identical prompt behind
+        # the first one. The outer deadline still bounds the entire review.
         return await model._complete(job)
 
     async def bounded():

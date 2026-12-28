@@ -35,6 +35,12 @@ class ReviewStream:
             await finish(self.task)
             self.task = self.early = None
 
+    def start_validated(self, validated):
+        """Overlap an unavoidable vote with a different, slower observer."""
+        if self.task is None:
+            self.early = projection(validated.model_dump(mode="json"), self.fields)
+            self.task = asyncio.create_task(self.check(self.early))
+
     def _offer(self, text):
         # A trailing field may be incomplete. Only parse a closed prefix of
         # the top-level object. Braces and commas in strings are JSON data.

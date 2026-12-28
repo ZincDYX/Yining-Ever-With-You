@@ -20,7 +20,7 @@ from .memory.proofs import keep_confirmed, needs_sentence_proof, outside_event, 
 from .planning import validate
 from .providers import ChatProvider, layers
 from .model_request import RequestBudget, request
-from .review_stream import ReviewStream, finish, projection
+from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
 from . import source_scope
 from .stream_audit import DraftAudit
@@ -1303,20 +1303,28 @@ async def read_source(judge, text, trace, recent=()):
     if heard:
         view["topic"] = perspective.dialogue(
             [dict(player=t["player"][:180], yining=t["yining"][:135]) for t in heard])
-    deadline = perf_counter() + 5.
+    # Preserve one in-flight observation under congestion. Cutting a slow
+    # read at 3.5 s and allowing the replacement only 1.5 s wastes both.
+    # The restricted fallback is for an actual failure with time left.
+    budget = min(9., getattr(judge, "budget", 9.))
+    deadline = perf_counter() + budget
     try:
         answer = await asyncio.wait_for(
-            audit(judge, source_scope.PROMPT, view, source_scope.SourceScope, trace, "source_ms"), 3.5)
+            audit(judge, source_scope.PROMPT, view, source_scope.SourceScope, trace, "source_ms"), budget)
     except RECOVERY_ERRORS as exc:
         if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
             raise
         trace["source_unavailable"] = True
         # This fallback can require more checks but cannot authorize a
         # physical gesture, write a record, or assert ownership.
+        remaining = deadline - perf_counter()
+        if remaining <= 0:
+            trace["coverage_unverified"] = True
+            return None
         try:
             recovered = await asyncio.wait_for(
                 audit(judge, source_scope.QUESTION_ONLY, view, source_scope.QuestionScope,
-                      trace, "source_ms"), min(2.5, max(0., deadline - perf_counter())))
+                      trace, "source_ms"), remaining)
         except RECOVERY_ERRORS:
             trace["coverage_unverified"] = True
             return None
@@ -1340,8 +1348,7 @@ async def _passive_vote(voice, review, read, trace):
         if not done:
             # Reuse the stream's normal projection, equality check and cleanup.
             # A speculative check cannot authorize a write or alter the reading.
-            review.early = projection(read.model_dump(mode="json"), review.fields)
-            review.task = asyncio.create_task(review.check(review.early))
+            review.start_validated(read)
             trace["input_review_overlap"] = True
     try:
         _, critic, _ = await voice
@@ -1457,6 +1464,12 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 if safe is None:
                     raise
                 return safe
+            if (joint and review.standalone and review.line and review.task is None
+                    and observer and not observer.done()):
+                # A standalone speech vote cannot also authorize input.
+                # The validated input projection does not depend on scope.
+                review.start_validated(read)
+                trace["input_review_overlap"] = True
             source = await observer if observer else None
             if source and source.questions:
                 base["questions"] = source.questions
