@@ -13,7 +13,7 @@ STAGES = frozenset({
     "social_review", "relation_review", "parent_review", "stance_review",
     "feeling_review", "intent_review", "present_review", "binding_review",
     "clause_review", "life_draft", "life_review", "affect_repair", "fact_repair",
-    "privacy", "auxiliary",
+    "privacy", "coverage_review", "auxiliary",
 })
 FIELDS = frozenset({
     "calls", "retries", "total_ms", "first_content_ms", "timeouts", "failed", "cancelled",

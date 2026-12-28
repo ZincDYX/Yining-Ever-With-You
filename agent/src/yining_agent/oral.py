@@ -25,8 +25,11 @@ who 必填 self/other/question/hypothetical/unclear。先判斷人物、事件�
 需要處理關係事件、許諾、行動、要求更正、角色往事、情緒反轉或其他不確定時填 false，正常擬好整句。預先判斷的掩飾程度 hide 與後段 reserve 同為 0..9。
 delivery.move=speak，選填的 movement、task 放 delivery 內；其餘選填欄位放外層末尾。new_facts 即使為空也要填。
 appraisal、feeling 和 reliability 一律輸出整數，尤其 certainty 是 0 到 9 的整數。只有 confidence、strength 和 listen 強度用 0 到 1 的小數。
-{"who":"self","event":"none","select":[],
-"delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},
+輸出順序以這裡為準。心中選好證據，listen 之後立即寫 delivery。台詞一次把問題答全就停，別反問已知道的資料。
+舊記憶裡的相對日期屬於當時，不能挪到現在。回答只引用實際說出的部分。純告知或改變偏好就自然接住新資訊，不用回顧舊值。
+查問記憶不是關係事件。event=recall/forgot/mistake 僅限已介紹的房間物件。即使情緒變化很小也填寫後段。
+{"delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},
+"who":"self","event":"none","select":[],
 "recall":false,"period":"current","action":"none","target":"","hide":0,
 "independent":true,"confidence":0.97,"new_facts":[],
 "appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
@@ -40,6 +43,31 @@ REVIEW = """
 independent=false 本身不是拒絕。台詞自相矛盾、張冠李戴或加了無據的細節才判對應錯誤。
 answers 僅列台詞實際引用的記憶，不能把相關的背景或未曾說出的內容算成台詞引用。當下感受和對剛聽到的話的追問本身不構成回憶。
 """
+
+# If the blind question analysis is still running, the critic can already
+# check the actual words. Neither task sees the other's proposed verdict.
+PARALLEL = """
+此時玩家問題還在獨立分析。先自行按玩家發問順序檢查台詞是否逐項答完。
+另填 answer_spans 字串陣列。每題只標一個直接回答的 answer_units 編號，多句共同回答只取最關鍵的一句。
+一句有多項答案，改用互不重疊的答案原文。沒有要回答的問題填 []，漏答填 missing。禁止嵌套陣列。
+若同時問及回憶與現在心情，voices 必須依實際台詞標註。
+""" + answer_parts.SPEAKERS
+
+
+def compatible(view, scope, vote):
+    """Only reuse a concurrent vote when the question obligations still hold."""
+    if (not scope or scope.question != "other" or scope.premise or scope.presentation == "show"
+            or vote.life or vote.personal in ("history", "invented") or vote.scene_id):
+        return False
+    line = view["以寧草稿"]
+    if scope.questions and not answer_parts.complete(scope.questions, vote.answer_spans, line["speech"]):
+        return False
+    specific = answer_parts.review_view(scope.questions, view)
+    if specific.get("check_voices") and not vote.matches_speakers(specific):
+        return False
+    # An ungrounded event label is not a quote. Use the restricted review
+    # whenever it would have removed a source the critic might have used.
+    return not specific.get("無原話，不能還原所說內容")
 
 
 class Audit(adjudication.SpeechAudit):
@@ -149,7 +177,11 @@ class Opening:
         if self.header and Header.read(row) != self.header:
             self.closed = True
             self.trace["oral_conflict"] = True
-            raise ValueError("invalid_reading")
+            # Do not throw away a valid state proposal because an optional
+            # plan or a later field withdrew permission for early speech.
+            # Anything not already published goes through full adjudication.
+            if not reactions.published():
+                self.header = None
 
     def check_authority(self, decision):
         # If the input review finished first, never race an amended decision

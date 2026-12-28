@@ -167,7 +167,8 @@ class Window:
         self.caption(row, "游玩方式")
         self.choice(row, self.display, list(DISPLAY), 18)
         self.checkbox(row, "按住 V 或右握把说话", self.mic).pack(side="right")
-        self.checkbox(self.form, "跨约会记住人物、物品和计划（允许保存原话摘录、推测和打算）", self.notes).pack(anchor="w")
+        self.checkbox(self.form, "跨约会记住人物、物品、计划和原话摘录，允许暂存待核验原话", self.notes).pack(anchor="w")
+        self.label("仅本机暂存。核验后删除，超过 24 小时在下次访问时清理。", 9, MUTED)
         self.label("不勾选仍会保留标准偏好、关系事件和已确认的场景经历。", 9, MUTED)
 
     def _settings_tab(self, tabs):

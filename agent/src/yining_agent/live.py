@@ -702,6 +702,12 @@ async def verify(provider, packet):
                   in_character=result != "ooc", issue=result)
 
 
+@dataclass
+class _Delivery:
+    extension: tuple | None = None
+    whole_preview: bool = False
+
+
 # A new holder is installed only for an opted-in HTTP request. Child tasks
 # inherit this object; no assistant text or profile is cached on the provider.
 _channel = ContextVar("checked_delivery", default=None)
@@ -709,8 +715,8 @@ _channel = ContextVar("checked_delivery", default=None)
 
 def offer(context, line):
     channel = _channel.get()
-    if channel is not None:
-        channel.append((context, line))
+    if channel is not None and channel.extension is None:
+        channel.extension = (context, line)
 
 
 async def continue_line(provider, context, line):
@@ -738,14 +744,34 @@ def prefix(speech):
     return speech
 
 
+def keep_whole():
+    """Replay a single playback unit even if the local voice job no longer exists."""
+    channel = _channel.get()
+    if channel is not None:
+        channel.whole_preview = True
+
+
+def preview_plan(preview, ticket, plan, *, episodes, trace):
+    """Choose the playback boundary before persistence, without releasing audio."""
+    if not episodes or _channel.get() is None or plan.actions:
+        return plan
+    # A complete draft can pass final review without qualifying for early
+    # release. Splitting it would queue two new jobs behind the first.
+    if preview.matches(ticket, plan):
+        trace["whole_preview"] = True
+        keep_whole()
+        return plan
+    return plan.model_copy(update={"speech_before": prefix(plan.speech_before)})
+
+
 async def delivery(core, req):
     """Commit a complete first thought normally. The optional second one is speech only."""
-    channel = []
+    channel = _Delivery()
     token = _channel.set(channel)
     try:
         plan = await core.turn(req)
         from . import reactions
-        if reactions.published() is not None:
+        if reactions.published() is not None or channel.whole_preview:
             return plan, None
         if (getattr(core.provider, "episodes", False) and not plan.actions
                 and plan.provider.startswith("chat:") and plan.initiative == "speak"):
@@ -760,9 +786,9 @@ async def delivery(core, req):
                 return first, verified()
     finally:
         _channel.reset(token)
-    if not channel or plan.actions or not plan.provider.startswith("chat:"):
+    if not channel.extension or plan.actions or not plan.provider.startswith("chat:"):
         return plan, None
-    context, line = channel[0]
+    context, line = channel.extension
     if plan.speech_before != line.speech:
         return plan, None
 

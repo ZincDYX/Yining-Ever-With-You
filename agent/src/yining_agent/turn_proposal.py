@@ -170,6 +170,10 @@ class JointStream(ReviewStream):
                 self.overlap.ticket = self.opening.ticket
         checked = None
         if (self.task is None and ("new_facts" in row or "facts" in row)
+                # The oral projection is already under review. Starting a
+                # write audit with a guessed empty plan causes two requests
+                # when a nonempty plan arrives in the trailing fields.
+                and (not self.opening or "plan" in row)
                 and {"who", "event", "confidence", "recall", "appraisal", "feeling", "reliability"} <= row.keys()):
             try:
                 checked = episodes.decode(json.dumps(row), {})

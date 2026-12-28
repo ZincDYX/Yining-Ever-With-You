@@ -11,7 +11,7 @@ from fastapi import HTTPException
 
 from .contracts import CATALOG, RULES, ActionResult, Receipt, TurnPlan, TurnRequest
 from .psychology.policy import relationship_delivery
-from .memory import MemoryStore, parse_statement
+from .memory import MemoryStore, journal, parse_statement
 from .planning import MISSING, grounded, present, say, validate
 from .psychology import Psychology, classify
 from . import dates
@@ -26,6 +26,7 @@ def conflict(reason: str):
 
 def scrub(db: Connection, profile: str, keep: str = ""):
     """Forget all derived text, including cached plans, when evidence changes."""
+    journal.purge(db, profile, keep=keep)
     db.execute("DELETE FROM delivered WHERE profile=?", (profile,))
     db.execute("DELETE FROM steps WHERE profile=?", (profile,))
     db.execute("""UPDATE turns SET plan=NULL,trace=NULL,digest=NULL,status='erased'
@@ -69,6 +70,14 @@ class Coordinator:
         self.pending = {}
         self.spoken_inputs = {}
         self.dialogue = Dialogue(self)
+        if not self.review_enabled:
+            with store.transaction() as db:
+                journal.purge(db)
+
+    @property
+    def review_enabled(self):
+        return (self.mode == "FullSystem" and getattr(self.provider, "notes", False)
+                and self.dialogue.uses_episodes())
 
     def prepare(self, db, req):
         dates.require_date(db, req)
@@ -82,11 +91,14 @@ class Coordinator:
         if old:
             if old["digest"] == digest(req) and old["status"] in ("done", "acting"):
                 plan = TurnPlan.model_validate_json(old["plan"])
-                if old["trace"] and json.loads(old["trace"]).get("oral_finalized"):
-                    # A retried streaming request has to replay the same whole
-                    # utterance. Do not split it again or submit a second render.
-                    from . import reactions
-                    reactions.publish(plan)
+                trace = json.loads(old["trace"]) if old["trace"] else {}
+                if trace.get("oral_finalized") or trace.get("whole_preview"):
+                    # Reuse the persisted playback boundary. Only an actual early
+                    # release may be republished as an opening and final pair.
+                    from . import live, reactions
+                    live.keep_whole()
+                    if trace.get("oral_finalized"):
+                        reactions.publish(plan)
                 return plan
             conflict("stale_or_duplicate")
         if db.execute("SELECT 1 FROM turns WHERE profile=? AND status IN ('pending','acting')",

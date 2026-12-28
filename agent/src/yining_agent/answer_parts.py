@@ -3,7 +3,10 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+from .contracts import Data
+
 from .memory.anchors import folded, locate
+from .memory.proofs import source_units
 
 
 Part = tuple[Literal["memory", "feeling", "setting", "other"], Annotated[str, Field(max_length=600)]]
@@ -19,8 +22,9 @@ EXTRACT = """
 """
 
 REVIEW = """
-這份輸入含 questions。額外輸出 answer_spans 字串陣列，長度和順序與 questions 相同。
-按問題順序摘出草稿中直接作答的最短連續原文，台詞可倒序，各片段不重疊。有明確資料時必須包含具體答案；只有無直接證據的一項允許摘出明確的不確定表達。
+依 question_ids 逐項審查。額外輸出 answer_map 物件，鍵用原本的 q 編號，值填 answer_units 中最直接回答該題的一個 a 編號。
+例如格式 {"q0":"a2","q1":"a0"}。多句共同作答只標最關鍵的一句，也可以給連續編號陣列。不能使用同一段兩次。
+一句答多問時改填各自最短的連續答案原文。要有具體答案；只有無直接證據的一項允許摘出明確的不確定表達。
 問現在的感受需要符合 state 的當下自我表達，單純回憶、反問對方或說沒忘記不能代替感受。
 逐項核實人物、屬性、時段與內容。缺答填空字串，speech=missing。摘錄外的說法若和答案矛盾、轉換人物或新增無據來源，整句不能判 ok。
 若有一部分依存檔明確回答，其他部分確實無依據且只表達不確定，整體 grounded=memory，answers 僅列有依據的記錄；整段都答不出才用 unknown。猜測仍為 unsupported。
@@ -96,10 +100,60 @@ def _separate_sources(questions, evidence, target):
         target["無原話，不能還原所說內容"] = unquoted
 
 
+def coordinates(speech):
+    """Keep punctuation in compound quotations and preserve repeated phrases."""
+    start = 0
+    for i, part in enumerate(source_units(speech).values()):
+        start = speech.index(part, start)
+        end = start + len(part)
+        yield f"a{i}", (start, end)
+        start = end
+
+
+def indexed_answers(speech):
+    return {key: speech[left:right] for key, (left, right) in coordinates(speech)}
+
+
+class Coverage(Data):
+    answer_map: dict[str, str | list[str]] = Field(max_length=6)
+
+    def resolve(self, questions, speech):
+        keys = [f"q{i}" for i in range(len(questions))]
+        if set(keys) != self.answer_map.keys():
+            return []
+        positions = dict(coordinates(speech))
+        result, used = [], set()
+        for key in keys:
+            value = self.answer_map[key]
+            if isinstance(value, str) and value not in positions:
+                result.append(locate(value, speech))
+                continue
+            units = [value] if isinstance(value, str) else value
+            if not units or used.intersection(units) or any(u not in positions for u in units):
+                return []
+            first = list(positions).index(units[0])
+            if list(positions)[first:first + len(units)] != units:
+                return []
+            used.update(units)
+            result.append(speech[positions[units[0]][0]:positions[units[-1]][1]])
+        return result if complete(questions, result, speech) else []
+
+
+REBIND = """
+只檢查這份固定台詞能否完整回答各題。不得改寫台詞。只回 {"answer_map":{}}。
+依 question_ids 的 q 編號逐項填一個最直接回答該題的 answer_units 編號，或各自最短且不重疊的原文答案。
+核實人稱、時間、歸屬與提問的實際內容。陳述問題不算回答。漏答或答錯就填空字串。
+"""
+
+
 def review_view(questions, view):
     if not questions:
         return view
     result = dict(view, questions=questions)
+    result["question_ids"] = {f"q{i}": part for i, part in enumerate(questions)}
+    speech = view.get("以寧草稿", {}).get("speech")
+    if speech:
+        result["answer_units"] = indexed_answers(speech)
     _separate_sources(questions, view.get("evidence"), result)
     if result.get("answer_sources") and view.get("以寧草稿", {}).get("refs"):
         # The critic extracts roles from the words without seeing the actor's

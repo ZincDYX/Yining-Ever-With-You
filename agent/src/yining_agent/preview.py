@@ -41,11 +41,15 @@ class SpeechPreview:
             self.last, first = self._schedule(body)
             return _identity(body), first
 
-    def commit(self, ticket, plan):
+    @staticmethod
+    def matches(ticket, plan):
         if not ticket or not plan.provider.startswith("chat:"):
-            return
+            return False
         body = SimpleNamespace(text=plan.speech_before, **plan.speech_style.model_dump())
-        if ticket[0] == _identity(body):
+        return ticket[0] == _identity(body)
+
+    def commit(self, ticket, plan):
+        if self.matches(ticket, plan):
             with self.lock:
                 self.approved = (*ticket, monotonic() + 12)
 

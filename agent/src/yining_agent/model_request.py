@@ -4,7 +4,7 @@ from time import perf_counter
 
 import httpx
 
-from . import live, timing
+from . import live, reactions, timing
 from .providers import GenerationLimit
 from .review_stream import ReviewStream, finish
 
@@ -99,6 +99,10 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
         except _BROKEN:
             if not window.available:
                 raise
+        # Once the client has an approved line, replaying its parent stream
+        # can generate a different assessment and duplicate a billable turn.
+        if getattr(review, "opening", None) and reactions.published():
+            raise ValueError("incomplete_response")
         window.take()
         if isinstance(review, ReviewStream):
             await review.discard_partial()
@@ -107,7 +111,7 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
         except _BROKEN:
             # Preserve one reconnect for a half-closed pooled socket after a
             # timeout. This never creates a new validation or time budget.
-            if not timed_out:
+            if not timed_out or getattr(review, "opening", None) and reactions.published():
                 raise
             if isinstance(review, ReviewStream):
                 await review.discard_partial()

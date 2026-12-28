@@ -95,6 +95,9 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
             stack.callback(library.close)
             if core.preview:
                 stack.callback(core.preview.close)
+            if core.review_enabled:
+                from .deferred import worker
+                await stack.enter_async_context(worker(library))
             yield
 
     app = FastAPI(title="Yining", version="1.0", lifespan=lifespan)

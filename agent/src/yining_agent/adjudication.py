@@ -298,6 +298,7 @@ class ClauseOwners(Data):
 
 
 class SpeechAudit(Data):
+    answer_map: dict[str, str | list[str]] | None = Field(default=None, max_length=6, exclude=True, repr=False)
     answer_spans: list[str] = Field(default_factory=list, max_length=6, exclude=True, repr=False)
     voices: dict[str, str] | None = Field(default=None, max_length=7, exclude=True, repr=False)
     # Keep the excerpts out of serialised traces. The original JSON format is
@@ -339,6 +340,15 @@ class SpeechAudit(Data):
     def verify_history(self, info: ValidationInfo):
         view = info.context
         if isinstance(view, dict) and "以寧草稿" in view:
+            units = view.get("answer_units", {})
+            if self.answer_map is not None:
+                from .answer_parts import Coverage
+                if self.answer_spans:
+                    raise ValueError("duplicate answer representation")
+                self.answer_spans = Coverage(answer_map=self.answer_map).resolve(
+                    view.get("questions", []), view["以寧草稿"]["speech"])
+            elif units:
+                self.answer_spans = [units.get(span, span) for span in self.answer_spans]
             if self.life is None or self.personal is None:
                 raise ValueError("life review missing")
             if view.get("check_voices") and not self.matches_speakers(view):

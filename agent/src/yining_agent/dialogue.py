@@ -8,6 +8,7 @@ import httpx
 from fastapi import HTTPException
 
 from . import reactions, recall, semantic, timing
+from .memory import journal
 from .review_stream import finish
 from .planning import present, say, validate
 from .providers import layers
@@ -290,15 +291,18 @@ class Dialogue:
         core = self.core
         key = req.profile_id, req.turn_id
         started = perf_counter()
+        use_episodes = self.uses_episodes() and req.world.senses is not None
         with core.store.transaction() as db:
             previous = core.prepare(db, req)
             if previous:
                 return previous
+            staged = journal.stage(db, req, core.store.now(), enabled=use_episodes and core.review_enabled)
         trace = dict(mode=core.mode, source=req.input.source, phase="start", error="", retrieval_ms=0)
         label = core.provider.name
         from . import episode_flow
         confirmed = episode_flow.Confirmed()
-        use_episodes = self.uses_episodes() and req.world.senses is not None
+        if staged:
+            trace["input_staged"] = True
         trace.update(flow="episodes" if use_episodes else "classic",
                      output=getattr(core.provider, "output", ""),
                      effort=getattr(core.provider, "effort", ""))
@@ -393,12 +397,20 @@ class Dialogue:
                          retrieved=[m.id for m in candidates], candidates=[], elapsed_ms=elapsed(started))
             trace["summary"] = (f"{label} / {decision.event or '-'} / {op} / {expression.strategy}"
                                 f" / {len(plan.memory_refs)} refs / {trace['elapsed_ms']} ms")
+            if staged:
+                from .deferred import needs_review
+                if needs_review(trace, decision):
+                    trace["input_pending"] = True
+                else:
+                    journal.discard(db, req)
+            playback = None
+            if core.preview and not opening and not trace["error"] and not trace.get("receipt_only"):
+                from .live import preview_plan
+                playback = preview_plan(core.preview, decision.preview, plan, episodes=use_episodes, trace=trace)
             core.finish(db, req, plan, trace)
             if (not trace["error"] and not decision.embodied and req.input.source in ("text", "asr")
                     and decision.reason not in ("review_declined", "unreliable_input")):
                 self.remember(req, plan, decision)
-        if core.preview and not opening and not trace["error"] and not trace.get("receipt_only"):
-            from .live import prefix
-            opening = prefix(plan.speech_before) if use_episodes and not plan.actions else plan.speech_before
-            core.preview.commit(decision.preview, plan.model_copy(update={"speech_before": opening}))
+        if playback is not None:
+            core.preview.commit(decision.preview, playback)
         return plan

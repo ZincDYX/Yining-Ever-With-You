@@ -157,7 +157,7 @@ async def read_input(model, packet, trace, review):
                             return observed
             except ValueError:
                 pass
-            if attempt or not window.available:
+            if attempt or not window.available or reactions.published():
                 trace["reading_failed_field"] = field
                 raise ValueError("invalid_reading") from None
             await review.discard_partial()
@@ -421,7 +421,7 @@ def input_check(judge, packet, trace, overlap=None):
                         observe=overlap.observe_reading if overlap else None)
 
 
-def review_reply(judge, view, questions, trace, *, passive=False, opening=False):
+def review_reply(judge, view, questions, trace, *, passive=False, opening=False, parallel=False):
     instruction = adjudication.SPEECH
     # A comparison must be authorized by the independent judge. The actor's
     # chosen period and references are deliberately not supplied as a hint.
@@ -446,6 +446,9 @@ def review_reply(judge, view, questions, trace, *, passive=False, opening=False)
     if opening:
         instruction += oral.REVIEW
         schema = oral.Audit
+    if parallel:
+        instruction += oral.PARALLEL
+        view = dict(view, answer_units=answer_parts.indexed_answers(view["以寧草稿"]["speech"]))
     return audit(judge, instruction, view, schema, trace, "speech_review_ms")
 
 
@@ -614,7 +617,16 @@ class InputLane:
         retryable = bool(self.notes and self.reader["player"] and not trace.get("reading_retry_field")
                          and not trace.get("fact_list_recovered"))
         supplement = None
-        if (gap and retryable and read.event == "none" and deadline - perf_counter() >= 1.5
+        if (trace.get("input_staged") and reactions.enabled() and not read.recall
+                and read.action == "none" and all(f.operation == "add" and not f.previous
+                and f.domain != "proposal" for f in read.facts)):
+            # A missing addition cannot authorize a reaction or overwrite a
+            # version. The durable worker may recover it after this turn.
+            retryable = False
+        # Wait for the version decision before speculating about a gap on
+        # that timeline. Only a rejected change can require a second reading.
+        revision = trace.get("input_staged") and reactions.enabled() and any(f.previous for f in read.facts)
+        if (gap and retryable and not revision and read.event == "none" and deadline - perf_counter() >= 1.5
                 and not pending_report(source, read, source_units(self.reader["player"]), self.reader["player"])):
             packet = dict(self.reader, recent=[], source_units=source_units(self.reader["player"]),
                           review_clauses=source.disclosures)
@@ -701,6 +713,14 @@ class InputLane:
             # a missing vote for either half of the same occurrence.
             trace.update(coverage_failure="report_unconfirmed", incomplete_input=True)
             return read, decision
+        if (missing and not omitted and trace.get("input_staged") and reactions.enabled()
+                and read.facts and len(decision.accepted) == len(read.facts)
+                and all(f.previous and f.operation in ("update", "correct") for f in decision.accepted)):
+            # The already reviewed replacement is final. Any additional
+            # independent detail can only be admitted as a new assertion.
+            retryable = False
+        if trace.get("input_staged") and incomplete and not retryable:
+            trace.update(input_deferred=True, incomplete_input=True)
         if retryable and incomplete:
             # Reserve the end of the turn for the independent delivery check.
             available = min(5., deadline - perf_counter() - 1.)
@@ -1345,9 +1365,17 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
         async def check_speech(passive, view):
             # Do not let cancellation of an early draft cancel the independent
             # reading of the player. Both draft checks share the same source.
+            independent = opening is not None and not passive
+            if independent and not observer.done():
+                trace["parallel_review"] = True
+                vote = await review_reply(judge, view, (), trace, opening=True, parallel=True)
+                scope = await asyncio.shield(observer)
+                if oral.compatible(view, scope, vote):
+                    trace["parallel_reused"] = True
+                    opening.reviewed(view["以寧草稿"], vote, scope)
+                    return vote
             scope = await asyncio.shield(observer)
             view = perspective.review_sources(view, scope)
-            independent = opening is not None and not passive
             vote = await review_reply(judge, view, scope.questions if scope else (), trace,
                                       passive=passive, opening=independent)
             if independent:
@@ -1670,6 +1698,22 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
                     issue, reason = "unsupported", error
             if questions:
                 covered = answer_parts.complete(questions, verdict.answer_spans, line.speech)
+                if (not covered and not issue and (verdict.answer_map is not None or verdict.answer_spans)
+                        and trace.get("input_staged") and reactions.enabled()
+                        and not trace.get("coverage_rebound") and deadline - perf_counter() > 1.):
+                    # The whole-line vote passed. Resolve only its indexing
+                    # error, never override an explicit refusal or a bad role.
+                    trace["coverage_rebound"] = True
+                    view = answer_parts.review_view(questions, perspective.speech_review(
+                        base, line.model_dump(include=perspective.SPEECH_FIELDS)))
+                    try:
+                        checked = await asyncio.wait_for(
+                            audit(judge, answer_parts.REBIND, view, answer_parts.Coverage,
+                                  trace, "coverage_review_ms"),
+                            min(2.5, max(0., deadline - perf_counter() - .5)))
+                        covered = bool(checked.resolve(questions, line.speech))
+                    except RECOVERY_ERRORS:
+                        pass
                 trace.setdefault("coverage_checks", []).append(covered)
                 if not covered and not issue:
                     issue, reason = "missing", "answer_parts"
