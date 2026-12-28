@@ -88,7 +88,8 @@ def test_disclosures_map_only_to_present_source_units(values):
 
 
 @pytest.mark.parametrize("confidence,expected", [(.98, True), (.51, False)])
-def test_update_references_are_not_recall_obligations_or_authority(confidence, expected):
+@pytest.mark.parametrize("window,selection", [("current", ["e0"]), ("history", []), ("history", ["e0"])])
+def test_update_references_are_not_recall_obligations_or_authority(confidence, expected, window, selection):
     with app() as (client, model):
         ask(client, model, "我常喝綠茶。", facts=[("我", "飲料", "綠茶", "add", "", "drink")])
         model.source_vote = dict(owner="player", owner_words="我", presentation="unspecified",
@@ -96,7 +97,7 @@ def test_update_references_are_not_recall_obligations_or_authority(confidence, e
         model.secondary = dict(citations={"0": "u0"}, subjects={"0": "我"}, direct=[0])
         trace, frames, _ = ask(client, model, "我現在換成喝咖啡了。",
                                facts=[("我", "飲料", "咖啡", "update", "e0", "drink")],
-                               recall=True, update={"confidence": confidence, "select": ["e0"]},
+                               recall=True, update={"confidence": confidence, "select": selection, "period": window},
                                spoken="那我知道啦。")
         assert trace["revision_context"] and not trace["error"]
         assert not frames[-1]["memory_refs"] and not frames[-1]["actions"]

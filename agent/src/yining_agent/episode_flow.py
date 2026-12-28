@@ -656,7 +656,7 @@ class InputLane:
         trace["action_authorized"] = verdict.action
         trace["preference_request"] = verdict.preference_request
         if resolution.revision_only(read, verdict, source):
-            read = read.model_copy(update={"recall": False, "select": []})
+            read = read.model_copy(update={"recall": False, "select": [], "period": "current", "day": 0})
             trace["revision_context"] = True
         decision = self.authorize(read, verdict, trace, corroborated=corroborated)
         if passive:

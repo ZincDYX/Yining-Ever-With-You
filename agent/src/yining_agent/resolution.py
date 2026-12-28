@@ -39,8 +39,16 @@ def revision_only(read, vote, source):
     if (not source or not source.disclosures or source.questions or source.premise
             or source.question != "other" or source.presentation != "unspecified"
             or read.who not in ("self", "other") or read.event != "none" or read.action != "none"
-            or read.period != "current" or read.plan[0] != "none" or vote.preference_request != "unknown"
+            or read.plan[0] != "none" or vote.preference_request != "unknown"
             or not read.facts or not (read.recall or read.select)):
+        return False
+    # The extractor may need several versions to locate a predecessor.
+    # Its search window is not an oral request to recite those versions.
+    # Narrow a historical search only for a pure, current speaker revision.
+    if read.period != "current" and (
+            read.period != "history" or read.who != "self"
+            or not all(f.operation in ("update", "correct") and f.subject == "我" for f in read.facts)
+            or set(vote.direct) != set(range(len(read.facts)))):
         return False
     previous = {fact.previous for fact in read.facts if fact.operation in ("update", "correct")}
     return bool(previous and "" not in previous and set(read.select) <= previous
