@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import sqlite3
+from time import monotonic
 from types import SimpleNamespace
 from typing import Literal, NamedTuple
 
@@ -19,17 +20,19 @@ from .memory.facts import Claim, owner_key
 from .memory.proofs import source_units
 from .memory.statements import normalize
 from .memory.subjects import bound_to
-from .model_request import request, RequestBudget
+from .model_request import RateLimited, RequestBudget, _retry_delay, rate_limited, request
 
 log = logging.getLogger(__name__)
 _QUESTION = re.compile(r"[^。！？!?；;\n]+[？?]")
+_BACKGROUND_READY = (0., 5.)
 
 EXTRACT = """
 只整理玩家本輪明確新增的個人資訊，不能從問題倒推事實。只可引用 source_units，不能改寫引文。
 忽略更正、改變、撤回、限時選擇、計畫、感情事件、引語、假設、指令、隱私和不確定的歸屬。
 完整具體的已發生經歷用 experience，連續描述同一次經歷的每個分句放在同一組 units，保留數量、時間、顏色等細節。
 subject 必須是主語原文，value 是原文中的簡短連續主題（2..24字），不可刪字或概括。attribute 是穩定的屬性名。
-不同人物的屬性各自列項，每項獨立有主語與值。domain 只用 experience/attribute/drink/music/book。
+逐一檢查分句編號，同一屬性出現在不同人物身上也要分開列項，不可只保留第一人。
+每項保留完整主語（含所屬關係）與值。domain 只用 experience/attribute/drink/music/book。
 只回 JSON {"items":[{"units":["u0"],"subject":"原文","attribute":"屬性","value":"原文","domain":"attribute"}]}。無項則空陣列。
 """
 CHECK = """
@@ -146,9 +149,27 @@ class Findings(NamedTuple):
     unreviewed: int = 0
 
 
-async def verify(core, job) -> Findings:
+class ForegroundBusy(Exception):
+    """Return the lease to the queue if a new player turn outlasts the idle window."""
+
+
+async def _wait_for_idle(busy):
+    # Keep the bound extraction in this call only. Never cache unverified
+    # words in a coordinator or move data between saved games.
+    deadline = asyncio.get_running_loop().time() + min(15., RULES.turn_timeout_seconds)
+    while busy():
+        if asyncio.get_running_loop().time() >= deadline:
+            raise ForegroundBusy
+        await asyncio.sleep(.1)
+
+
+async def verify(core, job, busy) -> Findings:
     text = job.text
     if not acting.safe_text(text) or semantic.AMBIGUOUS.search(text.replace("?", "").replace("？", "")):
+        return Findings()
+    # Item.bind rejects every candidate inside a question. Skip extraction
+    # only when that same boundary leaves no possible subject anywhere.
+    if not any(c.isalnum() for c in _QUESTION.sub("", text)):
         return Findings()
     units = source_units(text)
     view = dict(player=text, source_units=units)
@@ -166,6 +187,7 @@ async def verify(core, job) -> Findings:
     proposed = [(item, bound) for item in items if (bound := item.bind(text, units))]
     if not proposed:
         raise ValueError("invalid_source_coordinates")
+    await _wait_for_idle(busy)
     with core.store.transaction() as db:
         if not core.review_enabled or not journal.current(db, job, core.store.now()):
             return Findings()
@@ -189,14 +211,14 @@ async def verify(core, job) -> Findings:
     return Findings(tuple(facts), gaps)
 
 
-def _record(db, job, status, metrics):
+def _record(db, job, status, metrics, *, returned=False):
     # Keep only counters. Never copy either model's raw response into trace.
     calls = sum(r["calls"] for r in metrics.get("model_calls", {}).values())
     db.execute("""UPDATE turns SET trace=json_set(trace,'$.input_pending',json(?),
                   '$.background_calls',coalesce(json_extract(trace,'$.background_calls'),0)+?,
                   '$.background_review',json(?)) WHERE profile=? AND turn=? AND session=? AND trace IS NOT NULL""",
                ("false" if status == "checked" else "true", calls,
-                json.dumps(dict(status=status, attempts=job.attempts, **metrics)),
+                json.dumps(dict(status=status, attempts=job.attempts - int(returned), **metrics)),
                 job.profile_id, job.turn_id, job.session_id))
 
 
@@ -218,11 +240,34 @@ def apply(core, job, findings: Findings, metrics):
         _record(db, job, status, dict(metrics, writes=codes, unreviewed_units=findings.unreviewed))
 
 
-async def recover_one(core):
+def _pause(provider, exc):
+    if (isinstance(exc, RateLimited)
+            or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429):
+        # One background cooldown per shared provider. Different saves must
+        # not take turns probing a busy endpoint. Foreground requests use
+        # their own gate and are never delayed by this longer retry policy.
+        requested = (_retry_delay(exc.response.headers.get("Retry-After", ""))
+                     if isinstance(exc, httpx.HTTPStatusError) else 0.)
+        _, delay = getattr(provider, "_background_gate", _BACKGROUND_READY)
+        seconds = max(requested, delay)
+        provider._background_gate = monotonic() + seconds, min(300., 2 * delay)
+        return "rate_limited", seconds
+    if isinstance(exc, (ForegroundBusy, asyncio.CancelledError)):
+        return "paused", 1.
+    return None
+
+
+async def recover_one(core, *, busy=None):
+    def foreground_active():
+        return bool(core.pending) or (busy is not None and busy())
+
     if not core.review_enabled:
         return False
-    from .model_request import rate_limited
     if rate_limited(core.provider) or rate_limited(core.provider.reviewer):
+        return False
+    if monotonic() < getattr(core.provider, "_background_gate", _BACKGROUND_READY)[0]:
+        return False
+    if foreground_active():
         return False
     store = core.store
     with store.transaction() as db:
@@ -239,17 +284,25 @@ async def recover_one(core):
     metrics = {}
     try:
         with timing.collect(metrics):
-            findings = await verify(core, job)
+            findings = await verify(core, job, foreground_active)
+        if metrics.get("model_calls"):
+            core.provider._background_gate = _BACKGROUND_READY
         apply(core, job, findings, metrics)
-    except (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError, asyncio.CancelledError) as exc:
+    except (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError, asyncio.CancelledError, ForegroundBusy) as exc:
         # Stop billing for permanent authorization failures, repeatedly
         # malformed responses and evidence that cannot be bound. The raw
         # input remains quarantined until expiry or an explicit purge.
-        suspend = (job.attempts >= 3 or str(exc) == "invalid_source_coordinates"
-                   or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403))
         with store.transaction() as db:
-            if journal.retry(db, job, store.now(), suspend=suspend):
-                _record(db, job, "suspended" if suspend else "retry", metrics)
+            pause = _pause(core.provider, exc)
+            if pause:
+                reason, seconds = pause
+                if journal.postpone(db, job, store.now(), seconds=seconds):
+                    _record(db, job, reason, metrics, returned=True)
+            else:
+                suspend = (job.attempts >= 3 or str(exc) == "invalid_source_coordinates"
+                           or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403))
+                if journal.retry(db, job, store.now(), suspend=suspend):
+                    _record(db, job, "suspended" if suspend else "retry", metrics)
         if isinstance(exc, asyncio.CancelledError):
             raise
     return True
@@ -258,14 +311,19 @@ async def recover_one(core):
 async def _drain(library):
     # One low-priority consumer for all opened saves. Never hold a DB lock
     # across inference, nor spawn competing requests on every incoming turn.
+    def busy():
+        # SaveLibrary shares one model even when two coordinators are open.
+        with library.lock:
+            return any(core.pending for core in library.opened.values())
+
     while True:
         with library.lock:
             cores = list(library.opened.values())
         for core in cores:
-            if not core.review_enabled or core.pending:
-                continue
+            if busy():
+                break
             try:
-                await recover_one(core)
+                await recover_one(core, busy=busy)
             except (sqlite3.Error, RuntimeError, TypeError, KeyError) as exc:
                 log.warning("Deferred input review postponed (%s)", type(exc).__name__)
         await asyncio.sleep(1.)

@@ -126,6 +126,25 @@ def test_only_one_worker_can_claim_a_turn(store):
         assert sum(job is not None for job in pool.map(work, range(8))) == 1
 
 
+def test_returning_a_lease_cannot_undo_failure_counts_or_extend_retention(store):
+    with store.transaction() as db:
+        stage(db, request())
+        first = journal.claim(db, NOW)
+        assert journal.retry(db, first, NOW)
+        later = NOW + timedelta(hours=1)
+        second = journal.claim(db, later)
+        assert second.attempts == 2
+        assert not journal.postpone(db, first, later, seconds=5)
+        assert journal.postpone(db, second, later, seconds=5)
+        assert not journal.postpone(db, second, later, seconds=5)
+        assert journal.claim(db, later) is None
+        reclaimed = journal.claim(db, later + timedelta(seconds=5))
+        assert reclaimed.attempts == 2
+        assert journal.postpone(db, reclaimed, later + timedelta(seconds=5), seconds=999999)
+        assert journal.claim(db, NOW + timedelta(hours=24)) is None
+        assert not journal.pending(db, "player", "one")
+
+
 def test_backoff_does_not_exhaust_or_overwrite_source(store, monkeypatch):
     monkeypatch.setattr(journal, "MAX_PENDING", 1)
     with store.transaction() as db:

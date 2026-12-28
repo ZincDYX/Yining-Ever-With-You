@@ -135,3 +135,17 @@ def retry(db: Connection, job: Job, now: datetime, *, suspend=False) -> bool:
     return bool(db.execute("""UPDATE mem_input_journal SET token=NULL, available=?
                               WHERE profile_id=? AND turn_id=? AND token=? AND available>? AND created>?""",
                            (now.timestamp() + delay, *_lease(job, now))).rowcount)
+
+
+def postpone(db: Connection, job: Job, now: datetime, *, seconds: float) -> bool:
+    """Release a live lease without counting lack of capacity as a bad verdict.
+
+    The source's original timestamp remains the hard expiry. The lease token
+    makes returning the attempt idempotent under cancellation and shutdown.
+    """
+    if not seconds > 0:
+        raise ValueError("invalid_pause")
+    return bool(db.execute("""UPDATE mem_input_journal SET token=NULL, available=?, attempts=attempts-1
+                              WHERE profile_id=? AND turn_id=? AND token=? AND available>? AND created>?
+                              AND attempts>0""",
+                           (now.timestamp() + min(seconds, MAX_AGE_SECONDS), *_lease(job, now))).rowcount)

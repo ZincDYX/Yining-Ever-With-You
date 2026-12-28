@@ -23,6 +23,89 @@ def test_busy_status_is_consistent_without_counting_suppression_as_http():
     assert fallback_label("timeout") == "fallback:timeout"
 
 
+@pytest.fixture
+def admission_clock(monkeypatch):
+    clock = SimpleNamespace(now=100., waits=[])
+
+    async def wait(seconds):
+        clock.waits.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(timing, "perf_counter", lambda: clock.now)
+    monkeypatch.setattr(model_request, "perf_counter", lambda: clock.now)
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    return clock
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_foreground_waits_once_for_both_old_gates(admission_clock, shared):
+    model = provider()
+    judge = model if shared else provider()
+    model._rate_gate = 98., 101.
+    judge._rate_gate = 99., 103.2
+    trace = {"budget_ms": 8000}
+    with timing.collect(trace):
+        asyncio.run(model_request.admit_foreground(model, judge, trace))
+        assert timing.turn_started() == 100.
+        assert not model_request.rate_limited(model)
+        assert not model_request.rate_limited(judge)
+    assert admission_clock.waits == pytest.approx([3.2])
+    assert trace == {"budget_ms": 8000, "admission_wait_ms": 3200.}
+    assert judge._rate_gate == (99., 103.2)
+
+
+@pytest.mark.parametrize(("gate", "budget"), [
+    ((99., 104.), 8000),   # Respect long Retry-After without holding the player.
+    ((99., 102.), 2000),   # The remaining turn budget ends before the gate opens.
+    ((100., 100.), 8000),  # Even zero Retry-After cannot reopen the current turn.
+    ((100.2, 101.), 8000),
+])
+def test_foreground_rejects_long_or_same_turn_cooldowns(admission_clock, gate, budget):
+    model, judge = provider(), provider()
+    judge._rate_gate = gate
+    trace = {"budget_ms": budget}
+    with timing.collect(trace), pytest.raises(model_request.RateLimited):
+        admission_clock.now += .5
+        asyncio.run(model_request.admit_foreground(model, judge, trace))
+    assert not admission_clock.waits
+    assert trace == {"budget_ms": budget}
+
+
+@pytest.mark.parametrize("until", [101., 102., 120.])
+def test_foreground_never_starts_a_second_wait_after_another_429(admission_clock, monkeypatch, until):
+    model, judge = provider(), provider()
+    model._rate_gate = 99., 102.
+    advance = asyncio.sleep
+
+    async def another_limit(seconds):
+        judge._rate_gate = 101., until
+        await advance(seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", another_limit)
+    trace = {}
+    with timing.collect(trace), pytest.raises(model_request.RateLimited):
+        asyncio.run(model_request.admit_foreground(model, judge, trace))
+    assert admission_clock.waits == [2.]
+    assert trace == {"admission_wait_ms": 2000.}
+
+
+def test_cancelled_admission_leaves_no_requests_or_gate_mutations():
+    async def run():
+        model = provider()
+        now = timing.perf_counter()
+        original = model._rate_gate = (now - 1., now + 2.)
+        trace = {}
+        with timing.collect(trace):
+            waiting = asyncio.create_task(model_request.admit_foreground(model, None, trace))
+            await asyncio.sleep(0)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        assert not trace and model._rate_gate == original
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("stream", [True, False])
 def test_only_first_rate_limit_hits_transport_and_expired_turn_stays_closed(stream, monkeypatch):
     now = [timing.perf_counter() + 1]

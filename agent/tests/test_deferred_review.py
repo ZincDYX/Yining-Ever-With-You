@@ -3,6 +3,7 @@ import asyncio
 from datetime import timedelta
 import json
 
+import httpx
 import pytest
 
 from test_input_journal import NOW, request, stage
@@ -187,6 +188,118 @@ def test_consent_revoked_after_extraction_prevents_second_request(tmp_path):
     assert len(calls) == 1
     with core.store.transaction() as db:
         assert not core.store.list(db, "player")
+
+
+@pytest.mark.parametrize("text", ["你还记得那趟旅行吗？", "我常去哪家咖啡馆？最喜欢哪张唱片?", "……？"])
+def test_explicit_questions_do_not_spend_any_recovery_requests(tmp_path, text):
+    core, _ = setup(tmp_path, text)
+    calls = fake(core.provider, [ITEM], [True])
+    assert asyncio.run(deferred.recover_one(core))
+    assert not calls
+    with core.store.transaction() as db:
+        assert not core.store.list(db, "player")
+        assert not journal.pending(db, "player", "one")
+
+
+@pytest.mark.parametrize("stage_name", ["extract", "review"])
+def test_limited_background_work_survives_restarts_without_exhausting_review(tmp_path, stage_name):
+    core, stamp = setup(tmp_path)
+
+    async def limit(job):
+        if stage_name == "review" and deferred.EXTRACT in job["messages"][0]["content"]:
+            return json.dumps(dict(items=[ITEM]))
+        response = httpx.Response(429, headers={"Retry-After": "30"},
+                                  request=httpx.Request("POST", "http://127.0.0.1/v1"))
+        response.raise_for_status()
+
+    for _ in range(4):
+        core.provider._complete = limit
+        assert asyncio.run(deferred.recover_one(core))
+        with core.store.transaction() as db:
+            assert db.execute("SELECT attempts FROM mem_input_journal").fetchone()[0] == 0
+            trace = json.loads(db.execute("SELECT trace FROM turns").fetchone()[0])
+            assert trace["input_pending"] and trace["background_review"]["status"] == "rate_limited"
+            assert not core.store.list(db, "player")
+        # Recreating the provider clears its local timer, but the database
+        # still knows when this turn may resume.
+        core = Coordinator(core.store, Stage(), "FullSystem", "unity")
+        stamp[0] += timedelta(seconds=29)
+        assert not asyncio.run(deferred.recover_one(core))
+        stamp[0] += timedelta(seconds=1)
+    fake(core.provider, [ITEM], [True])
+    assert asyncio.run(deferred.recover_one(core))
+    with core.store.transaction() as db:
+        record, = core.store.list(db, "player")
+        assert record.content == LINE[:-1] and record.created_at == NOW
+        assert not journal.pending(db, "player", "one")
+
+
+def test_shared_foreground_takes_priority_between_calls_without_reextracting(tmp_path):
+    core, _ = setup(tmp_path)
+    other_turn = asyncio.Event()
+    other_turn.set()
+    calls = []
+
+    async def complete(job):
+        assert not other_turn.is_set()
+        calls.append(job)
+        if deferred.EXTRACT in job["messages"][0]["content"]:
+            other_turn.set()
+            asyncio.get_running_loop().call_later(.01, other_turn.clear)
+            return json.dumps(dict(items=[ITEM]))
+        return json.dumps({"votes": {"f0": {"kind": "experience", "supported": True}}})
+
+    core.provider._complete = complete
+    assert not asyncio.run(deferred.recover_one(core, busy=other_turn.is_set))
+    assert not calls
+    other_turn.clear()
+    assert asyncio.run(deferred.recover_one(core, busy=other_turn.is_set))
+    assert len(calls) == 2
+
+
+def test_shutdown_during_transport_releases_the_attempt(tmp_path):
+    core, stamp = setup(tmp_path)
+
+    async def cancel(job):
+        raise asyncio.CancelledError
+
+    core.provider._complete = cancel
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(deferred.recover_one(core))
+    with core.store.transaction() as db:
+        assert db.execute("SELECT attempts FROM mem_input_journal").fetchone()[0] == 0
+        assert not journal.claim(db, stamp[0])
+        assert journal.claim(db, stamp[0] + timedelta(seconds=1)).attempts == 1
+
+
+def test_busy_provider_does_not_receive_a_probe_per_save(tmp_path, monkeypatch):
+    from yining_agent import timing
+    from yining_agent.model_request import RateLimited, rate_limited
+
+    a, clock = setup(tmp_path)
+    b, _ = setup(tmp_path / "another")
+    b.provider = a.provider
+    monkeypatch.setattr(deferred, "monotonic", lambda: clock[0].timestamp())
+    calls = []
+
+    async def respond(job):
+        with timing.attempt():
+            calls.append(job)
+            if len(calls) < 3:
+                raise RateLimited("model_rate_limited")
+            return '{"items":[]}'
+
+    a.provider._complete = respond
+    for delay in (5, 10):
+        assert asyncio.run(deferred.recover_one(a))
+        assert not rate_limited(a.provider)
+        clock[0] += timedelta(seconds=delay - 1)
+        assert not asyncio.run(deferred.recover_one(b))
+        clock[0] += timedelta(seconds=1)
+    assert asyncio.run(deferred.recover_one(a))
+    assert asyncio.run(deferred.recover_one(b))
+    assert len(calls) == 4
+    assert a.provider._background_gate == deferred._BACKGROUND_READY
 
 
 def test_recovery_keeps_assertion_next_to_question_but_rejects_its_premise(tmp_path):

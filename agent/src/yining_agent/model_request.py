@@ -39,6 +39,43 @@ def rate_limited(model):
     return perf_counter() < until or (started is not None and started <= received)
 
 
+async def admit_foreground(model, judge, trace):
+    """Wait once for a prior turn's brief cooldown, before starting any calls.
+
+    Run inside the existing turn deadline and timing context. Never reset the
+    turn origin: a new 429 during the wait must also bar all sibling stages.
+    """
+    entered = perf_counter()
+    started = timing.turn_started()
+    if started is None:
+        started = entered
+    endpoints = (model, judge) if judge is not model else (model,)
+
+    def available_at():
+        ready = entered
+        for endpoint in endpoints:
+            gate = getattr(endpoint, "_rate_gate", None)
+            if gate is None:
+                continue
+            received, until = gate
+            if received >= started:
+                raise RateLimited("model_rate_limited")
+            ready = max(ready, until)
+        return ready
+
+    ready = available_at()
+    if ready <= entered:
+        return
+    budget_ms = trace.get("budget_ms")
+    if ready > entered + 3.2 or (budget_ms is not None and ready >= started + budget_ms / 1000):
+        raise RateLimited("model_rate_limited")
+    await asyncio.sleep(ready - entered)
+    now = perf_counter()
+    trace["admission_wait_ms"] = round((now - entered) * 1000, 2)
+    if available_at() > now:
+        raise RateLimited("model_rate_limited")
+
+
 class RequestBudget:
     """Owned by a single logical read or audit, never shared across sibling tasks."""
 
