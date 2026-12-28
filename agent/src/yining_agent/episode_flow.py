@@ -431,7 +431,7 @@ def input_check(judge, packet, trace, overlap=None):
                         observe=overlap.observe_reading if overlap else None)
 
 
-def review_reply(judge, view, questions, trace, *, passive=False, opening=False, parallel=False):
+def review_reply(judge, view, questions, trace, *, passive=False, opening=False):
     instruction = adjudication.SPEECH
     # A comparison must be authorized by the independent judge. The actor's
     # chosen period and references are deliberately not supplied as a hint.
@@ -456,9 +456,6 @@ def review_reply(judge, view, questions, trace, *, passive=False, opening=False,
     if opening:
         instruction += oral.REVIEW
         schema = oral.Audit
-    if parallel:
-        instruction += oral.PARALLEL
-        view = dict(view, answer_units=answer_parts.indexed_answers(view["以寧草稿"]["speech"]))
     return audit(judge, instruction, view, schema, trace, "speech_review_ms")
 
 
@@ -1457,15 +1454,19 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
     async with review:
         view = joint_view(reader, base) if joint else reader
         reading = asyncio.create_task(read_input(model, view, trace, review))
+        blind = None
         if joint:
-            def blind_source():
-                return read_source(judge, reader["player"], trace, reader["recent"])
+            def ensure_blind():
+                nonlocal blind
+                if blind is None:
+                    blind = asyncio.create_task(read_source(judge, reader["player"], trace, reader["recent"]))
+                return blind
 
             if first:
                 # Invalid JSON, early cancellation and legacy responses without
                 # an oral header must never leave the observer waiting for it.
                 reading.add_done_callback(first.finish)
-            observer = asyncio.create_task(first.observe(judge, trace, blind_source) if first else blind_source())
+            observer = asyncio.create_task(first.observe(judge, trace, ensure_blind)) if first else ensure_blind()
         prepared = (asyncio.create_task(prepare_answer(model, judge, observer, base, book, trace))
                     if observer else None)
         voice = None
@@ -1488,6 +1489,10 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 return safe
             if first:
                 first.restrict(read)
+                if read.facts or first.opening.closed:
+                    # A write requires the raw-source reader even when speech
+                    # succeeds. Share this task with the format fallback.
+                    ensure_blind()
             if (joint and review.standalone and review.line and review.task is None
                     and observer and not observer.done()):
                 # A standalone speech vote cannot also authorize input.
@@ -1498,7 +1503,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 source = await observer if observer else None
                 if first and first.needs_blind(read, source):
                     trace["blind_input_review"] = True
-                    source = await blind_source()
+                    source = await ensure_blind()
             except RECOVERY_ERRORS:
                 # A speech-side outage cannot retract an in-flight, independent
                 # input vote. Only direct additions and event-only readings may
@@ -1618,7 +1623,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
         finally:
             if opening:
                 opening.closed = True
-            await finish(*(t for t in (reading, voice, observer, prepared) if t))
+            await finish(*(t for t in (reading, voice, observer, prepared, blind) if t))
 
 
 def _may_need_empty_lookup(book, source, read, decision, trace):

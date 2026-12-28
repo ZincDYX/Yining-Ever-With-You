@@ -56,15 +56,25 @@ def decode(raw, view):
     if not {"owner", "questions", "disclosures"} <= fields.keys():
         return None
     player = view["玩家原話"]
-    scope = source_scope.SourceScope.model_validate(
-        dict(fields, question="other", presentation="unspecified"), context={"player": player})
-    grounded = scope.grounded(player)
-    if (scope.owner != grounded.owner or len(scope.disclosures) != len(grounded.disclosures)
-            or scope.questions != grounded.questions or scope.owner == "character"
-            or any(kind not in ("memory", "feeling", "other") for kind, _ in scope.questions)):
-        return None
-    if not scope.questions and ("?" in player or "？" in player):
-        return None
+    # An acknowledgement cites no ledger owner, time window or disclosure
+    # units. Those dimensions belong exclusively to the blind input reader.
+    # A malformed *question* must never collapse into this projection.
+    acknowledgement = (fields["questions"] == [] and fields["owner"] != "character"
+                       and not view["以寧草稿"]["refs"] and not result.get("answers")
+                       and result.get("grounded") == "present" and not result.get("answer_spans")
+                       and not result.get("answer_map") and "?" not in player and "？" not in player)
+    if acknowledgement:
+        result.pop("period", None)
+        disclosure = bool(fields["disclosures"] or fields.get("continuations"))
+        grounded = source_scope.SourceScope(owner="unclear", presentation="voice" if disclosure else "unspecified")
+    else:
+        scope = source_scope.SourceScope.model_validate(
+            dict(fields, question="other", presentation="unspecified"), context={"player": player})
+        grounded = scope.grounded(player)
+        if (not scope.questions or scope.owner != grounded.owner or scope.questions != grounded.questions
+                or scope.disclosures or scope.continuations or scope.owner == "character"
+                or any(kind not in ("memory", "feeling", "other") for kind, _ in scope.questions)):
+            return None
     checked = answer_parts.review_view(grounded.questions, view)
     if checked.get("check_voices") or checked.get("無原話，不能還原所說內容"):
         return None
@@ -72,8 +82,7 @@ def decode(raw, view):
     if (vote.execution or vote.scene_id or vote.request != "none"
             or vote.personal not in ("none", "current") or vote.life or vote._life_error):
         return None
-    if vote.speech == "ok" and not answer_parts.complete(
-            grounded.questions, vote.answer_spans, view["以寧草稿"]["speech"]):
+    if vote.speech == "ok" and not oral.compatible(view, grounded, vote):
         vote.speech = "missing"
     return grounded, vote
 
@@ -113,8 +122,7 @@ class FirstReview:
     def needs_blind(self, read, scope):
         # The joint reviewer saw the speech. It must not corroborate a
         # multi-clause fact, remove a veto, or support a version change.
-        return self.vote is not None and (not self.current() or read.facts or scope.disclosures
-                                          or scope.continuations)
+        return self.vote is not None and (not self.current() or read.facts or scope.presentation == "voice")
 
     async def observe(self, judge, trace, fallback):
         await self.ready.wait()

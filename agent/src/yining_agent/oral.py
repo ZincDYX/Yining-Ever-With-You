@@ -45,16 +45,6 @@ independent=false 本身不是拒絕。台詞自相矛盾、張冠李戴或加�
 answers 僅列台詞實際引用的記憶，不能把相關的背景或未曾說出的內容算成台詞引用。當下感受和對剛聽到的話的追問本身不構成回憶。
 """
 
-# If the blind question analysis is still running, the critic can already
-# check the actual words. Neither task sees the other's proposed verdict.
-PARALLEL = """
-此時玩家問題還在獨立分析。先自行按玩家發問順序檢查台詞是否逐項答完。
-另填 answer_spans 字串陣列。每題只標一個直接回答的 answer_units 編號，多句共同回答只取最關鍵的一句。
-一句有多項答案，改用互不重疊的答案原文。沒有要回答的問題填 []，漏答填 missing。禁止嵌套陣列。
-若同時問及回憶與現在心情，voices 必須依實際台詞標註。
-""" + answer_parts.SPEAKERS
-
-
 def compatible(view, scope, vote):
     """Only reuse a concurrent vote when the question obligations still hold."""
     if (not scope or scope.question != "other" or scope.premise or scope.presentation == "show"

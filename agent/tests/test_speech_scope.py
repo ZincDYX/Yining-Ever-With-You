@@ -72,6 +72,22 @@ def test_coverage_is_bound_to_the_spoken_words():
     assert not slow.independent and slow.speech == "ok"
 
 
+def test_present_acknowledgement_has_no_write_or_owner_authority():
+    view = {"玩家原話": "我有一把蓝伞，我同桌有一把黄伞。", "evidence": {},
+            "以寧草稿": dict(speech="兩把顏色放在一起好亮。", refs=[], move="speak")}
+    raw = dict(_vote(), answers=[], answer_spans=[], questions=[], grounded="present",
+               owner="mixed", owner_words="", period="unusable", disclosures=[["u0", "u1"]])
+    scope, vote = speech_scope.decode(json.dumps(raw), view)
+    assert vote.speech == "ok" and not vote.period
+    assert scope.presentation == "voice" and scope.owner == "unclear" and not scope.disclosures
+    opening = SimpleNamespace(header=object(), closed=False)
+    first = speech_scope.FirstReview(opening)
+    first.offer(view)
+    first.vote = vote
+    assert first.needs_blind(SimpleNamespace(facts=[]), scope)
+    assert speech_scope.decode(json.dumps(raw), dict(view, 玩家原話="这是谁的伞？")) is None
+
+
 def test_missing_header_releases_waiter_without_any_network_request():
     async def run():
         first = speech_scope.FirstReview(None)
