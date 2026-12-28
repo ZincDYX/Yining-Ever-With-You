@@ -198,6 +198,39 @@ def test_recovery_keeps_assertion_next_to_question_but_rejects_its_premise(tmp_p
     with core.store.transaction() as db:
         record, = core.store.list(db, "player")
         assert record.content == LINE[:-1]
+        assert not journal.pending(db, "player", "one")
+
+
+@pytest.mark.parametrize("missing", ["omitted", "invalid", "rejected"])
+def test_partial_votes_cannot_discard_unexamined_clauses_or_replay_siblings(tmp_path, missing):
+    text = LINE + "我同学学的是建筑学。"
+    core, stamp = setup(tmp_path, text)
+    other = dict(subject="我同学", domain="attribute", attribute="专业", value="建筑学", units=["u2"])
+    if missing == "invalid":
+        other["units"] = ["u9"]
+    items = [ITEM] if missing == "omitted" else [ITEM, other]
+    calls = fake(core.provider, items, [True, False] if missing == "rejected" else [True])
+    assert asyncio.run(deferred.recover_one(core))
+    partial = missing != "rejected"
+    with core.store.transaction() as db:
+        record, = core.store.list(db, "player")
+        assert record.content == LINE[:-1]
+        trace = db.execute("SELECT trace FROM turns").fetchone()[0]
+        assert "建筑学" not in trace
+        review = json.loads(trace)["background_review"]
+        assert review["status"] == ("partial" if partial else "checked")
+        assert review["unreviewed_units"] == int(partial)
+        assert journal.pending(db, "player", "one") is partial
+        if partial:
+            assert db.execute("SELECT text FROM mem_input_journal").fetchone()[0] == text
+    stamp[0] += timedelta(hours=23)
+    assert not asyncio.run(deferred.recover_one(core))
+    stamp[0] += timedelta(hours=1)
+    assert not asyncio.run(deferred.recover_one(core))
+    with core.store.transaction() as db:
+        assert not journal.pending(db, "player", "one")
+        assert len(core.store.list(db, "player")) == 1
+    assert len(calls) == 2
 
 
 @pytest.mark.parametrize(("text", "owner"), [

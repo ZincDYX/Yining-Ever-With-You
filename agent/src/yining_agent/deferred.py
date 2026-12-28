@@ -6,7 +6,7 @@ import logging
 import re
 import sqlite3
 from types import SimpleNamespace
-from typing import Literal
+from typing import Literal, NamedTuple
 
 import httpx
 from pydantic import Field, StrictBool
@@ -22,6 +22,7 @@ from .memory.subjects import bound_to
 from .model_request import request, RequestBudget
 
 log = logging.getLogger(__name__)
+_QUESTION = re.compile(r"[^。！？!?；;\n]+[？?]")
 
 EXTRACT = """
 只整理玩家本輪明確新增的個人資訊，不能從問題倒推事實。只可引用 source_units，不能改寫引文。
@@ -65,7 +66,7 @@ class Item(Data):
         # A question cannot serve as testimony, even if a model nominates
         # just its declarative-looking premise. An adjacent, independently
         # asserted sentence remains eligible.
-        if any(m.start() < end and start < m.end() for m in re.finditer(r"[^。！？!?；;\n]+[？?]", text)):
+        if any(m.start() < end and start < m.end() for m in _QUESTION.finditer(text)):
             return None
         excerpt = text[start:end]
         owner = locate(self.subject, parts[0])
@@ -140,10 +141,15 @@ def independent_items(votes):
                  or folded(normalize(fact.attribute))) not in collisions]
 
 
-async def verify(core, job):
+class Findings(NamedTuple):
+    facts: tuple[ledger.Assertion, ...] = ()
+    unreviewed: int = 0
+
+
+async def verify(core, job) -> Findings:
     text = job.text
     if not acting.safe_text(text) or semantic.AMBIGUOUS.search(text.replace("?", "").replace("？", "")):
-        return []
+        return Findings()
     units = source_units(text)
     view = dict(player=text, source_units=units)
     model = core.provider
@@ -154,7 +160,7 @@ async def verify(core, job):
                         stage="fact_repair", window=RequestBudget(model, attempts=1))
     items = Extraction.model_validate_json(raw).items
     if not items:
-        return []
+        return Findings()
     # A bad span is not a transport failure. It neither blocks siblings nor
     # triggers repeated attempts until a model happens to approve it.
     proposed = [(item, bound) for item in items if (bound := item.bind(text, units))]
@@ -162,7 +168,7 @@ async def verify(core, job):
         raise ValueError("invalid_source_coordinates")
     with core.store.transaction() as db:
         if not core.review_enabled or not journal.current(db, job, core.store.now()):
-            return []
+            return Findings()
     # Do not reveal the extractor's class to the independent reader. The
     # same quotation may support a relationship event or a change without
     # giving the background writer authority to make an ordinary note.
@@ -173,7 +179,14 @@ async def verify(core, job):
     votes = Review.model_validate_json(raw).votes
     if votes.keys() != indexed.keys():
         raise ValueError("incomplete_vote")
-    return independent_items((item, fact, votes[k].permits(item)) for k, (item, fact) in indexed.items())
+    facts = independent_items((item, fact, votes[k].permits(item)) for k, (item, fact) in indexed.items())
+    # A negative vote resolves a candidate. An omitted clause received no
+    # vote at all. Neither case licenses an assertion about its content.
+    reviewed = {u for item, _ in proposed for u in item.units}
+    questions = _QUESTION.findall(text)
+    gaps = sum(1 for u, part in units.items() if u not in reviewed
+               and not (text.count(part) == 1 and any(part in q for q in questions)))
+    return Findings(tuple(facts), gaps)
 
 
 def _record(db, job, status, metrics):
@@ -187,15 +200,22 @@ def _record(db, job, status, metrics):
                 job.profile_id, job.turn_id, job.session_id))
 
 
-def apply(core, job, facts, metrics):
+def apply(core, job, findings: Findings, metrics):
     with core.store.transaction() as db:
         if not core.review_enabled:
             journal.purge(db)
             return
-        if not journal.consume(db, job, core.store.now()):
+        now = core.store.now()
+        if findings.unreviewed:
+            # Quarantine the original until its existing expiry. Do not
+            # reroll approvals or replay siblings already written here.
+            if not journal.retry(db, job, now, suspend=True):
+                return
+        elif not journal.consume(db, job, now):
             return
-        codes = [ledger.apply_deferred(core.store, db, job, fact) for fact in facts]
-        _record(db, job, "checked", dict(metrics, writes=codes))
+        codes = [ledger.apply_deferred(core.store, db, job, fact) for fact in findings.facts]
+        status = "partial" if findings.unreviewed else "checked"
+        _record(db, job, status, dict(metrics, writes=codes, unreviewed_units=findings.unreviewed))
 
 
 async def recover_one(core):
@@ -219,8 +239,8 @@ async def recover_one(core):
     metrics = {}
     try:
         with timing.collect(metrics):
-            facts = await verify(core, job)
-        apply(core, job, facts, metrics)
+            findings = await verify(core, job)
+        apply(core, job, findings, metrics)
     except (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError, asyncio.CancelledError) as exc:
         # Stop billing for permanent authorization failures, repeatedly
         # malformed responses and evidence that cannot be bound. The raw
