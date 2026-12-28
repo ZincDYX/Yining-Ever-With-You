@@ -1,4 +1,5 @@
 """An independent, bounded reading of the player's words before the actor proposes an answer."""
+import re
 from typing import Annotated, Literal
 
 from pydantic import Field, PrivateAttr, ValidationInfo, field_validator, model_validator
@@ -54,6 +55,22 @@ def recall_subject(row):
     return ""
 
 
+# A one-character title needs evidence of a complete noun phrase. Use the
+# original utterance: the model may have truncated both the title and question.
+# Accept separators, particles, coordination and independent predicate starts.
+_ROLE_END = re.compile(
+    r"$|[^\w]|[的呢吗呀啊和跟与也都各还又最会常是有在想爱把要]|以及|还有|分别|两[个人]|"
+    r"现在|以前|之前|后来|最近|平时|当时|今天|昨天|上次|喜欢|偏[爱好]|习惯|"
+    r"[选挑喝吃买看读练学做去拿说换改叫住听穿用]|[怎什哪几谁多]"
+)
+
+
+def _complete_title(name, text):
+    """Never match an abbreviated family role inside a longer word or name."""
+    matches = list(re.finditer(r"我(?:的)?" + re.escape(name), folded(text)))
+    return bool(matches) and all(_ROLE_END.match(m.string, m.end()) for m in matches)
+
+
 def _memory_subjects(subjects, text, questions):
     """Each requested owner needs a separate mention in a memory question."""
     questions = folded(questions)
@@ -66,8 +83,8 @@ def _memory_subjects(subjects, text, questions):
         # A single character may be part of a name or a longer title. Only
         # allow an abbreviated family role with the player's possessive.
         if len(name) == 1 and name != "我" and not (
-                family_role(name) and any(prefix + name in remaining and prefix + name in questions
-                                          for prefix in ("我", "我的"))):
+                family_role(name) and _complete_title(name, text)
+                and any(prefix + name in remaining and prefix + name in questions for prefix in ("我", "我的"))):
             return set()
         if (not literal or folded(literal) not in questions or name not in remaining
                 or not name or key in owners):
@@ -318,10 +335,16 @@ class SourceScope(QuestionScope):
         questions = "\0".join(locate(q, text) for kind, q in self.questions if kind == "memory")
         return _memory_subjects(self.subjects, text, questions)
 
-    def excludes(self, row):
+    def excludes(self, row, text=""):
         subject = recall_subject(row)
         if not subject or self.owner not in ("player", "other"):
             return False
-        if self.owner == "other" and (role := family_role(owner_key(self.owner_words))):
-            return recall_owner(subject) != role
+        if self.owner == "other":
+            name = owner_key(self.owner_words)
+            if role := family_role(name):
+                return recall_owner(subject) != role or len(name) == 1 and not _complete_title(name, text)
+            # A fully specified, longer title cannot grant a shorter family row.
+            stored = family_role(owner_key(subject))
+            if stored and name.startswith(stored[0]):
+                return True
         return (self.owner == "player") != (subject == "我")

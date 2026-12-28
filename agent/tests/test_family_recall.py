@@ -64,3 +64,32 @@ def test_two_periods_and_two_owners_still_need_matching_review_and_real_source()
     assert EvidenceScope.resolve(book, text, read, review, source).clarify
     read.period = "current"
     assert "e1" not in EvidenceScope.resolve(book, text, read, review, source).allowed
+
+
+@pytest.mark.parametrize("full,short,stored", [
+    ("我姐夫", "我姐", "我姐姐"),
+    ("我的哥们", "我的哥", "哥哥"),
+    ("我妹妹小艾", "我妹", "妹妹"),
+    ("我弟媳", "我弟", "弟弟"),
+])
+def test_role_prefix_never_authorizes_a_different_person(full, short, stored):
+    names = ("我", stored)
+    phrase = f"我和{full}各选了什么？"
+    scope = resolve(phrase, names=names, source=dict(owner="mixed", subjects=["我", short]))
+    assert scope.clarify and not scope.required
+    for words in (short, full):
+        source = dict(owner="other", owner_words=words, subjects=[])
+        scope = resolve(f"{full}最喜欢什么？", names=names, source=source,
+                        reader=dict(select=["e1"]), audit=dict(answers=["e1"]))
+        assert scope.clarify and not scope.required
+
+
+@pytest.mark.parametrize("text,words", [
+    ("我姐呢？", "我姐"), ("我的妈最喜欢什么？", "我的妈"), ("我弟的乐器是什么？", "我弟"),
+    ("我哥以前爱听什么？", "我哥"), ("你还记得我妹选了哪一个吗？", "我妹")
+])
+def test_complete_short_role_keeps_its_owner(text, words):
+    source = dict(owner="other", owner_words=words, subjects=[])
+    scope = resolve(text, names=("我", words[-1] * 2), source=source,
+                    reader=dict(select=["e1"]), audit=dict(answers=["e1"]))
+    assert scope.required == {"e1"} and not scope.clarify

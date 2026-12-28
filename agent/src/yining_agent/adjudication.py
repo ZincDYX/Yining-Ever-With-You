@@ -11,9 +11,17 @@ from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvid
 from .memory.models import POLICY
 from .story import norm
 
-Event = Literal["none", "apology", "promise", "fulfillment", "breach", "betrayal", "breakup",
-                "attraction", "uncertainty", "denial", "clarification", "care",
-                "dismissal", "surprise", "recall", "forgot", "mistake"]
+def _event_code(value):
+    # Keep stored event ids stable while making scene events distinct from
+    # the model's independent boolean recall field.
+    if isinstance(value, str) and value in ("room_recall", "room_forgot", "room_mistake"):
+        return value.removeprefix("room_")
+    return value
+
+
+Event = Annotated[Literal["none", "apology", "promise", "fulfillment", "breach", "betrayal", "breakup",
+                          "attraction", "uncertainty", "denial", "clarification", "care",
+                          "dismissal", "surprise", "recall", "forgot", "mistake"], BeforeValidator(_event_code)]
 
 
 PromiseWindow = Literal["same_day", "later", "unknown"]
@@ -392,12 +400,14 @@ EXPOSURE_REVIEW = """
 只在本輪新增第三人戀愛介入的證詞時附 threat_review 整數，依原話與目前關係獨立評估這次新增的風險。betrayal 須為 1..9，attraction 可為 0..9。評的是這件事的影響，不是她要表現多少嫉妒。回顧、提問、非戀愛互動不增加風險。此項單獨核對，不影響其他感受與計畫的審查。
 """
 
-INPUT_HEADER = RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE_REVIEW + """
+INPUT_POLICY = RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE_REVIEW
+INDEXED_HEADER = """
 你只審玩家本輪輸入和可寫入的資訊。approved 只能是從 0 開始的整數索引陣列，不得放物件或字串。戀愛關係事件不另作普通偏好。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
 {"event":"none","approved":[],"coverage":true,"mind":true,"action":false,"preference_request":"unknown"}
-未涉及的附加鍵不用輸出。只在有確認項或事件時，照以下規則附相應主體和原文證據。
+"""
+EVENT_CHECKS = """未涉及的附加鍵不用輸出。只在有確認項或事件時，照以下規則附相應主體和原文證據。
 room_question 僅在玩家直接向以寧詢問一件當前房間物品本身、來歷、用途或感受時填 objects 中對應 id 字串。這和物品歸屬是兩回事。其餘省略該鍵，禁止布林值或陣列。
-event 選 none/promise/fulfillment/breach/apology/betrayal/breakup/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
+event 選 none/promise/fulfillment/breach/apology/betrayal/breakup/attraction/uncertainty/denial/clarification/care/dismissal/surprise。room_recall/room_forgot/room_mistake 僅用於已介紹的房間物件。
 陳述或變更偏好本身不授權動作或推薦。要求的是以寧自己的看法時也不授權依玩家口味挑選。
 只有玩家自己現在的承諾算 promise，承認失約用 breach，明確報告已完成用 fulfillment，提議現在開始做用 none，為有紀錄的傷害向以寧直接致歉用 apology。僅僅自責、承認問題或解釋責任不代表致歉。首次披露違約但沒有舊約定時仍記 breach，parent 留空。
 日常新資訊、詢問、重提、他人行為、假設、引語、同理或理解感受都不是承諾、違約或致歉。沒有新關係事件用 none。
@@ -420,7 +430,7 @@ preference_request 與候選動作分開判斷。玩家原話的第一人稱指�
 mind 檢查情緒和計畫符合情境、猜測未當成事實。action 獨立核對玩家此刻的請求是否符合 candidate.action、target 和 objects 可用動作。共同查看對應 inspect。切換電源時，candidate.action 使用物件的 power_intent，實際執行對應 actions 的 toggle。原話明確要求且目標與方向都正確才授權。prior_outcomes 是先前的執行結果，只有 succeeded 表示完成；重新請求仍以本輪 player 及 objects 的實際狀態核對。即使沒有關係事件或還沒完成，符合就填 true。依個人偏好選擇或指示物件時，請求所授權的是 recommend 本身。即使是問句，candidate.action=recommend 與請求一致就填 action=true，target 應留空，物件由系統對照已核准的引用決定。"""
 
 INPUT_CHECKS += CONTINUATION_PROMPT
-INPUT = INPUT_HEADER + INDEXED_CLAIMS + INPUT_CHECKS
+INPUT = INPUT_POLICY + INDEXED_HEADER + EVENT_CHECKS + INDEXED_CLAIMS + INPUT_CHECKS
 
 LIFE_REVIEW = """
 先從頭到尾逐句找以寧對自己的斷言，尤其注意後半句的補充。personal 選一項，按優先順序：

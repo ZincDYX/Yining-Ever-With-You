@@ -27,7 +27,7 @@ delivery.move=speak，選填的 movement、task 放 delivery 內；其餘選填�
 appraisal、feeling 和 reliability 一律輸出整數，尤其 certainty 是 0 到 9 的整數。只有 confidence、strength 和 listen 強度用 0 到 1 的小數。
 輸出順序以這裡為準。心中選好證據，listen 之後立即寫 delivery。台詞一次把問題答全就停，別反問已知道的資料。
 舊記憶裡的相對日期屬於當時，不能挪到現在。回答只引用實際說出的部分。純告知或改變偏好就自然接住新資訊，不用回顧舊值。
-查問記憶不是關係事件。event=recall/forgot/mistake 僅限已介紹的房間物件。即使情緒變化很小也填寫後段。
+單純查問既有記憶用 who=question、event=none、recall=true。event=room_recall/room_forgot/room_mistake 需要已介紹的房間物件目標。即使情緒變化很小也填寫後段。
 {"delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},
 "who":"self","event":"none","select":[],
 "recall":false,"period":"current","action":"none","target":"","hide":0,

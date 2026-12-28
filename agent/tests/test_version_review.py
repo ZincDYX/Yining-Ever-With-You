@@ -5,13 +5,32 @@ import pytest
 from pydantic import ValidationError
 
 from test_episodes import app, ask, memories
-from yining_agent import version_review
+from yining_agent import adjudication, episodes, version_review
 from yining_agent.memory.facts import Claim
 
 
 CHANGE = Claim("我", "最喜欢的运动", "游泳", "update", "e0")
 SOURCE = "我换了兴趣，现在最喜欢的运动是游泳。"
 VOTE = dict(status="replace", previous="e0", owner="我", value="游泳")
+
+
+@pytest.mark.parametrize("stored", ["recall", "forgot", "mistake"])
+def test_scene_event_ids_are_distinct_from_the_lookup_flag(stored):
+    for label in (stored, "room_" + stored):
+        payload = dict(event=label, mind=True, action=False, coverage=True, approved=[])
+        assert adjudication.InputAudit.model_validate(payload).event == stored
+        read = episodes.Reading.model_validate(dict(who="question", event=label, confidence=.98,
+                                                   facts=[], recall=False, appraisal=None, feeling=None,
+                                                   reliability=None, target="book_01"))
+        assert read.event == stored and not read.recall
+    with pytest.raises(ValidationError):
+        adjudication.InputAudit.model_validate(dict(payload, event="room_betrayal"))
+
+
+def test_version_prompt_advertises_only_named_approvals():
+    assert '"change":' in version_review.PROMPT
+    assert '"approved":' not in version_review.PROMPT
+    assert adjudication.INDEXED_CLAIMS not in version_review.PROMPT
 
 
 def sample():

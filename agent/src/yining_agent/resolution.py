@@ -275,7 +275,7 @@ class EvidenceScope:
             if people is not None and recall_subject(row):
                 excluded = key not in people
             else:
-                excluded = (source and read.recall and source.excludes(row)
+                excluded = (source and read.recall and source.excludes(row, text)
                             and not cls.named_item(row, key, agreed, source, text, review, read))
             if excluded:
                 blocked.add(key)

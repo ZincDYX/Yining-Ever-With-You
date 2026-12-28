@@ -402,7 +402,7 @@ def input_check(judge, packet, trace, overlap=None):
         if (trace.get("input_staged") and reactions.enabled() and not packet.get("verify_sentence")
                 and not packet.get("verify_split") and version_review.eligible(candidate, packet)):
             schema = version_review.ChangeAudit
-            instruction = adjudication.INPUT_HEADER + version_review.INSTRUCTION + adjudication.INPUT_CHECKS
+            instruction = version_review.PROMPT
             view["source_units"] = {}
         if "feedback" in packet["continuity"]:
             instruction += episodes.CONVERSATION_SPACE

@@ -200,7 +200,7 @@ recall=true 表示玩家要求查詢本人、親友或過去經歷，select 只�
 詢問以寧本人的定稿經歷用 character.life，recall=false、select=[]。詢問約會中上次的說話內容、承認或透露的事用 who=question、event=none、recall=true。用 evidence 裡當事人的原話找依據，不能當作本輪再次告知。只問你現在的感受不等於要求重述經過。
 valid_for 由資料庫計算，usual 代表平常長期有效，current 代表當下有效。臨時選擇不會刪掉或改變長期記錄。多個版本以 valid_for 選取。
 非查詢用 recall=false，select=[]，period=current，day=0。period 為 current 當下選擇（臨時優先）、usual 平時的長期偏好（不含臨時）、former 上一版、first 最初、day 指定約會（day 填數字）、history 多版比較。單純問以前提過的資訊不表示已換過版本，未改變仍選 current。
-event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/breakup/attraction/uncertainty/denial/clarification/recall/forgot/mistake。
+event 可為 none/care/dismissal/surprise/promise/fulfillment/breach/apology/betrayal/breakup/attraction/uncertainty/denial/clarification/room_recall/room_forgot/room_mistake。
 承認造成傷害與表達歉意是兩個行為。只承認剛發生的失約用 breach，不論有無已記錄約定；單純自責不是 apology。為已知傷害直接致歉才用 apology。履約或違約只連 open，致歉只連 unresolved。假設、同理、引述和重提往事不算新事件。最後三項只用於已介紹的房內物件。link 是針對的那件未完成約定或傷害之 e 編號，語意有歧義留空。
 promise_window 表示承諾的履行期限。明確今天或本次約會內為 same_day，下次或以後為 later，不明或沒有承諾用 unknown。
 promise_target 專指以後的約定。promise 涉及場景物件就填 objects 唯一 id 或 comic，否則留空。action 和 target 只指當下，單純承諾填 none 和空字串。邀請現在執行只填 action，不算履約。
