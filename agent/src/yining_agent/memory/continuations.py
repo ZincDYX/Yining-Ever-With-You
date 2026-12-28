@@ -152,8 +152,14 @@ def pending_report(source, read, units, text):
     evidence = getattr(source, "_pending_report", None)
     # A fully identified speaker with two extracted fragments already has
     # a per-fragment check. Only an incomplete projection needs another vote.
-    if getattr(source, "owner", "") == "player" and len(read.facts) != 1:
-        return None
+    if len(read.facts) == 2:
+        ready = getattr(source, "_report", None)
+        # Already bound event fragments use their existing joint proof.
+        # A tentative pair needs an additional vote only to distinguish a
+        # result recorded as an attribute from a separate mutable property.
+        if (getattr(source, "owner", "") == "player" or ready and ready.links
+                or evidence and evidence.proposed and all(c.domain == "experience" for c in read.facts)):
+            return None
     if (not evidence or read.who != "self" or read.event != "none" or read.recall
             or read.action != "none" or read.confidence < .88 or len(read.facts) not in (1, 2)
             or tuple(source.disclosures) != evidence.excerpts):
