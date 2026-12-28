@@ -20,6 +20,17 @@ class Claim(NamedTuple):
 # An event reported in conversation is never a Unity execution receipt.
 EXPERIENCE = "reported_experience"
 PROPOSAL = "proposed_activity"
+OPEN_PREFERENCE = "reported_preference"
+
+
+def preference_slot(record):
+    """Player preference timeline shared by selectable values and private notes."""
+    if record.kind == "preference":
+        return record.key
+    if (record.kind == "note" and record.source_kind == OPEN_PREFERENCE
+            and record.binding and record.binding.subject == "我"):
+        return record.key
+    return ""
 
 
 def identity(text):

@@ -12,9 +12,11 @@ STEPS = (
     "budget_ms", "elapsed_ms", "pipeline_ms", "retrieval_ms", "source_ms", "interpret_ms",
     "first_content_ms", "draft_ms", "response_ms", "verify_ms", "state_update_ms",
     "audit_lead_ms", "preview_start_ms", "continuation_ms", "repairs", "stream_chunks",
+    "input_ready_ms", "reviews_joined_ms",
     *(stage + "_ms" for stage in sorted(timing.STAGES) if stage.endswith("_review")),
 )
 FLAGS = (
+    "input_review_overlap", "current_scope", "state_only_repair",
     "invalid_judgment", "source_recovered", "source_unavailable", "coverage_retry",
     "coverage_recovered", "coverage_unverified", "affect_recovered", "affect_unavailable",
     "audit_reused", "preview_ready_at_approval", "obsolete_audit_cancelled", "revision_context",

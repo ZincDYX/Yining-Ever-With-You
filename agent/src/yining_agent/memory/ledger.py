@@ -3,8 +3,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 
-from .anchors import folded
-from .facts import EXPERIENCE, PROPOSAL, identity, owner_candidates, owner_key
+from .anchors import folded, open_preference
+from .facts import EXPERIENCE, OPEN_PREFERENCE, PROPOSAL, identity, owner_candidates, owner_key, preference_slot
 from .models import Binding, MemoryRecord, POLICY
 from .statements import normalize
 from .store import _id, _write
@@ -20,6 +20,7 @@ class Assertion:
     category: str = ""
     excerpt: str = ""
     proposal: bool = False
+    note_domain: str = ""
 
 
 def slot(record):
@@ -31,6 +32,8 @@ def timeline_key(record):
     # its baseline. Use their exact typed coordinates without rewriting saves.
     if record.source_kind in (EXPERIENCE, PROPOSAL) and record.binding:
         return record.source_kind, record.binding.entity, slot(record)
+    if preference_slot(record):
+        return "preference", slot(record)
     if record.kind == "note" and record.binding:
         return record.binding.entity, folded(normalize(record.binding.attribute))
     return slot(record)
@@ -45,6 +48,10 @@ def apply(store, db, req, fact, consent):
         return "CLARIFY"
     if not consent and not fact.category:
         return "CONSENT"
+    if fact.note_domain and (fact.category or fact.excerpt or fact.subject != "我"
+                             or fact.literal not in req.input.text
+                             or not open_preference(fact.attribute, fact.literal, fact.note_domain)):
+        return "CLARIFY"
     rows = store.properties(db, profile)
     if len(owner_candidates(rows, fact.subject)) > 1:
         return "CLARIFY"
@@ -56,6 +63,7 @@ def apply(store, db, req, fact, consent):
     temporary = fact.operation == "temporary"
     active = [m for m in rows if m.status == "active" and bool(m.expires_at) == temporary]
     prior = next((m for m in active if m.id == fact.previous), None)
+    source_kind = OPEN_PREFERENCE if fact.note_domain else "attributed_user_statement"
     # A closed vocabulary is useful for consent-free, canonical preferences only.
     if fact.proposal and (not fact.excerpt or fact.subject != "我" or fact.operation != "add"):
         return "CLARIFY"
@@ -77,11 +85,17 @@ def apply(store, db, req, fact, consent):
             matches, key = [prior], slot(prior)
         else:
             return "CLARIFY"
-    elif fact.category:
-        if subject != "我" or fact.literal not in POLICY.values.get(fact.category, []):
+    elif fact.category or fact.note_domain:
+        if subject != "我" or (fact.category and fact.literal not in POLICY.values.get(fact.category, [])):
             return "CLARIFY"
-        key = fact.category
-        matches = [m for m in active if m.kind == "preference" and m.key == key]
+        key = fact.category or fact.note_domain
+        matches = [m for m in active if preference_slot(m) == key]
+        # Never silently demote a scene preference or expose an old private
+        # note. Crossing that boundary needs a specific, current predecessor.
+        if not consent and any(m.kind == "note" for m in matches):
+            return "CONSENT"
+        if not prior and any((m.kind == "note") != bool(fact.note_domain) for m in matches):
+            return "CLARIFY"
     else:
         coordinate = entity, folded(normalize(fact.attribute))
         family = [m for m in rows if m.status == "active" and m.kind == "note"
@@ -106,7 +120,8 @@ def apply(store, db, req, fact, consent):
         return "CLARIFY"
     if fact.operation == "correct" and not old:
         return "CLARIFY"
-    attribute = old.binding.attribute if old and old.binding and not fact.excerpt else fact.attribute
+    reuse_label = old and old.binding and not fact.excerpt and not fact.note_domain
+    attribute = old.binding.attribute if reuse_label else fact.attribute
     revision = "ADD"
     if old:
         correction = fact.operation == "correct"
@@ -126,7 +141,7 @@ def apply(store, db, req, fact, consent):
                           content=fact.excerpt or f"{fact.subject} · {attribute} · {fact.literal}",
                           binding=binding, day=req.date_number, created_at=now, updated_at=now,
                           source_ref=req.turn_id, valid_from=now, importance=.8, confidence=.95,
-                          source_kind=source_kind if fact.excerpt else "attributed_user_statement",
+                          source_kind=source_kind,
                           supersedes_id=old.id if old else None,
                           expires_at=now + timedelta(seconds=store.policy.temporary_seconds) if temporary else None)
     _write(db, record, revision, req.session_id, req.turn_id)

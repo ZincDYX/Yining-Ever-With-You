@@ -174,6 +174,18 @@ def response_context(base, read, decision, source=None):
     A reappraisal may discard a draft. Recreating it from the original scene
     would once again expose unrelated backstory and superseded values.
     """
+    if (not decision.action and not read.recall and not read.select and read.action == "none"
+            and source and source.question == "other" and not source.premise and source.questions
+            and all(kind == "feeling" for kind, _ in source.questions)
+            and source.presentation != "show" and not decision.links and not decision.parent
+            and not decision.accepted and base["scene"]["source"] in ("text", "asr")
+            and not contact(base["scene"])):
+        # Acknowledging a feeling can coincide with an affectionate act.
+        # Supply its confirmed meaning but no biography or room backstory.
+        current = social_context(base)
+        current["objective"]["questions"] = source.questions
+        current["decision"]["event"] = decision.event or "none"
+        return current
     if (decision.action or read.recall or base.get("questions")
             or read.action != "none" or read.who not in ("self", "other")
             or read.select or base["scene"]["source"] not in ("asr", "text")):
@@ -297,6 +309,11 @@ def input_review(packet, candidate):
                 candidate=candidate, source_units=source_units(packet["player"]) if candidate.get("facts") else {})
 
 
+def current_disclosure(scope):
+    return bool(scope and scope.disclosures and not scope.questions and not scope.premise
+                and scope.question == "other" and scope.presentation != "show")
+
+
 def review_sources(view, scope):
     """Separate recall from biography before the judge chooses sources.
 
@@ -304,7 +321,9 @@ def review_sources(view, scope):
     neither prove a shared action nor support a new autobiographical claim.
     Preserve names and live affordances, remove fiction as a citation source.
     """
-    if (not scope or scope.question != "other" or not scope.questions
+    fresh = (current_disclosure(scope) and not view["以寧草稿"].get("refs")
+             and not view["scene"].get("pointing") and not view["scene"].get("handoff"))
+    if not fresh and (not scope or scope.question != "other" or not scope.questions
             or scope.presentation == "show" or scope.disclosures
             or any(kind not in ("memory", "feeling") for kind, _ in scope.questions)):
         return view

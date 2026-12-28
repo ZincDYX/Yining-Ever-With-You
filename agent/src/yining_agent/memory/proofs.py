@@ -66,6 +66,46 @@ def source_units(text):
     return {f"u{i}": part for i, part in enumerate(s for s in units if s)}
 
 
+def keep_confirmed(before, after, first, second, statuses, units):
+    """Keep the first binding when a second pass relabels a sibling disclosure.
+
+    Only independently approved additions in distinct, self-contained clauses
+    qualify. The new review must locate every prior owner and literal again.
+    A changed topic or domain therefore has no authority to rewrite a row.
+    """
+    if (not before or len(after) <= len(before) or not first or not second.coverage
+            or any(v.event != "none" or v.antecedents or v.retractions or v.temporary
+                   or v.whole_source or v.spans for v in (first, second))
+            or any(f.operation != "add" or f.previous or f.proposal for f in (*before, *after))):
+        return after
+    indices = [i for i, state in enumerate(statuses) if state == "confirmed"]
+    if len(indices) != len(before) or sorted(second.approved) != list(range(len(after))):
+        return after
+
+    def citation(vote, index, fact):
+        key = str(index)
+        ref = vote.citations.get(key)
+        clause = units.get(ref, "")
+        if (index not in vote.approved or vote.subjects.get(key) != fact.subject
+                or fact.subject == "我" and index not in vote.direct
+                or not bound_to(fact.subject, clause) or not locate(fact.literal, clause)
+                or fact.excerpt and fact.excerpt != clause):
+            return None
+        return ref
+
+    original = {citation(first, i, f): f for i, f in zip(indices, before, strict=True)}
+    refs = [citation(second, i, f) for i, f in enumerate(after)]
+    if (None in refs or len(set(refs)) != len(after) or len(original) != len(before)
+            or not original.keys() <= set(refs)):
+        return after
+    kept = tuple(original.get(ref, fact) for ref, fact in zip(refs, after, strict=True))
+    if any((old.subject, old.literal) != (new.subject, new.literal)
+           for old, new in zip(kept, after, strict=True)):
+        return after
+    keys = {(owner_key(f.subject), f.category or f.note_domain or f.excerpt or folded(f.attribute)) for f in kept}
+    return kept if len(keys) == len(kept) else after
+
+
 def outside_event(part, event_quote):
     """A shorter quotation reserves its containing source unit and vice versa."""
     if not event_quote:

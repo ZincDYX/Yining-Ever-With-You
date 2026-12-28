@@ -10,9 +10,9 @@ from . import acting, agenda, semantic
 from .adjudication import (AffectionTarget, PromiseWindow, Event, FOCUS_SCOPE,
                             RELATIONSHIP_SCOPE, SIGNIFICANT)
 from .contracts import CATALOG, Data, Intent
-from .memory.facts import EXPERIENCE, PROPOSAL, Claim, identity, owner_key, unique_owner
+from .memory.facts import EXPERIENCE, PROPOSAL, Claim, identity, owner_key, preference_slot, unique_owner
 from .memory.ledger import Assertion
-from .memory.anchors import folded, locate, preference
+from .memory.anchors import PREFERENCE_LABELS, folded, locate, open_preference, outside_catalogue, preference
 from .memory.continuations import coalesced_report
 from .memory.proofs import direct_player_claim, experience_excerpt, outside_event, source_units, support
 from .memory.models import Feeling, Perspective
@@ -173,7 +173,7 @@ threat 只評這輪新確認的第三人戀愛介入風險。伴侶承認有另�
 READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE + """
 先從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。情緒只評估以寧。
 依實際情境判斷，數值僅示意。按末尾唯一的輸出格式填必填欄，省略無關的選填值。
-選填：有事件提供 affection_target,target_span,link。涉及承諾提供 promise_window,promise_target,outcome。查詢時填 select,period,day。
+選填：有事件提供 affection_target,target_span,link。涉及承諾提供 promise_window,promise_target,outcome。指定約會才填 day。選證據前先填 period，若有任一屬性需同時回答新舊兩版，整輪用 history，其他屬性只選提問所需版本。
 先讀 player。confidence 為對解讀的把握 (0 到 1)，明確陳述高於 0.95。不可挪用對未來是否成真的信心。
 若是玩家本人提出分手、承認不忠、承諾、失約或道歉，who 用 self，事件依本次言語行為分類。link 須為既有的 e 代號或空字串。
 第三人的習慣資訊用 other，兩位同名但身分不同的人必須分開建立，不能當成更正或澄清。原文主詞必須包含身分和人名，不能用玩家自己代替，不能將身分塞進屬性。
@@ -185,7 +185,8 @@ domain 必填。持久偏好從 drink/music/book 選一個，生活經歷用 exp
 玩家分享已發生、有後續可關心的生活進展或經歷時，提取 experience。subject 是原文當事人，value 逐字摘同一分句中具體的活動或事物名稱（2 至 24 字），attribute 概括主題與進展供搜尋。程式另取原文作證，不把整句改寫成 value。不同經歷各自 add。關係事件、物件屬性、偏好、假設、計畫及當下互動不屬此類。
 描述使用頻率、習慣或選擇次數時保留原本的表述和程度，寫為 attribute；不能推成喜歡或最愛。
 以資訊歸屬者為主體。談本人用「我」。他人用原文中能區分的完整稱呼（身分和名字），不能只用小名。
-以說話者自己為主語的連續動作，若後句省略同一人，所有分句統一沿用原文主語，物件名和具體欄位一起放在 attribute。即使只提取最後一個值，subject 也沿用前句主語，值只摘後句原文。出現新的明確主語就分開，歸屬不清就省略。
+玩家親述同一經歷，主句是活動、後句省略主語補充具體成果時，兩句各摘一個原詞作 experience，共用當事人，不能只留成果。獨立物件屬性另存。出現新主語要分開，歸屬不清就省略。
+以說話者自己為主語的連續動作，若後句省略同一人，物件名和具體欄位一起放在 attribute。單一屬性值在後句時，subject 沿用前句主語，值只摘後句原文。
 多人各自擁有或製作的同類物品，以擁有者或製作者為主體，屬性寫物品種類加具體欄位。獨立物件的名稱或屬性，用該分句中明確被描述的物件名詞為主體，不要拿前文的提供者或接收者當主人。新名字一律放值，不能當作自己的主體。
 一項只記一個可單獨詢問的值。描述物件的修飾詞不必重複拆成事實。同一物件分屬不同人時優先保留人物歸屬。主體和值逐字複製 player，保留簡繁體；持久飲品、音樂、閱讀喜好屬性固定為「飲品偏好」「音樂偏好」「閱讀偏好」，值只填最喜歡的實體。排行變化只存現居首位的偏好。只限當下的具體選擇用 temporary，仍要填對應 domain，previous 留空。它不改平時的偏好。
 問不同時期的變化請用 history，同時選舊值與新值。共同經歷只可使用 shared=true 的觀察。previous_visit 是上次約會，first_shared 是該類首次共同操作。不要按物件編號、引用順序或計畫推斷日期。
@@ -216,11 +217,12 @@ propose 若需要操作物件才完成，增填 plan_execution 為 objects 的 �
 recent 中的 outcomes 是場景執行結果。僅 succeeded 代表完成；未完成且本輪再次要求操作時，根據本輪原話與當前 objects 重新提出動作。先前允諾、台詞或計畫不代表已執行，不自動重做。
 action 是 none/look_at/point_at/inspect/lamp_on/lamp_off/repeat/continue/recommend，target 為可用物件 id。只有玩家要你根據玩家本人的喜好挑選、指示適合的物件，才填 recommend。若問的是以寧自己想推薦、介紹、展示或喜歡什麼，用 action=none，recall=false，不要求玩家偏好。根據記憶挑選物件一律用 recommend，recall=true，target=""，能否選出取決於查到的證據。請求用個人資料辨認實物時，先判斷玩家有沒有直接說出物件本名；沒有明說目標時只能填 recommend，禁止用 look_at 或 point_at 猜目標。手勢的請求即使是問句也要獨立處理，不能只記在 plan。玩家直接指定物件才用 point_at。一起看、讀或查看已存在的物件用 inspect，不能只寫進 plan。回顧已做過的事不執行動作。只有明確要求才改電源。開關操作用物件當前的 power_intent，target 填該物件 id，不能填 toggle。
 page 為 none/keep/revise，僅限玩家對眼前第二頁的意見。無目標時 target=""。
-無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 是八個整數的陣列。feeling 是八個具名整數，除 persistence 外，0 代表完全保留原狀。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
+無計畫用 ["none","","","",0]，無意圖 mind 用 ["","",""]。appraisal 和 feeling 依最後的結構填寫。feeling 除 persistence 外，0 代表完全保留原狀。即時感受可變，長期關係只據已確認的新事件評估；回憶過去不能重複計分。"""
 
 _OBSERVATION = """
-{"who":"self","event":"none","confidence":0.97,"recall":false,"select":[],
-"appraisal":[0,0,0,0,0,0,0,0],"feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0,
+{"who":"self","event":"none","confidence":0.97,"recall":false,"period":"current","select":[],
+"appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
+"feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0,
 "action":"none","target":"","new_facts":[]"""
 OBSERVE = READ + """
 若 source=ambient 且有 continuity.feedback，這是以寧自己選擇下一步的時機。who=sensor，沒有玩家新台詞，event=none，new_facts=[]，recall=false。時間經過不能證明態度改變或關係修復。
@@ -261,7 +263,8 @@ JOINT = READ + PERFORMANCE + """
 同一回合只做一次決定。先完成歸屬、事件、依據、情境和感受評估，再按該評估演出以寧對玩家說的話。
 先選 select 再說話。delivery 的 refs 必須完整列出自己用到的記憶。只談此刻就留空。第一人稱敘述物品屬性時，若原話的子句裡只有物品與屬性，subject 填原句物品名，不補出省略的所有者。只談物品的屬性，不能斷言是誰擁有。
 談現況、感受和邀請時，只回應眼前的事，不引入額外往事、物件來歷或旁人動作。回答共同操作只根據已執行的記錄，不引用物品設定。台詞是單行對話，句子之間用標點，禁止換行。
-台詞通常一到兩小句，先回答再接話，不必每句追問。只聽到描述的事物不能假裝看到、摸過或知道未描述的細節。只需口頭回應就別自述過往，不念心理數值或分析。
+台詞通常一到兩小句，先答完所有問題再停，不必每句追問。只聽到描述的事物不能假裝看到、摸過或知道未描述的細節。只需口頭回應就別自述過往，不念心理數值或分析。
+玩家詢問舊記憶用 recall=true、event=none。查詢本身沒有發生新的關係事件。
 先接眼前話題，避免重複上一句及總結對方。
 先選你有把握的那件事，再把它說成當面會講的話。問到你自己時只選一個最貼切的真實細節，說完整的一句，可以帶出此刻想和對方做什麼。不能用題外小故事填空。提到想做的事時，先核對自己的姿勢和手上有沒有東西。
 面對同一件心事，留意自己上一輪已經表達了什麼。讓玩家新說的話改變你這一刻的需求，自己做一個選擇，避免把剛問過的問題換句話再問。
@@ -275,7 +278,9 @@ JOINT = READ + PERFORMANCE + """
 語調 tone 可 gentle/fond/soft/bright/questioning/relieved/clinging/still/serious；strength 0 到 1。
 face 可 neutral/happy/angry/sad/relaxed/surprised，gesture none/nod/head_tilt/look_away，gaze player/away 或物件 id。
 movement stay/follow/approach/bed。task 僅實際推進有效既有計畫時填 g 編號。沒有新目標或掛念，省略 mind。
-輸出一個 JSON，嚴格按下列次序。who 必填 self/other/question/hypothetical/unclear，文字和轉錄沒有 sensor 或 none。把資料、情緒和操作放在台詞前，delivery 中 speech、refs、move 最先。move 固定 speak，要移動另填 movement。事件細節、時間、page、plan、mind 等選填欄僅在需要時接在 delivery 之後，放在外層。
+appraisal 和 feeling 都按鍵名輸出，appraisal 中只有 valence 可以小於零。
+先選台詞的來源。新消息只談你此刻的反應，問近況只用 state 和本次交談。只有被問具體經歷、來歷才可用角色往事及房間故事。不可加入自己曾做過、平常怎樣或今天發生的事來陪襯玩家。簡短直接，先答所問。
+輸出一個 JSON，嚴格按下列次序。who 必填 self/other/question/hypothetical/unclear，文字和轉錄沒有 sensor 或 none。把資料、情緒和操作放在台詞前，delivery 中 speech、refs、move 最先。move 固定 speak，要移動另填 movement。事件細節、page、plan、mind 等選填欄僅在需要時接在 delivery 之後，放在外層。
 """ + _OBSERVATION + """,
 "delivery":{"speech":"口語短句","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"}}
 """
@@ -393,7 +398,7 @@ def same_subject(left, right):
     return len(role_a) >= 2 and role_a == role_b
 
 
-def assertion(item, text, book, *, excerpt=""):
+def assertion(item, text, book, *, excerpt="", cited_preference=False):
     subject, key, value, operation, handle, domain = item
     # An addition has no predecessor. The ledger will still reject an active
     # conflicting value. Never connect homonyms through a speculative handle.
@@ -425,7 +430,8 @@ def assertion(item, text, book, *, excerpt=""):
         return None
     if subject != "我" and value in subject:
         return None
-    if prior and prior.kind == "preference" and subject != "我":
+    slot = preference_slot(prior) if prior else ""
+    if slot and subject != "我":
         return None
     if prior and (prior.source_kind == EXPERIENCE) != (domain == "experience"):
         return None
@@ -436,9 +442,19 @@ def assertion(item, text, book, *, excerpt=""):
             if unique_owner(book.rows, subject) != owner_key(prior.binding.subject):
                 return None
         subject = prior.binding.subject
-        if (prior.kind == "note" and domain != "experience"
+        if (prior.kind == "note" and not slot and domain != "experience"
                 and folded(norm(key)) != folded(norm(prior.binding.attribute))):
             return None
+        # A domain is a routing suggestion. An update cannot turn a reviewed
+        # ordinary property into a scene preference. Keep the existing type
+        # only when the speaker, field, value citation and predecessor agree.
+        if (cited_preference and operation == "update" and domain in PREFERENCE_LABELS
+                and prior.kind == "note" and prior.source_kind == "attributed_user_statement"
+                and not slot and subject == item.subject == "我"
+                and folded(key) == folded(prior.binding.attribute)
+                and folded(key) not in {folded(label) for label in PREFERENCE_LABELS.values()}
+                and outside_catalogue(value)):
+            return Assertion(subject, prior.binding.attribute, value, operation, prior.id)
     if domain == "experience":
         if (not excerpt or subject not in excerpt or value not in excerpt or not 2 <= len(value) <= 24
                 or operation not in ("add", "correct")
@@ -446,8 +462,14 @@ def assertion(item, text, book, *, excerpt=""):
                                                or folded(norm(value)) != folded(norm(prior.binding.literal)))):
             return None
         return Assertion(subject, key, value, operation, prior.id if prior else "", excerpt=excerpt)
-    category = ""
-    if subject == "我":
+    category = note_domain = ""
+    # The catalogue determines which scene actions are possible. A separate,
+    # explicitly cited preference can be kept verbatim in consented notes.
+    if cited_preference and open_preference(key, value, domain):
+        key = PREFERENCE_LABELS[domain]
+        if subject == "我":
+            note_domain = domain
+    elif subject == "我":
         category, value = preference(key, value, prior, domain)
         if domain != "attribute" and category != domain:
             return None
@@ -458,9 +480,9 @@ def assertion(item, text, book, *, excerpt=""):
         typed, _ = preference(key, value, prior, domain)
         if typed != domain:
             return None
-    if prior and prior.kind == "preference" and not category:
+    if slot and slot != (category or note_domain):
         return None
-    return Assertion(subject, key, value, operation, prior.id if prior else "", category)
+    return Assertion(subject, key, value, operation, prior.id if prior else "", category, note_domain=note_domain)
 
 
 def mind(read, book, req, records, consent):
@@ -571,7 +593,10 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
         if ((proposal or item.domain == "experience" and (verified_event or read.event == verdict.event == "none"))
                 and not read.recall and req.input.source in ("text", "asr")):
             excerpt = experience_excerpt(i, read.facts, proof, verdict, text)
-        fact = None if conflict else assertion(item, text, book, excerpt=excerpt)
+        cited = (proof.verified and proof.citation and proof.owner == item.subject
+                 and i in verdict.approved and (item.subject != "我" or i in verdict.direct)
+                 and str(i) not in verdict.antecedents)
+        fact = None if conflict else assertion(item, text, book, excerpt=excerpt, cited_preference=cited)
         # Lower global confidence may reflect an unrelated clause. Only a new,
         # independently attributed, literal fact can qualify on its own.
         corroborated = (not sensor and read.confidence >= .8 and item.operation == "add"
@@ -616,7 +641,7 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
                 statuses[1 - head] = "merged"
                 trace.pop("claim_rejections", None)
     keys = [(owner_key(f.subject), ("experience", f.previous or f.excerpt) if f.excerpt
-             else f.category or folded(norm(f.attribute))) for f in facts]
+             else f.category or f.note_domain or folded(norm(f.attribute))) for f in facts]
     unique = iter(keys.count(key) == 1 for key in keys)
     statuses = ["ambiguous" if s == "confirmed" and not next(unique) else s for s in statuses]
     decision.accepted = tuple(f for f, key in zip(facts, keys, strict=True) if keys.count(key) == 1)

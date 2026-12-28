@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from .db import Database, Transaction
 from .anchors import folded
+from .facts import identity, preference_slot
 from .models import (
     POLICY, Binding, Clock, EmbeddingProvider, MemoryPolicy, MemoryRecord, Mode, ObservedEvent, Statement,
 )
@@ -211,7 +212,6 @@ class MemoryStore(Database):
                     supersedes: str | None = None, day: int = 0, *, deadline=None) -> MemoryRecord:
         now = self.now()
         expires = deadline or (now + timedelta(seconds=self.policy.temporary_seconds) if temporary else None)
-        from .facts import identity
         rows = self.list(db, profile, history=True)
         owner = next((x.binding.entity for x in rows if x.binding and identity(x.binding.subject) == "我"), "player")
         binding = Binding(entity=owner, slot=key, subject="我", attribute=key, literal=value)
@@ -239,9 +239,13 @@ class MemoryStore(Database):
         if op == "NO_OP":
             return op
         _scope(db, profile_id, session_id)
-        rows = [m for m in self.list(db, profile_id, history=True)
-                if m.kind == "preference" and m.key == s.key]
+        rows = [m for m in self.properties(db, profile_id) if s.key and preference_slot(m) == s.key]
         active = [m for m in rows if m.status == "active" and bool(m.expires_at) == s.temporary]
+        # Classic statements have neither note consent nor a reviewed predecessor.
+        # A correction or deletion addresses the entire history of this slot.
+        affected = rows if op in ("DELETE", "CORRECT") else active
+        if any(m.kind == "note" for m in affected):
+            op = "CLARIFY"
         same = next((m for m in active if m.value == s.value), None)
         replaces = []
         if op == "DELETE":
@@ -277,6 +281,9 @@ class MemoryStore(Database):
         if report and (not key.startswith("report_") or report.owner not in quote):
             raise ValueError("unattributed_note")
         key = property_key(key)
+        if key in self.policy.values:
+            # Reserved for reviewed preferences, never for free-text note updates.
+            return "CLARIFY"
         notes = [m for m in self.list(db, profile) if m.kind == "note"]
         active = [m for m in notes if property_key(m.key) == key]
         if op in ("CORRECT", "UPDATE") and not active and not report and key.startswith("topic_"):
@@ -324,11 +331,14 @@ class MemoryStore(Database):
         key, canonical = canonical_value(value, self.policy)
         rows = self.list(db, profile_id)
         old = next((m for m in rows if m.id == memory_id and m.kind == "preference"), None)
-        if not old or old.key != key:
+        if not old or old.key != key or any(
+            m.kind == "note" and preference_slot(m) == key and bool(m.expires_at) == bool(old.expires_at)
+            for m in rows
+        ):
             raise ValueError("invalid_memory_or_type")
         self._retire(db, old, "corrected", session_id, turn_id, self.now())
         for m in rows:
-            if m.id != old.id and m.key == key and m.value == canonical:
+            if m.kind == "preference" and m.id != old.id and m.key == key and m.value == canonical:
                 if bool(m.expires_at) == bool(old.expires_at):
                     return m
         return self._preference(db, profile_id, session_id, turn_id, key, canonical,

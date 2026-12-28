@@ -1,17 +1,24 @@
 """Independent, optional corroboration of a dependent event clause."""
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated
 
 from pydantic import BeforeValidator
 
 from .anchors import folded, locate
+from .subjects import bound_to
 
 
 CONTINUATION_PROMPT = """
 同一件本人已經發生的生活經歷分成兩句時，另填 continuations，格式為 [[主分句的u編號,補充分句的u編號,"我"]]。
 僅限前句明寫「我」，緊接逗號後省略相同的主語，後句只補充同一件事的經過、結果或具體細節。兩句都要能原樣保存。若有第二人、其他主詞或獨立資訊、引語、關係事件、提議、疑問、條件或不確定，省略此欄。
-若需填 disclosures，只列主分句。若需核准事實，值在主句或跨逗號就以主句為 citations，值只在後句才以後句為 citations、主句為 antecedents。仍須核准主人及 direct。
+若需填 disclosures，同一經歷只列主分句，必填 continuations。若需核准事實，分別核對每個值，值在主句或跨逗號就以主句為 citations，值只在後句才以後句為 citations、主句為 antecedents。仍須核准主人及 direct。
+"""
+
+REPORT_SCOPE = """
+此次只核對兩項已發生的生活經歷是否屬於同一件事。後句若只補充前句的成果或細節且明確省略同一個主語，可用前句做主人分句。
+兩個值都要逐字出現，分別引用各自的值分句，主人欄和主人分句都要一致。兩項都可完整保留才輸出兩列。
+不同人、不同事件、獨立屬性、關係事件、引語、否定、假設、未完成、私密資訊或不確定，一律輸出 {"rows":[]}。
 """
 
 
@@ -106,11 +113,181 @@ def corroborated_excerpt(index, item, claims, verdict, units, text):
                 or raw.index(literal) > len(left) - 2):
             return ""
     if literal in units[second]:
-        if verdict.citations != {key: second} or verdict.antecedents != {key: first}:
+        # Two explicit, identical links already name the antecedent. A
+        # conflicting reference still vetoes the entire quotation.
+        agreed = not verdict.antecedents and evidence.links == vote
+        if verdict.citations != {key: second} or not (agreed or verdict.antecedents == {key: first}):
             return ""
     elif verdict.citations != {key: first} or verdict.antecedents:
         return ""
     return raw
+
+
+@dataclass(frozen=True)
+class ReportFragment:
+    """Identity of a proposed player disclosure within one immutable input.
+
+    Claim indices and generated search labels can change on a second read.
+    Only the cited unit and its unique literal can identify that same detail.
+    """
+    unit: str
+    literal: str
+
+    @classmethod
+    def resolve(cls, claim, unit, units, text):
+        if (claim.subject != "我" or claim.domain != "experience" or claim.operation != "add"
+                or claim.previous or not claim.attribute or not 2 <= len(claim.value) <= 24):
+            return None
+        literal = locate(claim.value, units.get(unit, ""))
+        if literal and folded(text).count(folded(literal)) == 1:
+            return cls(unit, literal)
+
+
+def pending_report(source, read, units, text):
+    """Request a separate ownership check, without granting either clause."""
+    evidence = getattr(source, "_pending_report", None)
+    # A fully identified speaker with two extracted fragments already has
+    # a per-fragment check. Only an incomplete projection needs another vote.
+    if getattr(source, "owner", "") == "player" and len(read.facts) != 1:
+        return None
+    if (not evidence or read.who != "self" or read.event != "none" or read.recall
+            or read.action != "none" or read.confidence < .88 or len(read.facts) not in (1, 2)
+            or tuple(source.disclosures) != evidence.excerpts):
+        return None
+    first, second, owner = evidence.links[0]
+    raw = original_pair(units, evidence.links, text)
+    if not raw or not bound_to(owner, units[first]) or evidence.excerpts != (units[first], units[second]):
+        return None
+    # A topic may be one word or span the original comma. Judge the two
+    # complete units in either case, without inventing another boundary.
+    if len(read.facts) == 1:
+        return evidence if ReportFragment.resolve(read.facts[0], first, {first: raw}, text) else None
+    refs = {part.unit for claim in read.facts for ref in (first, second)
+            if (part := ReportFragment.resolve(claim, ref, units, text))}
+    return evidence if len(refs) == len(read.facts) else None
+
+
+def report_properties(evidence, claims):
+    if len(claims) == 1:
+        # Supply two literal units without any inferred owner or summary.
+        # A reviewer may not fill in missing narrative or swap their order.
+        return {str(i): dict(domain="experience", value=part) for i, part in enumerate(evidence.excerpts)}
+    return {str(i): dict(domain=c.domain, value=c.value) for i, c in enumerate(claims)}
+
+
+def _locate_topic(verdict, claims, units, text):
+    """Resolve a head citation only inside an independently bound occurrence."""
+    lead, tail, _ = verdict.continuations[0]
+    if (verdict.citations == {"0": lead} and not verdict.antecedents
+            and ReportFragment.resolve(claims[0], tail, units, text)):
+        verdict = verdict.model_copy(update=dict(citations={"0": tail}, antecedents={"0": lead}))
+    if corroborated_excerpt(0, claims[0], claims, verdict, units, text):
+        return verdict
+
+
+def confirm_report(evidence, verdict, rows, claims, units, text):
+    """The blind vote must match every reviewed binding in the same occurrence."""
+    if len(rows) != 2 or verdict.continuations != evidence.links:
+        return verdict
+    candidate = verdict.model_copy()
+    candidate._report = evidence
+    lead, tail, owner = evidence.links[0]
+    if len(claims) == 1:
+        expected = {(0, owner, lead, lead, True), (1, owner, tail, lead, True)}
+        if set(rows) != expected or verdict.retractions or verdict.whole_source or verdict.spans:
+            return verdict
+        # Only after both complete units are independently bound can a
+        # single topic cite this occurrence as a single verbatim passage.
+        raw = original_pair(units, evidence.links, text)
+        candidate._report = ReportEvidence((raw,), evidence.links)
+        return _locate_topic(candidate, claims, units, text) or verdict
+    if not coalesced_report(claims, candidate, units, text, {}):
+        return verdict
+    expected = {(i, owner, verdict.citations[str(i)], lead, True) for i in range(len(claims))}
+    return candidate if set(rows) == expected else verdict
+
+
+def reconcile_reports(read, initial, revised, checked, rows, units, text):
+    """Reindex complementary approvals for the same player-reported occurrence.
+
+    The initial reviewer must have certified the link and the speaker. The
+    independent source reader must have identified both clauses. The second
+    pass can fill a gap but cannot change a literal, assign an owner, or
+    promote a claim on the strength of a disclosure alone.
+    """
+    evidence = getattr(initial, "_report", None)
+    if (not evidence or not initial.continuations or not initial.coverage or initial.omission
+            or initial.event != "none" or initial.spans or initial.whole_source
+            or initial.retractions or initial.temporary or not rows
+            or len(read.facts) != 1 or len(revised.facts) not in (1, 2)
+            or (read.day, read.period) != (revised.day, revised.period)
+            or any(r.who != "self" or r.event != "none" or r.recall or r.confidence < .88
+                   or r.action != "none" for r in (read, revised))):
+        return checked
+    lead, tail, owner = initial.continuations[0]
+    raw = original_pair(units, initial.continuations, text)
+    if (not raw or not evidence.covers(raw, units[lead], units[tail], initial.continuations)
+            or not bound_to(owner, units[lead]) or re.search(r"[你妳他她]", raw)):
+        return checked
+    ref = initial.citations.get("0")
+    if (initial.approved != [0] or initial.direct != [0] or initial.subjects != {"0": owner}
+            or len(initial.citations) != 1 or ref not in (lead, tail)
+            or initial.antecedents and (ref != tail or initial.antecedents != {"0": lead})):
+        return checked
+    if len(revised.facts) == 1:
+        # The source reader already bound the entire quotation. A blind
+        # recheck must locate the unchanged literal and its owner separately.
+        if (evidence.links == initial.continuations and evidence.excerpts == (raw,)
+                and ref == lead and read.facts == revised.facts
+                and rows == [(0, owner, tail, lead, True)]
+                and ReportFragment.resolve(read.facts[0], tail, units, text)):
+            return _locate_topic(initial, read.facts, units, text) or checked
+        return checked
+    previous = ReportFragment.resolve(read.facts[0], ref, units, text)
+    if not previous:
+        return checked
+
+    fragments = {}
+    for i, claim in enumerate(revised.facts):
+        for unit in (lead, tail):
+            part = ReportFragment.resolve(claim, unit, units, text)
+            if part:
+                fragments[i] = part
+    if {p.unit for p in fragments.values()} != {lead, tail} or previous not in fragments.values():
+        return checked
+    # The binding parser discards invalid rows. Inspect the original votes
+    # too, so a conflicting owner or citation can never look like abstention.
+    approved = {previous}
+    if len({row[0] for row in rows}) != len(rows):
+        return checked
+    for index, subject, unit, origin, direct in rows:
+        if (index not in fragments or unit != fragments[index].unit or subject != owner
+                or origin != lead or not direct or (unit == lead and index not in checked.approved)):
+            return checked
+        # An omitted subject requires explicit ownership on this pass and
+        # the other reviewer's independent same-event link above.
+        approved.add(fragments[index])
+    if approved != set(fragments.values()):
+        return checked
+    citations = {str(i): part.unit for i, part in fragments.items()}
+    combined = checked.model_copy(update=dict(
+        approved=list(fragments), direct=list(fragments), subjects={key: owner for key in citations},
+        citations=citations, antecedents={key: lead for key, unit in citations.items() if unit == tail},
+        continuations=initial.continuations))
+    combined._report = evidence
+    return combined
+
+
+def extend_report(before, after, statuses):
+    """A longer approved quote can improve coverage without changing row count."""
+    if len(before) != 1 or len(after) != 1 or sorted(statuses) != ["confirmed", "merged"]:
+        return None
+    original, updated = before[0], after[0]
+    if (not original.excerpt or len(original.excerpt) >= len(updated.excerpt)
+            or not updated.excerpt.startswith(original.excerpt)
+            or replace(updated, attribute=original.attribute, excerpt=original.excerpt) != original):
+        return None
+    return replace(original, excerpt=updated.excerpt)
 
 
 def coalesced_report(claims, verdict, units, text, rejections):

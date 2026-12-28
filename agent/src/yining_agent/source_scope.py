@@ -1,25 +1,27 @@
 """An independent, bounded reading of the player's words before the actor proposes an answer."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, PrivateAttr, ValidationInfo, field_validator, model_validator
 
 from . import answer_parts
 from .contracts import Data
-from .memory.anchors import locate
+from .memory.anchors import folded, locate
 from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence, original_pair
+from .memory.facts import owner_key
 from .memory.proofs import source_units
 
 
 PROMPT = """
 你正在讀玩家對沈以寧說的一句話，這是一對一的對話，第二人稱通常指沈以寧本人，引述時才按引述裡的角色判斷。只判斷 player，不猜答案。只輸出下列 JSON。
 topic 如有只用於理解追問在談哪個話題。延續當下關係或感受的追問屬 other，不是個人傳記。topic 絕不可用於填入引文、歸屬、授權、問題的前提或新事實，全部只從 player 取。
-{"owner":"unclear","owner_words":"","presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":"","questions":[]}
+{"owner":"unclear","owner_words":"","subjects":[],"presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":"","questions":[]}
 question 與 owner 分開。若問以寧自己的過去、個人習慣或人物經歷（含問題中預設的經歷）填 biography；問眼前物件的來歷或準備經過填 prop。玩家自身、兩人互動、現在感受、想像及其他都填 other。
 premise 僅用於 biography。若問法預先假設了以寧的某件往事，填這段前提的連續原文，否則留空。
 owner 只判斷被詢問或用來挑選物品的資料歸屬。owner_words 抄出所有者的最短原文，不是聽者或代為操作的人。
 當玩家詢問自己物件上的屬性時，另填 items 字串陣列，逐項摘出被問的無生命物件名詞原文，不含所有者與屬性。不要填人、代詞、稱謂、他人的物件或僅用於選物的候選物。其餘省略。
 player = 說話的玩家本人，第一人稱所有物、第一人稱的偏好或經歷。character = 正在被問的沈以寧本人，包括她過去做過什麼，即使有不合理前提也不准代她否認。
 third_party = 必須有獨立的第三個人作為所有者，明確寫出此人的名字、稱謂或第三人稱代詞。mixed = 同時詢問多名所有者。其餘 unclear。只問此刻的心情用 unclear。不要把 question 的 other 填進 owner。
+若同時問多人的記憶，即使共用一個問句或同一屬性，也填 owner=mixed，owner_words 抄第一人的稱呼。subjects 字串陣列逐人從 memory 提問摘出被問者的完整原文稱呼，玩家本人填「我」，親屬稱呼保留所有格。所有格中的「我」不另算一人。旁人、轉述者、聽者不列入。其餘填 subjects=[]。
 presentation 單獨判斷玩家是否授權當場操作。request_display 僅表示現在要操作眼前的物品，包含問句形式的操作請求、指出實物或挑選後展示。討論未來活動不授權現在操作。
 單純邀請一起查看某件物品時，聽者不是資料所有者，owner 填 unclear，question 填 other。若另外詢問來歷或經歷，一定要在 questions 逐項列出口頭問題。
 explicit_veto 僅限明說不要動手、撤回、否定或只要口頭回答，必須在 veto_words 抄出拒絕或限制的原文。它優先於前文。其餘一律 unspecified 且 veto_words 留空。
@@ -76,10 +78,12 @@ class QuestionScope(Data):
 
 class SourceScope(QuestionScope):
     _report: ReportEvidence | None = PrivateAttr(default=None)
+    _pending_report: ReportEvidence | None = PrivateAttr(default=None)
     continuations: Continuations = ()
     owner: Literal["player", "character", "other", "mixed", "unclear"]
     premise: str = Field(default="", max_length=600)
     owner_words: str = Field(default="", max_length=64)
+    subjects: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=6)
     items: list[str] = Field(default_factory=list, max_length=6)
     presentation: Literal["show", "voice", "unspecified"]
     disclosures: list[str] = Field(default_factory=list, max_length=8)
@@ -184,12 +188,37 @@ class SourceScope(QuestionScope):
                                              questions=questions, disclosures=[pair] if linked else disclosed,
                                              continuations=links))
         result._report = ReportEvidence(tuple(result.disclosures), links) if links or separate else None
+        # An unresolved owner can request a blind binding review only.
+        # Preserve the original scope so normalization cannot hide dissent.
+        pending = (pair and single_owner and self.presentation == "unspecified"
+                   and self.owner_words in ("", "我") and set(self.subjects) <= {"我"}
+                   and tuple(self.disclosures) == self.continuations[0][:2])
+        result._pending_report = ReportEvidence(tuple(disclosed), self.continuations) if pending else None
         return result
 
     def missing(self, facts):
         # Raw observations can only request an independent fact-only read.
         # They have no authority to create a fact or grant a gesture.
         return any(not any(locate(f.value, part) for f in facts) for part in self.disclosures)
+
+    def memory_subjects(self, text):
+        """Each requested owner needs a separate mention in a memory question."""
+        questions = folded("\0".join(locate(q, text) for kind, q in self.questions if kind == "memory"))
+        remaining = folded(text)
+        owners = set()
+        for span in sorted((s.strip() for s in self.subjects), key=len, reverse=True):
+            literal = locate(span, text)
+            name = owner_key(literal)
+            if (not literal or folded(literal) not in questions or name not in remaining
+                    or name in owners or len(name) < 2 and name != "我"):
+                return set()
+            # Consume possessives too. Splitting one person's title across
+            # overlapping question spans cannot establish a second owner.
+            for prefix in ("我的", "我", ""):
+                remaining = remaining.replace(prefix + name, "\0")
+                questions = questions.replace(prefix + name, "\0")
+            owners.add(name)
+        return owners
 
     def excludes(self, row):
         if not row.binding or not row.binding.subject or self.owner not in ("player", "other"):

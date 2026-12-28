@@ -115,6 +115,13 @@ class InputAudit(Observation):
     action: StrictBool
     preference_request: Literal["choose", "decline", "character", "recall", "unknown"] = "unknown"
 
+    @field_validator("room_question", mode="before")
+    @classmethod
+    def absent_room_reference(cls, value):
+        # A nullable/negative optional observation conveys no prop identity.
+        # Do not turn a truthy non-id into permission to inspect an object.
+        return "" if value is None or value is False else value
+
     def bind_claims(self, claims, text):
         """Bind whole-source or 1-based votes only with unique literal evidence."""
         if self.antecedents and not self.citations:
@@ -344,7 +351,7 @@ INPUT = RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE_REVIEW + """
 你只審玩家本輪輸入和可寫入的資訊。approved 只能是從 0 開始的整數索引陣列，不得放物件或字串。戀愛關係事件不另作普通偏好。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
 {"event":"none","approved":[],"coverage":true,"mind":true,"action":false,"preference_request":"unknown"}
 未涉及的附加鍵不用輸出。只在有確認項或事件時，照以下規則附相應主體和原文證據。
-room_question 單獨判斷言語行為。若玩家在直接向以寧詢問一件當前房間物品本身、來歷、用途或感受，填 objects 中對應 id。這和物品歸屬是兩回事。回憶玩家問過什麼、轉述他人、假設、陳述、否定時留空。
+room_question 僅在玩家直接向以寧詢問一件當前房間物品本身、來歷、用途或感受時填 objects 中對應 id 字串。這和物品歸屬是兩回事。其餘省略該鍵，禁止布林值或陣列。
 event 選 none/promise/fulfillment/breach/apology/betrayal/breakup/attraction/uncertainty/denial/clarification/care/dismissal/surprise。recall/forgot/mistake 僅用於已介紹的房間物件。
 陳述或變更偏好本身不授權動作或推薦。要求的是以寧自己的看法時也不授權依玩家口味挑選。
 只有玩家自己現在的承諾算 promise，承認失約用 breach，明確報告已完成用 fulfillment，提議現在開始做用 none，為有紀錄的傷害向以寧直接致歉用 apology。僅僅自責、承認問題或解釋責任不代表致歉。首次披露違約但沒有舊約定時仍記 breach，parent 留空。
@@ -397,7 +404,7 @@ proposal=true 可作為玩家曾提出邀請的記憶證據。只按 source 核�
 
 
 VERSION_REVIEW = """
-證據視窗同時可能包含多個時期的記錄。本次額外必填 period，僅按玩家原話決定。
+本次第一個 JSON 欄位必填 "period"，僅按玩家原話決定。只要問到同一屬性在不同時期的對照，整輪填 history，即使其餘問題只問當前值。
 比較不同時期用 history；只問前一版 former、最初 first、指定約會 day、平常 usual、其餘 current。
 不要僅因為有歷史記錄就選 history。比較時逐項核對說話對象、同一屬性和新舊方向；
 被替換的值不能當現況，混淆時標 speech=time，漏掉所問時段標 missing。answers 列出完整的依據。

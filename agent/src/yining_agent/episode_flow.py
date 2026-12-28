@@ -14,12 +14,13 @@ from .adjudication import InputAudit, SpeechAudit
 from .contracts import CATALOG, Proposal, TurnRequest
 from .dialogue import check_pending, elapsed
 from .memory.context import Directory, directory
-from .memory.continuations import corroborate
-from .memory.proofs import needs_sentence_proof, outside_event, source_units, split_claims
+from .memory.continuations import (REPORT_SCOPE, confirm_report, corroborate, extend_report,
+                                   pending_report, reconcile_reports, report_properties)
+from .memory.proofs import keep_confirmed, needs_sentence_proof, outside_event, source_units, split_claims
 from .planning import validate
 from .providers import ChatProvider, layers
 from .model_request import RequestBudget, request
-from .review_stream import ReviewStream, finish
+from .review_stream import ReviewStream, finish, projection
 from .story import ACTIVE, norm
 from . import source_scope
 from .stream_audit import DraftAudit
@@ -405,8 +406,7 @@ def review_reply(judge, view, questions, trace, *, passive=False):
     instruction = adjudication.SPEECH
     # A comparison must be authorized by the independent judge. The actor's
     # chosen period and references are deliberately not supplied as a hint.
-    if any(row.get("status") == "superseded" for row in view.get("evidence", {}).values()):
-        instruction += adjudication.VERSION_REVIEW
+    has_versions = any(row.get("status") == "superseded" for row in view.get("evidence", {}).values())
     # Only search what remains after the question-specific source restrictions.
     if candidates := life_history.source_index(view):
         view = dict(view, source_candidates=candidates)
@@ -421,6 +421,8 @@ def review_reply(judge, view, questions, trace, *, passive=False):
         instruction += answer_parts.SPEAKERS
     if passive:
         instruction += PASSIVE
+    if has_versions:
+        instruction += adjudication.VERSION_REVIEW
     return audit(judge, instruction, view,
                  PassiveCheck if passive else SpeechAudit, trace, "speech_review_ms")
 
@@ -537,24 +539,41 @@ class InputLane:
     async def review_claims(self, read, review, trace, source, deadline, override=None):
         text = self.reader["player"]
         pending = split_claims(read.facts, text) if self.notes and not read.recall else {}
+        units = source_units(text)
+        report = pending_report(source, read, units, text) if self.notes and not override else None
         proof = None
-        if pending and source and source.disclosures and read.who in ("self", "other"):
+        if report:
+            # Recheck the original literals in parallel. Neither earlier
+            # owner votes nor the proposed dependency are sent to the judge.
+            properties = report_properties(report, read.facts)
+            proof = asyncio.create_task(audit(
+                self.judge, adjudication.FACT_BINDINGS + REPORT_SCOPE,
+                dict(player=text, source_units=units, properties=properties),
+                adjudication.FactBindings, trace, "binding_review_ms"))
+        elif pending and source and source.disclosures and read.who in ("self", "other"):
             # This blind vote cannot see the proposed owners. Run it beside
             # the normal review, only for a genuinely split assertion.
             proof = asyncio.create_task(audit(
                 self.judge, adjudication.CLAUSE_OWNERS,
-                dict(player=text, source_units=source_units(text), properties={
+                dict(player=text, source_units=units, properties={
                     key: dict(attribute=read.facts[int(key)].attribute, value=value)
                     for key, value in pending.items()}),
                 adjudication.ClauseOwners, trace, "clause_review_ms"))
         try:
             verdict = override or await review.resolve(read)
-            if proof and any(int(key) in verdict.approved and key not in verdict.antecedents for key in pending):
+            if proof and (report or any(int(k) in verdict.approved and k not in verdict.antecedents for k in pending)):
                 try:
                     result = await asyncio.wait_for(proof, timeout=min(1.5, max(0., deadline - perf_counter())))
-                    verdict = result.corroborate(verdict, read.facts, pending, text)
+                    if report:
+                        verdict = confirm_report(report, verdict, result.rows, read.facts, units, text)
+                        trace["report_binding"] = "confirmed" if verdict._report else "rejected"
+                    else:
+                        verdict = result.corroborate(verdict, read.facts, pending, text)
                 except RECOVERY_ERRORS:
-                    trace["clause_review_unavailable"] = True
+                    if report:
+                        trace["report_binding"] = "unavailable"
+                    else:
+                        trace["clause_review_unavailable"] = True
         finally:
             if proof:
                 await finish(proof)
@@ -562,7 +581,9 @@ class InputLane:
             trace["antecedent_count"] = len(verdict.antecedents)
         if "feedback" in self.reader["continuity"]:
             trace["invitation"] = episodes.conversation_space(verdict, self.reader["recent"])
-        return corroborate(verdict, source)
+        # A blind binding vote has already resolved (or vetoed) the entire
+        # pair. Do not replace its evidence with the initial split spans.
+        return verdict if report else corroborate(verdict, source)
 
     async def understand(self, read, review, trace, confirmed, deadline, override=None, source=None):
         # The independent source reader knows about omissions before the
@@ -570,7 +591,8 @@ class InputLane:
         gap = self.missing(source, read)
         retryable = bool(self.notes and self.reader["player"] and not trace.get("reading_retry_field"))
         supplement = None
-        if gap and retryable and read.event == "none" and deadline - perf_counter() >= 1.5:
+        if (gap and retryable and read.event == "none" and deadline - perf_counter() >= 1.5
+                and not pending_report(source, read, source_units(self.reader["player"]), self.reader["player"])):
             packet = dict(self.reader, recent=[], source_units=source_units(self.reader["player"]),
                           review_clauses=source.disclosures)
             supplement = asyncio.create_task(request(self.model, episodes.READ + reading_recovery.FACTS_ONLY,
@@ -651,6 +673,13 @@ class InputLane:
         omitted = verdict.has_omission(self.reader["player"]) and outside_event(verdict.omission, event_quote)
         incomplete = (missing or uncertain_facts or omitted or trace.get("invalid_claims")
                       or any(s in gaps for s in trace["claims"]))
+        if (trace.get("report_binding") in ("rejected", "unavailable")
+                and not missing and not omitted and not trace.get("invalid_claims")
+                and sorted(trace["claims"]) == ["confirmed", "unbound"]):
+            # Both facts were already extracted. Rewording cannot resolve
+            # an ownership disagreement or override the independent veto.
+            trace.update(coverage_failure="report_unconfirmed", incomplete_input=True)
+            return read, decision
         if retryable and incomplete:
             # Reserve the end of the turn for the independent delivery check.
             available = min(5., deadline - perf_counter() - 1.)
@@ -661,7 +690,8 @@ class InputLane:
             # A supplementary extraction is optional. An outage, truncated
             # response or negative vote must not discard the verified first pass.
             try:
-                await asyncio.wait_for(self.complete_claims(read, decision, trace, source, supplement, event_quote),
+                await asyncio.wait_for(self.complete_claims(read, decision, trace, source, supplement, event_quote,
+                                                            initial=verdict),
                                        timeout=available)
             except RECOVERY_ERRORS as exc:
                 trace["coverage_failure"] = "timeout" if isinstance(exc, asyncio.TimeoutError) else "unavailable"
@@ -708,7 +738,8 @@ class InputLane:
         trace.update(affect_reassessment="accepted", affect_recovered=True)
         return revised
 
-    async def complete_claims(self, read, decision, trace, source=None, supplement=None, event_quote=""):
+    async def complete_claims(self, read, decision, trace, source=None, supplement=None, event_quote="", *,
+                              initial=None):
         deadline = perf_counter() + 5.
         packet = dict(self.reader, recent=[], invalid=trace["claims"],
                       source_units=source_units(self.reader["player"]))
@@ -781,6 +812,9 @@ class InputLane:
             vote = await audit(self.judge, prompt, evidence, schema,
                                trace, "binding_review_ms")
             checked = vote.bind(revised.facts, packet["player"])
+            if schema is adjudication.FactBindings and not event_quote:
+                checked = reconcile_reports(read, initial, revised, checked, vote.rows,
+                                            packet["source_units"], packet["player"])
         else:
             async with input_check(self.judge, packet, trace) as retry:
                 checked = await self.review_claims(revised, retry, trace, source, deadline)
@@ -796,10 +830,17 @@ class InputLane:
         correction = self.authorize(revised, checked, details, event_quote=event_quote)
         trace["supplement_status"] = details["claims"]
         trace["supplement_rejections"] = details.get("claim_rejections", {})
-        if not set(decision.accepted).issubset(correction.accepted):
+        if (not event_quote and set(details["claims"]) == {"confirmed"}
+                and not set(decision.accepted).issubset(correction.accepted)):
+            correction.accepted = keep_confirmed(decision.accepted, correction.accepted, initial, checked,
+                                                 trace["claims"], packet["source_units"])
+        extended = extend_report(decision.accepted, correction.accepted, details["claims"])
+        if extended:
+            correction.accepted = (extended,)
+        elif not set(decision.accepted).issubset(correction.accepted):
             trace["coverage_failure"] = "lost_confirmed"
             return
-        if len(correction.accepted) <= len(decision.accepted):
+        elif len(correction.accepted) <= len(decision.accepted):
             trace["coverage_failure"] = "no_gain"
             return
         decision.accepted = correction.accepted
@@ -809,7 +850,7 @@ class InputLane:
         trace["claim_scopes"] = details["claim_scopes"]
         if "claim_rejections" in details:
             trace["claim_rejections"] = details["claim_rejections"]
-        if (any(item not in ("confirmed", "relationship") for item in details["claims"])
+        if (any(item not in ("confirmed", "relationship", "merged") for item in details["claims"])
                 or source and source.missing(revised.facts)):
             trace.update(coverage_failure="partial", incomplete_input=True)
             return
@@ -1224,8 +1265,34 @@ async def read_source(judge, text, trace, recent=()):
     return result
 
 
+PASSIVE_GRACE_SECONDS = 1.4
+
+
+async def _passive_vote(voice, review, read, trace):
+    """Give the narrow vote priority. Only overlap a slow vote with an input check."""
+    if review.task is None:
+        done, _ = await asyncio.wait((voice,), timeout=PASSIVE_GRACE_SECONDS)
+        if not done:
+            # Reuse the stream's normal projection, equality check and cleanup.
+            # A speculative check cannot authorize a write or alter the reading.
+            review.early = projection(read.model_dump(mode="json"), review.fields)
+            review.task = asyncio.create_task(review.check(review.early))
+            trace["input_review_overlap"] = True
+    try:
+        _, critic, _ = await voice
+    except RECOVERY_ERRORS:
+        # Independent input can still survive a failed performance.
+        return None
+    vote = passive_authority(critic)
+    if vote and review.task is not None:
+        # Do not reset JointStream here: its checked draft and preview are valid.
+        await finish(review.task)
+    return vote
+
+
 async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, confirmed, deadline):
     """Make one decision. Only a failed or absent performance is regenerated."""
+    started = perf_counter()
     model = core.provider
     ambient = req.input.source == "ambient"
     handoff = ambient and "handoff" in packet["scene"]
@@ -1247,7 +1314,11 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
         room_question = semantic.room_topic(req, now, question=True)
 
         def read_only(source):
+            # Questions have their own answer coverage and source obligations.
+            # Start both reviews on the closed projections. Waiting to see if
+            # the speech judge also grants a passive vote serializes them.
             return bool(source and not room_question and not source.disclosures
+                        and not source.questions
                         and not source.premise and source.presentation == "unspecified"
                         and source.question == "other" and not trace.get("source_unavailable"))
 
@@ -1312,13 +1383,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 voice = asyncio.create_task(inspect_delivery(
                     core, pipeline, base, read, draft, overlap, passive=passive))
                 if passive:
-                    try:
-                        _, critic, _ = await asyncio.wait_for(asyncio.shield(voice), 2.4)
-                        override = passive_authority(critic)
-                    except RECOVERY_ERRORS:
-                        # Full input verification can still preserve a valid
-                        # observation. The delivery task is joined below.
-                        pass
+                    override = await _passive_vote(voice, review, read, trace)
                     if override:
                         trace["audit_mode"] = "passive"
                         read = read.model_copy(update={"mind": ("", "", "")})
@@ -1339,6 +1404,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 return result
 
             bound = BoundTurn.bind(read, decision, trace)
+            trace["input_ready_ms"] = elapsed(started)
             base["decision"] = bound.view()
             if handoff:
                 base["initiative"] = dict(received=packet["scene"]["handoff"])
@@ -1355,9 +1421,9 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             stale = (read.event != bound.event or trace.get("affect_recovered")
                      or trace.get("assessment") or not decision.mind
                      or (trace.get("revision_context") and draft and draft.refs))
-            if draft and stale and not read.recall and not voice.done():
-                # This performance can no longer be used. Recall still needs
-                # the original vote to distinguish an empty lookup below.
+            if (draft and stale and not voice.done()
+                    and not _may_need_empty_lookup(book, source, read, decision, trace)):
+                # Only a genuinely empty lookup can still need the old vote.
                 await finish(voice)
                 await pipeline.reset()
                 trace["obsolete_audit_cancelled"] = True
@@ -1370,6 +1436,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                         raise
                     trace["delivery_fault"] = type(exc).__name__
                     line = verdict = ticket = None
+            trace["reviews_joined_ms"] = elapsed(started)
             # A changed interpretation invalidates its draft, never its independently verified input.
             if isinstance(verdict, PassiveCheck) and not verdict.coherent:
                 trace["assessment"] = "incoherent_delivery"
@@ -1392,19 +1459,26 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             await finish(*(t for t in (reading, voice, observer, prepared) if t))
 
 
-def empty_lookup(book, source, read, decision, verdict, trace):
+def _may_need_empty_lookup(book, source, read, decision, trace):
     if (not source or source.question != "other" or source.presentation == "show"
             or book.handles or trace.get("coverage_unverified") or len(source.questions) > 1):
         return False
     if source.questions:
         if (source.questions[0][0] != "memory" or source.presentation not in ("unspecified", "voice")
-                or trace.get("preference_request") == "choose" or not verdict):
+                or trace.get("preference_request") == "choose"):
             return False
     elif trace.get("preference_request") != "recall":
         return False
     return (read.who == "question" and read.recall and not read.facts and read.action == "none"
-            and not decision.event and not decision.action and not decision.accepted and not decision.links
-            and (not verdict or (verdict.request == "none" and not verdict.execution)))
+            and not decision.event and not decision.action and not decision.accepted and not decision.links)
+
+
+def empty_lookup(book, source, read, decision, verdict, trace):
+    if not _may_need_empty_lookup(book, source, read, decision, trace):
+        return False
+    if not verdict:
+        return not source.questions
+    return verdict.request == "none" and not verdict.execution
 
 
 async def empty_response(core, judge, req, packet, base, book, read, decision, verdict, source, trace, line, prepared):
@@ -1423,6 +1497,8 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
     ambient = req.input.source == "ambient"
     handoff = ambient and "handoff" in packet["scene"]
     trace["phase"] = "deliver"
+    trace["proposed_window"] = read.period
+    trace["reviewed_window"] = verdict.period if verdict else ""
     read = resolution.reconcile_period(book, read, verdict, line)
     trace["time_window"] = read.period
     scope = None
@@ -1521,6 +1597,14 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
             if (setting and not verdict.life and not line.refs and not verdict.answers
                     and verdict.grounded != "unknown"):
                 issue, reason = "unsupported", "life_missing"
+            if (not issue and verdict.life_keys and perspective.current_disclosure(source)
+                    and not read.select and not read.recall and read.action == "none"
+                    and not decision.action and decision.accepted and not scope.required
+                    and not line.refs and not verdict.answers and not perspective.contact(packet["scene"])):
+                # An authored passage can never back a response constrained
+                # to the player's new facts. Do not pay for a second life audit.
+                issue, reason = "unsupported", "life_outside_current"
+                trace["current_scope"] = True
             if not issue:
                 error = await life_history.verify(judge, audit, base, line, verdict, source, trace)
                 if error:
@@ -1731,5 +1815,7 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
             correction = perspective.response_context(correction, read, decision, source)
             if trace.get("revision_context") and not decision.accepted:
                 correction = perspective.social_context(correction)
+            if correction.get("objective", {}).get("present_only") and domains == {"feeling"}:
+                trace["state_only_repair"] = True
         answer_parts.revise(questions, correction)
         line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket, scope=source)

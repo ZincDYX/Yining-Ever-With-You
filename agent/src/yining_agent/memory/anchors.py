@@ -37,6 +37,22 @@ _DOMAINS = {
     "book": {"讀物", "閱讀", "書籍"},
 }
 
+PREFERENCE_LABELS = {"drink": "飲品偏好", "music": "音樂偏好", "book": "閱讀偏好"}
+
+
+def outside_catalogue(literal):
+    try:
+        canonical_value(literal)
+    except ValueError:
+        return True
+    return False
+
+
+def open_preference(attribute, literal, domain):
+    """A reviewed non-catalogue value may be a note, never a scene selection."""
+    return (domain in PREFERENCE_LABELS and folded(attribute) == folded(PREFERENCE_LABELS[domain])
+            and outside_catalogue(literal))
+
 
 def preference(attribute, value, previous=None, domain_id="attribute"):
     """An allowed drink name alone cannot turn a possession into a preference."""

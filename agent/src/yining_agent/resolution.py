@@ -163,17 +163,31 @@ def requires_receipt(req, read, review, line, decision):
 
 
 def reconcile_period(book, read, review, line):
-    """Only widen to a comparison when all selections independently name the same chain."""
+    """Widen only for unanimously selected, independently supported comparisons."""
     if (not review or not line or not read.recall or read.period != "current"
             or review.period != "history" or review.grounded != "memory" or review.speech != "ok"
             or len(review.answers) < 2 or not set(review.answers) == set(read.select) == set(line.refs)):
         return read
-    versions = [book.handles.get(h) for h in review.answers]
-    if (all(m and m.kind in ("note", "preference") and not m.expires_at for m in versions)
-            and {m.status for m in versions} == {"active", "superseded"}
-            and len({(m.entry.subject_id, slot(m)) for m in versions}) == 1):
+    versions = [book.handles.get(h) for h in set(review.answers)]
+    if (not all(m and m.kind in ("note", "preference") and not m.expires_at for m in versions)
+            or {m.status for m in versions} != {"active", "superseded"}):
+        return read
+    if len({(m.entry.subject_id, slot(m)) for m in versions}) == 1:
         return read.model_copy(update={"period": "history"})
-    return read
+    # A second person or property may have only a current value. That
+    # cannot establish the former value of a different person or property.
+    if (read.action != "none" or getattr(review, "request", None) != "none"
+            or review.execution or review.roles != "aligned"):
+        return read
+    live = {(m.entry.subject_id, slot(m)): m for m in versions if m.status == "active"}
+    if len(live) != sum(m.status == "active" for m in versions):
+        return read
+    for prior in versions:
+        if prior.status == "superseded":
+            current = live.get((prior.entry.subject_id, slot(prior)))
+            if not current or current.supersedes_id != prior.id:
+                return read
+    return read.model_copy(update={"period": "history"})
 
 
 @dataclass(frozen=True)
@@ -182,6 +196,27 @@ class EvidenceScope:
     required: frozenset
     blocked: frozenset
     clarify: bool
+
+    @staticmethod
+    def named_people(timed, agreed, source, text, review, read):
+        """A per-person reading can resolve a collapsed owner label for speech only.
+
+        Legacy readings keep their ordinary owner checks. A disputed list
+        cannot turn a mixed label into permission to use every person's row.
+        """
+        if not source or not read.recall or len(source.subjects) < 2:
+            return None
+        if (source.owner == "character" or source.question != "other" or source.presentation == "show"
+                or read.action != "none" or not review or review.roles != "aligned" or review.execution
+                or review.request != "none" or review.speech != "ok" or review.grounded != "memory"
+                or len(agreed) < 2 or not agreed == set(read.select) == set(review.answers)):
+            return set()
+        owners = source.memory_subjects(text)
+        if (source.owner == "player" and "我" not in owners
+                or source.owner == "other" and owner_key(source.owner_words) not in owners):
+            return set()
+        selected = {k: owner_key(timed[k].binding.subject) for k in agreed if timed[k].binding}
+        return agreed if selected.keys() == agreed and set(selected.values()) == owners else set()
 
     @staticmethod
     def named_item(row, key, agreed, source, text, review, read):
@@ -224,11 +259,16 @@ class EvidenceScope:
         timed = book.eligible(read.period, read.day)
         agreed = (set(read.select) & set(review.answers) & timed.keys()
                   if review and read.recall else set())
+        people = cls.named_people(timed, agreed, source, text, review, read)
         qualifier = locate(review.qualifier, text) if review else ""
         allowed, blocked = {}, set()
         for key, row in timed.items():
-            if (source and read.recall and source.excludes(row)
-                    and not cls.named_item(row, key, agreed, source, text, review, read)):
+            if people is not None and row.binding:
+                excluded = key not in people
+            else:
+                excluded = (source and read.recall and source.excludes(row)
+                            and not cls.named_item(row, key, agreed, source, text, review, read))
+            if excluded:
                 blocked.add(key)
                 continue
             ambiguous = book.ambiguous(text, row)
