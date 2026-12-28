@@ -90,7 +90,7 @@ class Review(Data):
 def needs_review(trace, decision):
     """A declined performance alone is not a reason to repeat a valid input."""
     if (trace.get("isolated") or decision.action or trace.get("report_binding") == "rejected"
-            or decision.replaces):
+            or decision.replaces or trace.get("version_review") is False):
         return False
     if (decision.accepted and all(f.operation != "add" for f in decision.accepted)
             and all(status == "confirmed" for status in trace.get("claims", ()))

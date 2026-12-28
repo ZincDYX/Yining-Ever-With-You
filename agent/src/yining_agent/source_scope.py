@@ -7,7 +7,7 @@ from . import answer_parts
 from .contracts import Data
 from .memory.anchors import folded, locate
 from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence, original_pair
-from .memory.facts import owner_key, property_of
+from .memory.facts import family_role, owner_key, property_of, recall_owner
 from .memory.proofs import source_units
 
 
@@ -59,18 +59,25 @@ def _memory_subjects(subjects, text, questions):
     questions = folded(questions)
     remaining = folded(text)
     owners = set()
-    for span in sorted((s.strip() for s in subjects), key=len, reverse=True):
+    for span in sorted((s.strip() for s in subjects), key=lambda s: (s != "我", len(s)), reverse=True):
         literal = locate(span, text)
         name = owner_key(literal)
+        key = family_role(name) or name
+        # A single character may be part of a name or a longer title. Only
+        # allow an abbreviated family role with the player's possessive.
+        if len(name) == 1 and name != "我" and not (
+                family_role(name) and any(prefix + name in remaining and prefix + name in questions
+                                          for prefix in ("我", "我的"))):
+            return set()
         if (not literal or folded(literal) not in questions or name not in remaining
-                or name in owners or len(name) < 2 and name != "我"):
+                or not name or key in owners):
             return set()
         # Consume possessives too. Splitting one person's title across
         # overlapping question spans cannot establish a second owner.
         for prefix in ("我的", "我", ""):
             remaining = remaining.replace(prefix + name, "\0")
             questions = questions.replace(prefix + name, "\0")
-        owners.add(name)
+        owners.add(key)
     return owners
 
 
@@ -315,4 +322,6 @@ class SourceScope(QuestionScope):
         subject = recall_subject(row)
         if not subject or self.owner not in ("player", "other"):
             return False
+        if self.owner == "other" and (role := family_role(owner_key(self.owner_words))):
+            return recall_owner(subject) != role
         return (self.owner == "player") != (subject == "我")

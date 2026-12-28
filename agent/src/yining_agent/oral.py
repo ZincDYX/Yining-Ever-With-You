@@ -10,7 +10,7 @@ from typing import Literal
 
 from pydantic import Field, StrictBool, StrictInt, ValidationError
 
-from . import acting, adjudication, answer_parts, episodes, perspective, planning, reactions, resolution, working
+from . import acting, adjudication, answer_parts, episodes, perspective, planning, reactions, resolution, semantic, working
 from .contracts import Data, Proposal
 from .dialogue import check_pending
 from .story import norm
@@ -136,6 +136,32 @@ class Header(Data):
         if any(m.expires_at or m.kind not in ("note", "preference") for m in records):
             return None
         return records
+
+
+def factual_projection(read, decision, source, line, trace):
+    """A room label without a target need not invalidate a pure lookup.
+
+    Only after input authorization, compare the remaining dependency surface
+    with that of an ordinary oral query. This never publishes a preview. The
+    original independent speech vote and normal delivery checks still apply.
+    """
+    if (not source or not source.questions or source.disclosures or source.premise
+            or source.presentation == "show" or any(kind != "memory" for kind, _ in source.questions)
+            or trace.get("assessment") or trace.get("source_unavailable") or trace.get("coverage_unverified")
+            or trace.get("revision_context") or trace.get("preference_request") == "choose"
+            or read.who != "question" or not read.recall or not read.select or read.facts
+            or read.event not in ("none", *semantic.STORY_EVENTS) or read.target or read.link
+            or read.action != "none" or read.plan[0] != "none" or read.plan_execution or read.page != "none"
+            or decision.event or decision.action or decision.accepted or decision.replaces
+            or decision.commitment or not decision.mind or not line.refs or line.task or line.history
+            or line.move != "speak" or line.movement != "stay" or set(read.select) != set(line.refs)):
+        return None
+    try:
+        return Header(who=read.who, event="none", recall=True, period=read.period, select=read.select,
+                      action=read.action, target=read.target, hide=read.appraisal.reserve,
+                      delivery=line, independent=False, day=read.day) if read.appraisal else None
+    except ValidationError:
+        return None
 
 
 @dataclass

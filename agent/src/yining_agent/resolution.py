@@ -5,7 +5,7 @@ from . import recall
 from .contracts import Intent
 from .memory import MemoryRecord
 from .memory.anchors import folded, locate
-from .memory.facts import owner_key
+from .memory.facts import owner_key, recall_owner
 from .memory.ledger import slot
 from .source_scope import recall_subject
 
@@ -222,9 +222,9 @@ class EvidenceScope:
             return set()
         owners = source.memory_subjects(text)
         if (source.owner == "player" and "我" not in owners
-                or source.owner == "other" and owner_key(source.owner_words) not in owners):
+                or source.owner == "other" and recall_owner(source.owner_words) not in owners):
             return set()
-        selected = {k: owner_key(subject) for k in agreed if (subject := recall_subject(timed[k]))}
+        selected = {k: recall_owner(subject) for k in agreed if (subject := recall_subject(timed[k]))}
         return agreed if selected.keys() == agreed and set(selected.values()) == owners else set()
 
     @staticmethod

@@ -392,7 +392,7 @@ EXPOSURE_REVIEW = """
 只在本輪新增第三人戀愛介入的證詞時附 threat_review 整數，依原話與目前關係獨立評估這次新增的風險。betrayal 須為 1..9，attraction 可為 0..9。評的是這件事的影響，不是她要表現多少嫉妒。回顧、提問、非戀愛互動不增加風險。此項單獨核對，不影響其他感受與計畫的審查。
 """
 
-INPUT = RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE_REVIEW + """
+INPUT_HEADER = RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE_REVIEW + """
 你只審玩家本輪輸入和可寫入的資訊。approved 只能是從 0 開始的整數索引陣列，不得放物件或字串。戀愛關係事件不另作普通偏好。先依 player 原話獨立判斷玩家此刻對以寧做了什麼。輸出
 {"event":"none","approved":[],"coverage":true,"mind":true,"action":false,"preference_request":"unknown"}
 未涉及的附加鍵不用輸出。只在有確認項或事件時，照以下規則附相應主體和原文證據。
@@ -406,18 +406,21 @@ promise_window 只依本輪承諾的明確時間判斷。今天或這次約會�
 promise_target 只在 event 為 promise 時按玩家原話獨立識別未來約定的物件。填 objects 的唯一 id 或 comic，無關、無法識別則留空。與當下的 action 授權分開。
 parent 只填同一件事的唯一 e 編號，fulfillment/breach 要找 open，apology 要找 unresolved。不能根據距離最近決定。
 明確點名一件眼前實物、請求當下操作時，preference_request 是 unknown，action 核對當前指令；不能沿用任何舊輪的許可或否定。只有本句明確拒絕才視為拒絕。
-索引從 0 開始。approved 只填原話支持的 candidate.facts 的整數索引陣列。逐項核對屬性、值、歸屬、時效、否定與版本。即使有多人也逐條核對，不用整句的主角代替每條事實的主人。
+"""
+INDEXED_CLAIMS = """索引從 0 開始。approved 只填原話支持的 candidate.facts 的整數索引陣列。逐項核對屬性、值、歸屬、時效、否定與版本。即使有多人也逐條核對，不用整句的主角代替每條事實的主人。
 experience 核對當事人、生活經歷及結果。value 是同一分句中的主題原詞，attribute 是檢索摘要，不能添寫細節。僅核准能單獨理解的直接陳述，填寫 citations 和 subjects，本人親述須填 direct。假設、轉述引語、請求及未實現的計畫不核准。
 proposal 單獨核對玩家是否直接邀請以寧未來一起參與某項明確活動。未確認邀請可用問句，event=none，不能授權當下動作。只核准能獨立理解的原文，拒絕追問、個人計畫、轉述、假設、當下操作。核准時必填 approved 和 direct，citations 填實際邀請的分句，subjects 固定「我」代表玩家，即使省略主語。
 每個核准項提供 subjects（原文中具體主人）與 citations（source_units 中同時含有原主人和完整值的 u 編號）。例格式 {"approved":[0,1],"subjects":{"0":"我","1":"同事"},"citations":{"0":"u0","1":"u1"},"direct":[0]}。索引與 u 編號彼此獨立。禁止用另一子句的值配對。direct 只列玩家親自直接陳述自己事實的索引。轉述、引語中的我、假設、替別人做事均不算。
 唯一例外是同一句逗號後省略了相同的主詞。逐項獨立確認兩個分句確實是同一人、前句明寫主人、緊接的後句只有該人的動作或屬性。此時 citations 仍填含值的後句編號，另填 antecedents（該事實索引對應前句編號），兩者都只填 source_units 中的 u 字串，禁止填另一項事實的索引。subjects 填前句主人，玩家本人也要列入 direct。不要把主人和另一人的值拼接。換人、指代不明、轉述、否定、假設、引用一律不核准。不要同時填 spans。值前置而主人在後時才用 spans 填連續原文。
 temporary 依原話獨立核對時效，只有明確短期選擇才以從 0 開始的索引字串為鍵，值逐字複製同時包含時效限定與選擇值的連續原句。長期偏好或更正不填。
-retractions 僅列玩家明說舊說法本來就錯的索引。coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
+retractions 僅列玩家明說舊說法本來就錯的索引。"""
+INPUT_CHECKS = """coverage 預設 true。只有 player 本句具體提出了可保存的新生活事實但候選漏了，才填 false 並在 omission 填該新資訊連續原文。
 不能將提問、感受、假設、關係事件與背景當成漏項；若 candidate.facts 為空永遠填 approved=[]。
 preference_request 與候選動作分開判斷。玩家原話的第一人稱指玩家，第二人稱才是以寧。串接的多句要一起讀，前句指定喜好歸屬，後句可以再要求實物操作。只看玩家原話，只在要求依玩家本人的喜好選出或指出眼前實物（含問句）時填 choose。詢問以寧自己喜歡、想介紹或想展示什麼填 character，不需要玩家記憶。即使 candidate.action 寫成 look_at 或 point_at 而應該否決該具體動作，仍要獨立判斷有沒有選物請求。逐句檢查有沒有後續動作請求。只查記憶且沒有動作要求才填 recall。查詢後又要求選物或指示，整體填 choose。明確否定、撤回、假設、引用、轉述、僅將來執行填 decline。其餘 unknown。
 mind 檢查情緒和計畫符合情境、猜測未當成事實。action 獨立核對玩家此刻的請求是否符合 candidate.action、target 和 objects 可用動作。共同查看對應 inspect。切換電源時，candidate.action 使用物件的 power_intent，實際執行對應 actions 的 toggle。原話明確要求且目標與方向都正確才授權。prior_outcomes 是先前的執行結果，只有 succeeded 表示完成；重新請求仍以本輪 player 及 objects 的實際狀態核對。即使沒有關係事件或還沒完成，符合就填 true。依個人偏好選擇或指示物件時，請求所授權的是 recommend 本身。即使是問句，candidate.action=recommend 與請求一致就填 action=true，target 應留空，物件由系統對照已核准的引用決定。"""
 
-INPUT += CONTINUATION_PROMPT
+INPUT_CHECKS += CONTINUATION_PROMPT
+INPUT = INPUT_HEADER + INDEXED_CLAIMS + INPUT_CHECKS
 
 LIFE_REVIEW = """
 先從頭到尾逐句找以寧對自己的斷言，尤其注意後半句的補充。personal 選一項，按優先順序：

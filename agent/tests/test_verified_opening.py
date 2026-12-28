@@ -162,6 +162,22 @@ def test_only_confirmed_memory_of_the_requested_person_can_be_spoken_early(owner
             assert all(f.get("speech_before") != speech for f in frames)
 
 
+@pytest.mark.parametrize("approval", [True, False])
+def test_reconcile_room_label_only_reuses_independently_verified_lookup(approval):
+    with app() as (client, model):
+        ask(client, model, "我最喜欢的花是鸢尾。", facts=[("我", "最喜欢的花", "鸢尾", "add", "")])
+        split(client, model, wait_for_commit=False, approve=approval, spans=["鸢尾"])
+        model.source_vote = dict(owner="player", owner_words="我", presentation="voice",
+                                 questions=[["memory", "u0"]])
+        speech = "你最喜欢鸢尾。"
+        update = plain(speech)
+        update["delivery"]["refs"] = ["e0"]
+        trace, _, _ = ask(client, model, "我最喜欢哪种花？", event="recall", spoken=speech, update=update,
+                          grounded="memory", who="question", recall=True, refs=["e0"])
+        assert not trace.get("story_event") and not model.sent
+        assert trace.get("consistency") == ("verified_lookup" if approval else "rebind")
+
+
 def test_interrupted_playback_retains_only_confirmed_input_once(tmp_path, monkeypatch):
     from yining_agent.episode_flow import InputLane
 

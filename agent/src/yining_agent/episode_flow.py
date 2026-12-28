@@ -9,7 +9,7 @@ import httpx
 from pydantic import ValidationError
 
 from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, resolution, semantic, working
-from . import answer_parts, life_history, oral, reactions, reading_recovery, recall
+from . import answer_parts, life_history, oral, reactions, reading_recovery, recall, version_review
 from .adjudication import InputAudit, SpeechAudit
 from .contracts import CATALOG, Proposal, TurnRequest
 from .dialogue import check_pending, elapsed
@@ -333,7 +333,7 @@ def receipt_performance(req, decision, trace, choice=None):
 async def audit(judge, message, view, schema, trace, timer):
     started = perf_counter()
     system = episodes.BOUNDARY + message
-    critical = schema in (InputAudit, SpeechAudit, PassiveCheck, oral.Audit)
+    critical = schema in (InputAudit, version_review.ChangeAudit, SpeechAudit, PassiveCheck, oral.Audit)
     # Source recovery already has a separate, less privileged question-only pass.
     # Do not multiply that fallback by transport and schema retries.
     source_check = schema in (source_scope.SourceScope, source_scope.QuestionScope)
@@ -397,7 +397,13 @@ async def audit(judge, message, view, schema, trace, timer):
 def input_check(judge, packet, trace, overlap=None):
     def check(candidate):
         instruction = adjudication.INPUT
+        schema = InputAudit
         view = perspective.input_review(packet, candidate)
+        if (trace.get("input_staged") and reactions.enabled() and not packet.get("verify_sentence")
+                and not packet.get("verify_split") and version_review.eligible(candidate, packet)):
+            schema = version_review.ChangeAudit
+            instruction = adjudication.INPUT_HEADER + version_review.INSTRUCTION + adjudication.INPUT_CHECKS
+            view["source_units"] = {}
         if "feedback" in packet["continuity"]:
             instruction += episodes.CONVERSATION_SPACE
             view["dialogue"] = perspective.dialogue(packet["recent"])
@@ -416,7 +422,7 @@ def input_check(judge, packet, trace, overlap=None):
                             "玩家直接陳述本人資料才列入 direct。替別人做的事或歧義一律不收。")
         elif packet.get("citation_errors"):
             instruction += "\n上回的證據範圍無法定位。重新獨立判定；只有原文同時支持歸屬、值和屬性時才核准，核准時優先選 source_units 裡的完整子句編號，禁止截去值。"
-        return audit(judge, instruction, view, InputAudit, trace, "input_review_ms")
+        return audit(judge, instruction, view, schema, trace, "input_review_ms")
     return ReviewStream(perspective.INPUT_FIELDS, check, aliases={"new_facts": "facts"},
                         observe=overlap.observe_reading if overlap else None)
 
@@ -697,6 +703,13 @@ class InputLane:
                 remaining = [part for part in source.disclosures if outside_event(part, event_quote)]
                 source = source.model_copy(update={"disclosures": remaining})
         missing = self.missing(source, read)
+        if isinstance(verdict, version_review.ChangeAudit):
+            # A named refusal cannot be overridden by a second extraction.
+            # Only complete coverage and a successful version write close a gap.
+            trace["version_review"] = bool(decision.accepted)
+            retryable = False
+            if decision.accepted and verdict.whole_source and verdict.coverage:
+                missing = False
         if missing and len(decision.accepted) == 1 and len(source.disclosures) == 2:
             # Coverage is measured against what survived authorization, not
             # just the extractor's topic, which may itself span a boundary.
@@ -1501,7 +1514,9 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             stale = (read.event != bound.event or trace.get("affect_recovered")
                      or trace.get("assessment") or not decision.mind
                      or (trace.get("revision_context") and draft and draft.refs))
-            if (draft and stale and not voice.done()
+            lookup = (oral.factual_projection(read, decision, source, draft, trace)
+                      if draft and stale and opening else None)
+            if (draft and stale and not lookup and not voice.done()
                     and not _may_need_empty_lookup(book, source, read, decision, trace)):
                 # Only a genuinely empty lookup can still need the old vote.
                 await finish(voice)
@@ -1529,6 +1544,10 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 # emotion changed. Do not write another one just to discard it.
                 return await empty_response(core, judge, req, packet, base, book, read, decision, verdict,
                                             source, trace, line, prepared)
+            if (lookup and line == draft and lookup.approve(
+                    verdict, source, book, req.input.text, base["previous"])):
+                trace["consistency"] = "verified_lookup"
+                stale = False
             if draft and (stale or trace.get("assessment")):
                 # This is the first performance for the confirmed interpretation.
                 # It retains the same single correction as a staged performance.

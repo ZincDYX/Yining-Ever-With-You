@@ -6,7 +6,7 @@ from math import log
 
 from .. import agenda, attribution
 from .anchors import folded
-from .facts import EXPERIENCE, PROPOSAL, identity, owner_key, property_of
+from .facts import EXPERIENCE, PROPOSAL, family_role, identity, owner_key, property_of
 from .ledger import at, timelines, valid_ids
 from .retrieval import _tokens
 from .statements import normalize
@@ -68,6 +68,12 @@ class Directory:
         name = owner_key(record.binding.subject)
         names = self.owners
         query = folded(normalize(text))
+        if role := family_role(name):
+            # Include distinct spellings already stored as separate owners
+            # and named or numbered siblings, even outside the prompt window.
+            prefixes = tuple(rank + role[0] for rank in ("", *"大小长二三四五六七八九十"))
+            if any(other != name and (other.startswith(prefixes) or other.endswith(role)) for other in names):
+                return True
         if len(name) >= 2 and name[:2] in query:
             same_role = {x for x in names if x.startswith(name[:2])}
             if len(same_role) > 1:

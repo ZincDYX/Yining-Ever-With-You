@@ -44,6 +44,19 @@ def owner_key(text):
     return folded(identity(text))
 
 
+def family_role(key):
+    """Only bare, reduplicable kin titles. Never strip names, ordinals or cousin prefixes."""
+    if len(key) in (1, 2) and key[0] in "爸妈哥姐弟妹" and key == key[0] * len(key):
+        return key[0] * 2
+    return ""
+
+
+def recall_owner(text):
+    """Read-only equivalence. A title must never merge or overwrite stored identities."""
+    key = owner_key(text)
+    return family_role(key) or key
+
+
 def owner_candidates(rows, span):
     """Match a role or a name at a boundary, never part of another word."""
     short = owner_key(span)
