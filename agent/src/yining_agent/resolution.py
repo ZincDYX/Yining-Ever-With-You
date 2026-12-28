@@ -29,6 +29,24 @@ def authored_answer(scene, read, review, line, scope):
         for obj in scene["objects"])
 
 
+def revision_only(read, vote, source):
+    """A predecessor identifies the record to update, not a request to recite it.
+
+    Narrow the response only on independently grounded statements. All existing
+    confidence, ownership and version checks still apply to the proposed write.
+    """
+    if (not source or not source.disclosures or source.questions or source.premise
+            or source.question != "other" or source.presentation != "unspecified"
+            or read.who not in ("self", "other") or read.event != "none" or read.action != "none"
+            or read.period != "current" or read.plan[0] != "none" or vote.preference_request != "unknown"
+            or not read.facts or not (read.recall or read.select)):
+        return False
+    previous = {fact.previous for fact in read.facts if fact.operation in ("update", "correct")}
+    return bool(previous and "" not in previous and set(read.select) <= previous
+                and set(vote.approved) == set(range(len(read.facts)))
+                and all(any(locate(fact.value, clause) for clause in source.disclosures) for fact in read.facts))
+
+
 def present_exchange(read, review, line, decision, permission):
     """Do not turn a disclosure or a request for her opinion into a memory test."""
     if (not line or not review or read.action != "recommend" or review.request != "none"

@@ -17,7 +17,8 @@ from .memory.context import Directory, directory
 from .memory.continuations import corroborate
 from .memory.proofs import needs_sentence_proof, outside_event, source_units, split_claims
 from .planning import validate
-from .providers import ChatProvider, GenerationLimit, layers
+from .providers import ChatProvider, layers
+from .model_request import RequestBudget, request
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
 from . import source_scope
@@ -88,56 +89,6 @@ def snapshot(dialogue, req, trace):
     return book, packet, previous, avoid, now
 
 
-async def request(model, instruction, packet, limit, review=None, *, retry_trace=None, stage=""):
-    job = live.payload(model, instruction, packet, limit)
-    job["response_format"] = {"type": "json_object"}
-
-    async def invoke():
-        if review is not None:
-            return await review.consume(model.events(job))
-        return await model._complete(job)
-
-    budget = min(10., model.budget)
-
-    async def bounded():
-        try:
-            if retry_trace is not None:
-                # Cancel only this generation. Reading, drafting and each
-                # independent audit share this policy; no input or action
-                # is submitted twice. Both attempts fit the original budget.
-                return await asyncio.wait_for(invoke(), budget * .55)
-            return await invoke()
-        except (asyncio.TimeoutError, httpx.TimeoutException):
-            if retry_trace is None:
-                raise
-            retry_trace[stage + "_timeout_retry"] = True
-        except GenerationLimit:
-            # Never concatenate truncated fragments. Retry only the affected
-            # model task, with a fresh completion and the same deadline.
-            job[model.limit_field] = min(2048, max(512, 2 * limit))
-        except httpx.HTTPStatusError as exc:
-            if exc.response.status_code not in (502, 503, 504):
-                raise
-            await asyncio.sleep(.15)
-        except (BrokenPipeError, ConnectionResetError, httpx.NetworkError, httpx.RemoteProtocolError):
-            pass
-        if isinstance(review, ReviewStream):
-            await review.discard_partial()
-        try:
-            return await invoke()
-        except (BrokenPipeError, ConnectionResetError, httpx.NetworkError, httpx.RemoteProtocolError):
-            # A cancelled stream can leave a half-closed pooled connection.
-            # Only recover the affected model call, inside its original deadline.
-            if retry_trace is None or not retry_trace.get(stage + "_timeout_retry"):
-                raise
-            if isinstance(review, ReviewStream):
-                await review.discard_partial()
-            retry_trace[stage + "_reconnect"] = True
-            return await invoke()
-
-    return await asyncio.wait_for(bounded(), budget)
-
-
 RECOVERY_ERRORS = (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError)
 
 
@@ -145,13 +96,14 @@ async def read_input(model, packet, trace, review):
     from . import reactions
 
     started = perf_counter()
+    window = RequestBudget(model)
     system = episodes.JOINT + reactions.instruction() if isinstance(review, JointStream) else episodes.OBSERVE
     try:
         for attempt in range(2):
             field = "structure"
             try:
                 raw = await request(model, system, packet, 900, review,
-                                    retry_trace=trace if not attempt else None, stage="interpretation")
+                                    retry_trace=trace if not attempt else None, stage="interpretation", window=window)
                 if packet.get("source") == "ambient":
                     # A Unity observation has no conversational speaker. The
                     # transport owns that label, including during affect repair.
@@ -176,7 +128,7 @@ async def read_input(model, packet, trace, review):
                         trace["affect_retry_field"] = field
                         try:
                             replacement = await asyncio.wait_for(
-                                request(model, reading_recovery.reassess(field), packet, 300), 4)
+                                request(model, reading_recovery.reassess(field), packet, 300, stage="affect_repair"), 4)
                             result = reading_recovery.merge_affect(raw, replacement, trace)
                             trace["affect_recovered"] = True
                             return result
@@ -185,7 +137,7 @@ async def read_input(model, packet, trace, review):
                             return observed
             except ValueError:
                 pass
-            if attempt:
+            if attempt or not window.available:
                 trace["reading_failed_field"] = field
                 raise ValueError("invalid_reading") from None
             await review.discard_partial()
@@ -362,12 +314,16 @@ async def audit(judge, message, view, schema, trace, timer):
     started = perf_counter()
     system = episodes.BOUNDARY + message
     critical = schema in (InputAudit, SpeechAudit, PassiveCheck)
+    # Source recovery already has a separate, less privileged question-only pass.
+    # Do not multiply that fallback by transport and schema retries.
+    source_check = schema in (source_scope.SourceScope, source_scope.QuestionScope)
+    window = RequestBudget(judge, attempts=1 if source_check else 2)
     try:
         for attempt in range(2):
             try:
                 raw = await request(judge, system, view, 420,
                                     retry_trace=trace if critical and not attempt else None,
-                                    stage=timer.removesuffix("_ms"))
+                                    stage=timer.removesuffix("_ms"), window=window)
                 return schema.model_validate_json(raw, context=view)
             except ValueError as exc:
                 # Report only known schema fields and validation categories,
@@ -398,7 +354,8 @@ async def audit(judge, message, view, schema, trace, timer):
                     loc = problem["loc"]
                     field = loc[0] if loc and loc[0] in schema.model_fields else "_"
                     faults.append(dict(schema=schema.__name__, field=field, kind=problem["type"]))
-                if attempt:
+                trace["invalid_judgment"] = True
+                if source_check or attempt or not window.available:
                     raise ValueError("invalid_judgment") from None
                 # Never echo model output or user text into system instructions.
                 fields = set()
@@ -409,7 +366,6 @@ async def audit(judge, message, view, schema, trace, timer):
                 if issubclass(schema, SpeechAudit):
                     hint += "。必填 life 和 answers 字串陣列、roles、grounded、speech、request。無引用填 []，其他空欄省略"
                 system += f"\n請重新獨立核對。修正 {hint} 的格式與型別，只填允許的代號。"
-                trace["invalid_judgment"] = True
     finally:
         trace[timer] = trace.get(timer, 0) + elapsed(started)
         trace["verify_ms"] = sum(trace.get(key, 0) for key in (
@@ -447,6 +403,10 @@ def input_check(judge, packet, trace, overlap=None):
 
 def review_reply(judge, view, questions, trace, *, passive=False):
     instruction = adjudication.SPEECH
+    # A comparison must be authorized by the independent judge. The actor's
+    # chosen period and references are deliberately not supplied as a hint.
+    if any(row.get("status") == "superseded" for row in view.get("evidence", {}).values()):
+        instruction += adjudication.VERSION_REVIEW
     # Only search what remains after the question-specific source restrictions.
     if candidates := life_history.source_index(view):
         view = dict(view, source_candidates=candidates)
@@ -465,9 +425,9 @@ def review_reply(judge, view, questions, trace, *, passive=False):
                  PassiveCheck if passive else SpeechAudit, trace, "speech_review_ms")
 
 
-async def reviewed_line(core, judge, base, trace, reading, previous=None, overlap=None):
+async def reviewed_line(core, judge, base, trace, reading, previous=None, overlap=None, *, scope=None):
     def check(candidate):
-        view = perspective.speech_review(base, candidate)
+        view = perspective.review_sources(perspective.speech_review(base, candidate), scope)
         continuity = base["continuity"]
         if "feedback" in continuity:
             plan = base["initiative"]["plan"]
@@ -614,7 +574,7 @@ class InputLane:
             packet = dict(self.reader, recent=[], source_units=source_units(self.reader["player"]),
                           review_clauses=source.disclosures)
             supplement = asyncio.create_task(request(self.model, episodes.READ + reading_recovery.FACTS_ONLY,
-                                                     packet, 430))
+                                                     packet, 430, stage="fact_repair"))
         try:
             verdict = await self.review_claims(read, review, trace, source, deadline, override)
             return await self.verify(read, verdict, trace, confirmed, deadline, source,
@@ -650,6 +610,9 @@ class InputLane:
         trace["requested_action"] = read.action
         trace["action_authorized"] = verdict.action
         trace["preference_request"] = verdict.preference_request
+        if resolution.revision_only(read, verdict, source):
+            read = read.model_copy(update={"recall": False, "select": []})
+            trace["revision_context"] = True
         decision = self.authorize(read, verdict, trace, corroborated=corroborated)
         if passive:
             # Authoritative capability boundary. Even a name shared with a
@@ -718,7 +681,7 @@ class InputLane:
         async def propose_and_check():
             packet = dict(self.reader, confirmed_event=decision.event,
                           confirmed_parent=read.link if decision.parent else "")
-            result = await request(self.model, reading_recovery.reassess("confirmed_event"), packet, 260)
+            result = await request(self.model, reading_recovery.reassess("confirmed_event"), packet, 260, stage="affect_repair")
             revised = reading_recovery.merge_affect(clean.model_dump_json(), result, trace)
             # No reuse of the original vote, event label, corrected score or
             # authority. Verify the new candidate from the same raw source.
@@ -794,7 +757,7 @@ class InputLane:
                 trace["overlapped_extraction"] = True
                 raw = await supplement
             else:
-                raw = await request(self.model, episodes.READ + reading_recovery.FACTS_ONLY, packet, 430)
+                raw = await request(self.model, episodes.READ + reading_recovery.FACTS_ONLY, packet, 430, stage="fact_repair")
             revised = reading_recovery.supplement(read, raw)
             if not revised.facts:
                 # This lane cannot change events or state. An empty set
@@ -1157,7 +1120,7 @@ async def present_only(voice, judge, packet, previous, trace):
 async def private_response(model, judge, trace):
     """The model gets only the boundary category. Never relay, remember or act on this input."""
     trace.update(flow="episodes", isolated=True, phase="privacy")
-    raw = await request(model, episodes.PRIVACY, {}, 90)
+    raw = await request(model, episodes.PRIVACY, {}, 90, stage="privacy")
     item = json.loads(raw)
     text = item.get("speech") if isinstance(item, dict) else None
     if not isinstance(text, str) or not text.strip() or len(text) > 64 or not acting.safe_text(text):
@@ -1234,17 +1197,20 @@ async def read_source(judge, text, trace, recent=()):
     if heard:
         view["topic"] = perspective.dialogue(
             [dict(player=t["player"][:180], yining=t["yining"][:135]) for t in heard])
+    deadline = perf_counter() + 5.
     try:
         answer = await asyncio.wait_for(
-            audit(judge, source_scope.PROMPT, view, source_scope.SourceScope, trace, "source_ms"), 5.)
-    except RECOVERY_ERRORS:
+            audit(judge, source_scope.PROMPT, view, source_scope.SourceScope, trace, "source_ms"), 3.5)
+    except RECOVERY_ERRORS as exc:
+        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
+            raise
         trace["source_unavailable"] = True
         # This fallback can require more checks but cannot authorize a
         # physical gesture, write a record, or assert ownership.
         try:
             recovered = await asyncio.wait_for(
                 audit(judge, source_scope.QUESTION_ONLY, view, source_scope.QuestionScope,
-                      trace, "source_ms"), 2.5)
+                      trace, "source_ms"), min(2.5, max(0., deadline - perf_counter())))
         except RECOVERY_ERRORS:
             trace["coverage_unverified"] = True
             return None
@@ -1385,9 +1351,10 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                                           invitation=trace.get("invitation", "unspecified"))
                 trace["policy"] = "initiative"
             if not draft:
-                voice = asyncio.create_task(reviewed_line(core, judge, base, trace, reading, overlap=overlap))
+                voice = asyncio.create_task(reviewed_line(core, judge, base, trace, reading, overlap=overlap, scope=source))
             stale = (read.event != bound.event or trace.get("affect_recovered")
-                     or trace.get("assessment") or not decision.mind)
+                     or trace.get("assessment") or not decision.mind
+                     or (trace.get("revision_context") and draft and draft.refs))
             if draft and stale and not read.recall and not voice.done():
                 # This performance can no longer be used. Recall still needs
                 # the original vote to distinguish an empty lookup below.
@@ -1416,7 +1383,9 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 # It retains the same single correction as a staged performance.
                 trace["consistency"] = "rebind"
                 context = perspective.response_context(base, read, decision, source)
-                line, verdict, ticket = await reviewed_line(core, judge, context, trace, reading)
+                if trace.get("revision_context") and not decision.accepted:
+                    context = perspective.social_context(context)
+                line, verdict, ticket = await reviewed_line(core, judge, context, trace, reading, scope=source)
             return await deliver(core, judge, req, packet, base, book, read, decision, line,
                                  verdict, ticket, reading, trace, source, deadline, prepared)
         finally:
@@ -1697,7 +1666,7 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
                               objective=dict(reconsider=True, reason=issue),
                               revision=episodes.RECONSIDER_INITIATIVE)
             trace["initiative_reconsidered"] = True
-            line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket)
+            line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket, scope=source)
             continue
         correction = dict(base, evidence=scope.allowed,
                           objective=dict(period=read.period, day=read.day, event=decision.event,
@@ -1760,5 +1729,7 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
                               revision="有同名或歸屬不明。只問對方指的是哪一位或哪件物品。不要提供候選值、不要猜，refs=[]。")
         if not scope.clarify and not scope.required:
             correction = perspective.response_context(correction, read, decision, source)
+            if trace.get("revision_context") and not decision.accepted:
+                correction = perspective.social_context(correction)
         answer_parts.revise(questions, correction)
-        line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket)
+        line, verdict, ticket = await reviewed_line(core, judge, correction, trace, reading, ticket, scope=source)

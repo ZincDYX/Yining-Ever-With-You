@@ -396,6 +396,14 @@ proposal=true 可作為玩家曾提出邀請的記憶證據。只按 source 核�
 """
 
 
+VERSION_REVIEW = """
+證據視窗同時可能包含多個時期的記錄。本次額外必填 period，僅按玩家原話決定。
+比較不同時期用 history；只問前一版 former、最初 first、指定約會 day、平常 usual、其餘 current。
+不要僅因為有歷史記錄就選 history。比較時逐項核對說話對象、同一屬性和新舊方向；
+被替換的值不能當現況，混淆時標 speech=time，漏掉所問時段標 missing。answers 列出完整的依據。
+"""
+
+
 def speech_review_result(audit, line, read, eligible, *, parent="", initiative=False):
     """A refusal to guess has no citation burden. A claim always does."""
     if audit.roles == "swapped":

@@ -1,0 +1,118 @@
+"""Bound one model task across transport retries and schema correction."""
+import asyncio
+from time import perf_counter
+
+import httpx
+
+from . import live, timing
+from .providers import GenerationLimit
+from .review_stream import ReviewStream, finish
+
+
+class RequestBudget:
+    """Owned by a single logical read or audit, never shared across sibling tasks."""
+
+    def __init__(self, model, attempts=2):
+        self.seconds = min(10., getattr(model, "budget", 10.))
+        self.deadline = perf_counter() + self.seconds
+        self.max_attempts = attempts
+        self.remaining = attempts
+
+    @property
+    def available(self):
+        return self.remaining > 0 and perf_counter() < self.deadline
+
+    def take(self):
+        if not self.available:
+            raise asyncio.TimeoutError
+        self.remaining -= 1
+
+
+async def _progressive(review, pieces, seconds, *, max_gap=2.5):
+    """Watch silence, not elapsed generation. Keep a single task for the SSE stream."""
+    last = perf_counter()
+    first = asyncio.get_running_loop().create_future()
+
+    async def observed():
+        nonlocal last
+        async for part in pieces:
+            if part:
+                last = perf_counter()
+                if not first.done():
+                    first.set_result(None)
+            yield part
+
+    task = asyncio.create_task(review.consume(observed()))
+    try:
+        done, _ = await asyncio.wait((task, first), timeout=seconds * .55,
+                                     return_when=asyncio.FIRST_COMPLETED)
+        if not done:
+            raise asyncio.TimeoutError
+        silence = min(max_gap, seconds * .55)
+        while not task.done():
+            remaining = last + silence - perf_counter()
+            if remaining <= 0:
+                raise asyncio.TimeoutError
+            await asyncio.wait((task,), timeout=remaining)
+        return task.result()
+    finally:
+        first.cancel()
+        await finish(task)
+
+
+_BROKEN = (BrokenPipeError, ConnectionResetError, httpx.NetworkError, httpx.RemoteProtocolError)
+
+
+async def request(model, instruction, packet, limit, review=None, *, retry_trace=None, stage="", window=None):
+    job = live.payload(model, instruction, packet, limit)
+    job["response_format"] = {"type": "json_object"}
+    window = window or RequestBudget(model)
+
+    async def invoke(watch=False):
+        if review is not None:
+            pieces = model.events(job)
+            if watch:
+                return await _progressive(review, pieces, window.seconds)
+            return await review.consume(pieces)
+        if watch:
+            return await asyncio.wait_for(model._complete(job), window.seconds * .55)
+        return await model._complete(job)
+
+    async def bounded():
+        window.take()
+        timed_out = False
+        try:
+            return await invoke(retry_trace is not None and window.available)
+        except (asyncio.TimeoutError, httpx.TimeoutException):
+            if retry_trace is None or not window.available:
+                raise
+            timed_out = True
+            retry_trace[stage + "_timeout_retry"] = True
+        except GenerationLimit:
+            if not window.available:
+                raise
+            job[model.limit_field] = min(2048, max(512, 2 * limit))
+        except httpx.HTTPStatusError as exc:
+            if not window.available or exc.response.status_code not in (502, 503, 504):
+                raise
+            await asyncio.sleep(.15)
+        except _BROKEN:
+            if not window.available:
+                raise
+        window.take()
+        if isinstance(review, ReviewStream):
+            await review.discard_partial()
+        try:
+            return await invoke()
+        except _BROKEN:
+            # Preserve one reconnect for a half-closed pooled socket after a
+            # timeout. This never creates a new validation or time budget.
+            if not timed_out:
+                raise
+            if isinstance(review, ReviewStream):
+                await review.discard_partial()
+            retry_trace[stage + "_reconnect"] = True
+            return await invoke()
+
+    with timing.stage(stage, retry=window.remaining < window.max_attempts):
+        return await asyncio.wait_for(bounded(), max(0., window.deadline - perf_counter()))

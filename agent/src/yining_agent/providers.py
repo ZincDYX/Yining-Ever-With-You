@@ -7,9 +7,18 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from . import timing
 from .story import ACTIVE
 from .planning import LINES, say
 from .semantic import PREFERENCES, AttributionEdit, Interpretation, Reaction, Recommendation, Verdict
+
+
+_SCHEMA_STAGES = {
+    "Interpretation": "interpretation", "Reading": "interpretation",
+    "Testimony": "source", "TimeScope": "source", "AttributionEdit": "response",
+    "Reaction": "response", "Recommendation": "response", "Performance": "response",
+    "Verdict": "speech_review", "Review": "speech_review",
+}
 
 
 class MockProvider:
@@ -216,7 +225,8 @@ class ChatProvider:
                 payload["response_format"] = {"type": "json_object"}
             system += "\nJSON Schema\n" + encode(spec)
         payload["messages"] = chat_messages(schema, system, data)
-        content = await self._complete(payload)
+        with timing.stage(_SCHEMA_STAGES.get(schema.__name__)):
+            content = await self._complete(payload)
         if schema.__name__ == "Performance" and self.output == "live":
             from .interpret import performance
             data = json.loads(content)
@@ -232,36 +242,45 @@ class ChatProvider:
 
     async def _complete(self, payload):
         headers = {"Authorization": "Bearer " + self.key} if self.key else {}
-        async with self._http() as client:
-            response = await client.post(self.url, json=payload, headers=headers)
-            response.raise_for_status()
-            if len(response.content) > 512_000:
-                raise ValueError("oversized_response")
-            content = completion_content(response.json())
-            if self.output == "text":
-                content = re.sub(r"\A```(?:json)?\s*(.*?)\s*```\Z", r"\1", content.strip(), flags=re.S)
-            return content
+        with timing.attempt():
+            async with self._http() as client:
+                response = await client.post(self.url, json=payload, headers=headers)
+                response.raise_for_status()
+                if len(response.content) > 512_000:
+                    raise ValueError("oversized_response")
+                content = completion_content(response.json())
+                if self.output == "text":
+                    content = re.sub(r"\A```(?:json)?\s*(.*?)\s*```\Z", r"\1", content.strip(), flags=re.S)
+                return content
 
     async def events(self, payload):
         """Consume only public content from bounded Chat Completions SSE."""
         headers = {"Authorization": "Bearer " + self.key} if self.key else {}
         headers["Accept"] = "text/event-stream"
-        async with self._http() as client:
-            async with client.stream("POST", self.url, json=dict(payload, stream=True), headers=headers) as res:
-                res.raise_for_status()
-                async for piece in streamed_text(res):
-                    yield piece
+        with timing.attempt() as first_content:
+            async with self._http() as client:
+                async with client.stream("POST", self.url, json=dict(payload, stream=True), headers=headers) as res:
+                    res.raise_for_status()
+                    if _single_response(res):
+                        first_content = None
+                    async for piece in streamed_text(res):
+                        if first_content:
+                            first_content()
+                            first_content = None
+                        yield piece
 
     async def perform(self, schema, instruction, packet):
         if (self.output == "live" and schema.__name__ == "Reading" and packet.get("player")
                 and self.reader is None and self.turn_batch is None):
             from .live import read_turn
-            return await read_turn(self, packet)
+            with timing.stage("interpretation"):
+                return await read_turn(self, packet)
         if self.output == "live" and schema.__name__ == "TimeScope":
             from .live import payload
             judge = self.reviewer or self
             job = payload(judge, instruction + "\n只輸出 current、former 或 both 一個單詞。", packet, 32)
-            response = await judge._complete(job)
+            with timing.stage("source"):
+                response = await judge._complete(job)
             return schema(window=response.strip(' ."。\n').lower())
         if self.output == "live" and schema.__name__ == "Review":
             from .live import verify
@@ -274,7 +293,8 @@ class ChatProvider:
                            "messages": chat_messages(schema, message, data)}
                 if self.loopback:
                     payload["temperature"] = 0
-                return await self._complete(payload)
+                with timing.stage(_SCHEMA_STAGES.get(schema.__name__)):
+                    return await self._complete(payload)
 
             return await compact(schema, instruction, packet, generate)
         result = await self._call(schema, instruction, packet)
@@ -406,10 +426,14 @@ def completion_content(data):
     return content
 
 
+def _single_response(response):
+    return response.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json"
+
+
 async def streamed_text(response):
     # A compatible server can return one complete JSON response even when
     # streaming was requested. Do not turn this into an empty SSE stream.
-    if response.headers.get("content-type", "").split(";")[0].strip().lower() == "application/json":
+    if _single_response(response):
         buf = bytearray()
         async for part in response.aiter_bytes():
             if len(buf) + len(part) > 512_000:

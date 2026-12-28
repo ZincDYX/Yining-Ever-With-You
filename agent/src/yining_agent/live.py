@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import httpx
 from pydantic import StrictBool, StrictInt
 
-from . import attribution, grounding, interpret, semantic
+from . import attribution, grounding, interpret, semantic, timing
 from .contracts import Data
 from .memory.retrieval import _tokens
 from .providers import encode, SPOKEN
@@ -209,7 +209,8 @@ def _decode(row, packet):
 
 async def complete(provider, instruction, data, limit):
     request = payload(provider, instruction, data, limit)
-    return "".join([s async for s in provider.events(request)]).strip()
+    with timing.stage("response"):
+        return "".join([s async for s in provider.events(request)]).strip()
 
 
 def material(shared, records, when):
@@ -250,7 +251,8 @@ async def propose(provider, shared, records, when):
     packet, ids = material(shared, records, when)
     job = payload(provider, PROPOSE, packet, 250)
     job["response_format"] = {"type": "json_object"}
-    raw = "".join([token async for token in provider.events(job)])
+    with timing.stage("response"):
+        raw = "".join([token async for token in provider.events(job)])
     answer = Utterance.model_validate_json(raw)
     line = interpret.performance(Performance, dict(move="speak", strength=.65,
                                                    **answer.model_dump(exclude={"more"})))
@@ -443,7 +445,8 @@ both 對照前後。照紀錄中的具體名稱說。若有多人，逐一明說
     if answer is None:
         job = payload(provider, instruction, data, 140)
         job["response_format"] = {"type": "json_object"}
-        raw = "".join([token async for token in provider.events(job)])
+        with timing.stage("response"):
+            raw = "".join([token async for token in provider.events(job)])
         answer = schema.model_validate_json(raw)
     # A numeric id denotes the original m-id, never the row position in
     # the filtered packet. Do not grant access to an omitted record.
@@ -610,7 +613,8 @@ async def verify(provider, packet):
         job = payload(judge, audit + " 另填 in_character 表示符合角色身分和界線。僅輸出這四個布林值的 JSON 物件。", data, 96)
         job["response_format"] = {"type": "json_object"}
         try:
-            ruled = UncitedCheck.model_validate_json(await judge._complete(job))
+            with timing.stage("speech_review"):
+                ruled = UncitedCheck.model_validate_json(await judge._complete(job))
         except ValueError:
             return Review(supported=False, in_character=True, authorize=True, issue="unsupported")
         abstains = (ruled.expresses_uncertainty and not ruled.adds_claim
@@ -672,7 +676,8 @@ async def verify(provider, packet):
         except (ValueError, TypeError, OSError, httpx.HTTPError):
             pass
     if result is None:
-        result = await judge._complete(payload(judge, instruction, checks, 80))
+        with timing.stage("speech_review"):
+            result = await judge._complete(payload(judge, instruction, checks, 80))
     result = result.lower().strip('". \n')
     if allow_recheck and result in {"unsupported", "unauthorized", "missing"}:
         if ruling is None:
@@ -680,7 +685,8 @@ async def verify(provider, packet):
             job = payload(provider, audit + " 只輸出含上述三個布林值的 JSON 物件。", retry, 96)
             job["response_format"] = {"type": "json_object"}
             try:
-                ruling = AbstentionCheck.model_validate_json(await provider._complete(job))
+                with timing.stage("speech_review"):
+                    ruling = AbstentionCheck.model_validate_json(await provider._complete(job))
             except ValueError:
                 # An echo or malformed verdict cannot overturn the first check.
                 ruling = None

@@ -7,7 +7,7 @@ from time import perf_counter
 import httpx
 from fastapi import HTTPException
 
-from . import recall, semantic
+from . import recall, semantic, timing
 from .planning import present, say, validate
 from .providers import layers
 from .psychology.policy import PERFORMANCE
@@ -277,13 +277,18 @@ class Dialogue:
         from . import episode_flow
         confirmed = episode_flow.Confirmed()
         use_episodes = self.uses_episodes() and req.world.senses is not None
+        trace.update(flow="episodes" if use_episodes else "classic",
+                     output=getattr(core.provider, "output", ""),
+                     effort=getattr(core.provider, "effort", ""))
         unattended = use_episodes and req.input.source == "ambient" and not req.world.senses.handed
-        task = asyncio.create_task(episode_flow.run(self, req, trace, confirmed) if use_episodes
-                                   else self.draft(req, trace))
-        core.pending[key] = task
         try:
-            budget = self.sensed_budget() if use_episodes else core.provider.budget
-            proposal, decision, candidates = await asyncio.wait_for(task, budget)
+            with timing.collect(trace):
+                task = asyncio.create_task(episode_flow.run(self, req, trace, confirmed) if use_episodes
+                                           else self.draft(req, trace))
+                core.pending[key] = task
+                budget = self.sensed_budget() if use_episodes else core.provider.budget
+                trace["budget_ms"] = round(budget * 1000)
+                proposal, decision, candidates = await asyncio.wait_for(task, budget)
         except asyncio.CancelledError:
             core.cancel(req.profile_id, req.session_id, req.turn_id)
             raise HTTPException(409, "cancelled") from None
@@ -296,6 +301,7 @@ class Dialogue:
             candidates = []
         finally:
             core.pending.pop(key, None)
+        updating = perf_counter()
         with core.store.transaction() as db:
             check_pending(db, req)
             before = (core.psy.updater.initial(core.store.now()) if core.mode == "NoMemory"
@@ -346,7 +352,7 @@ class Dialogue:
                 if core.mode != "NoMemory":
                     self.working.add(req, plan, decision)
             changes = {k: round(v - before.relationship[k], 5) for k, v in state.relationship.items()}
-            trace.update(provider=label, operation=op, strategy=expression.strategy,
+            trace.update(provider=label, operation=op, strategy=expression.strategy, state_update_ms=elapsed(updating),
                          relationship_delta=changes, story_event=decision.event, constraint=decision.reason,
                          retrieved=[m.id for m in candidates], candidates=[], elapsed_ms=elapsed(started))
             trace["summary"] = (f"{label} / {decision.event or '-'} / {op} / {expression.strategy}"

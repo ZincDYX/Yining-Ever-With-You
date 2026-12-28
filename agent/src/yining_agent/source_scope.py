@@ -25,7 +25,11 @@ presentation 單獨判斷玩家是否授權當場操作。request_display 僅表
 explicit_veto 僅限明說不要動手、撤回、否定或只要口頭回答，必須在 veto_words 抄出拒絕或限制的原文。它優先於前文。其餘一律 unspecified 且 veto_words 留空。
 disclosures 列出直接陳述可持續保存的具體資料的分句編號，包括多人各自的生活經歷、已發生的進展、作品、習慣、物品或屬性與更正。雙方的關係事件另有紀錄，不把同一事件再拆成普通個人資料。
 只列實際含有屬性值或具體經歷的分句，不列鋪墊、條件、原因或補述。用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受、關係事件、致歉都填 []。沒有要問的事必須填 questions=[]，不用 null。
-""" + CONTINUATION_PROMPT + answer_parts.EXTRACT
+""" + CONTINUATION_PROMPT + answer_parts.EXTRACT + """
+先以 player 自己的視角確認所有者。第一人稱是玩家，topic 裡的以寧說話不改變本輪人稱。比較同一人的新舊資料屬 memory。
+格式檢查：頂層 question 僅 other、prop、biography。questions 各項第一欄僅 memory、feeling、setting、other。
+disclosures 是 source_units 的字串鍵陣列，沒有陳述就填 []。不要把 questions 的二元組放在 disclosures 裡。
+"""
 
 
 QUESTION_ONLY = """
@@ -93,8 +97,13 @@ class SourceScope(QuestionScope):
         # wrapped IDs, but no inferred offsets or model-provided text.
         if not isinstance(values, list):
             return values
-        return [next(iter(item.values())) if isinstance(item, dict) and len(item) == 1
-                and set(item) <= {"id", "unit", "source_unit"} else item for item in values]
+        def unit(item):
+            if isinstance(item, dict) and len(item) == 1 and set(item) <= {"id", "unit", "source_unit"}:
+                item = next(iter(item.values()))
+            # Like QuestionScope, accept a zero-based index, never a boolean.
+            # grounded() still intersects these IDs with the actual source.
+            return f"u{item}" if type(item) is int and item >= 0 else item
+        return [unit(item) for item in values]
 
     @model_validator(mode="before")
     @classmethod
