@@ -103,3 +103,25 @@ def test_corroboration_cannot_disambiguate_a_short_name():
     scope = resolve("阿沐和我各选了哪种颜色？", names=("我", "阿沐", "同事阿沐"),
                     source=dict(subjects=["我", "阿沐"]))
     assert "e1" in scope.blocked and scope.clarify
+
+
+def test_shared_unit_retains_two_separate_answer_obligations():
+    text = "我和我同学分别选了哪种颜色？"
+    wire = dict(owner="mixed", presentation="unspecified", subjects=["我", "我同學"],
+                questions=[["memory", "u0"], ["memory", "u0"]])
+    source = SourceScope.model_validate(wire, context={"player": text}).grounded(text)
+    assert source.questions == [("memory", "我"), ("memory", "我同学")]
+    assert resolve(text, source=wire).required == {"e0", "e1"}
+    assert resolve(text, source=wire, audit=dict(answers=["e0"])).clarify
+
+
+@pytest.mark.parametrize("text,names", [
+    ("我同事爱听什么？", ["我", "同事"]),
+    ("我和队友爱听什么？", ["我", "邻居"]),
+    ("我和队友爱听什么？", ["队友", "队友"]),
+    ("我出去了。邻居爱听什么？", ["我", "邻居"]),
+    ("我和队友爱听什么？", ["我"]),
+])
+def test_repeated_unit_never_suppresses_an_ambiguous_or_missing_owner(text, names):
+    with pytest.raises(ValueError, match="distinct spans"):
+        resolve(text, source=dict(owner="mixed", subjects=names, questions=[["memory", "u0"]] * 2))

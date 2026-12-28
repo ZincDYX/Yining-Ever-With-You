@@ -40,6 +40,40 @@ question 為 biography（問以寧的身分或個人經歷）、prop（問物件
 """ + answer_parts.EXTRACT
 
 
+def _memory_subjects(subjects, text, questions):
+    """Each requested owner needs a separate mention in a memory question."""
+    questions = folded(questions)
+    remaining = folded(text)
+    owners = set()
+    for span in sorted((s.strip() for s in subjects), key=len, reverse=True):
+        literal = locate(span, text)
+        name = owner_key(literal)
+        if (not literal or folded(literal) not in questions or name not in remaining
+                or name in owners or len(name) < 2 and name != "我"):
+            return set()
+        # Consume possessives too. Splitting one person's title across
+        # overlapping question spans cannot establish a second owner.
+        for prefix in ("我的", "我", ""):
+            remaining = remaining.replace(prefix + name, "\0")
+            questions = questions.replace(prefix + name, "\0")
+        owners.add(name)
+    return owners
+
+
+def _shared_question(fields, text):
+    """Keep one answer obligation per named person sharing the same unit."""
+    parts, names = fields.get("questions"), fields.get("subjects")
+    if (not text or fields.get("owner") != "mixed" or fields.get("presentation") != "unspecified"
+            or not isinstance(names, list) or not all(isinstance(n, str) and 0 < len(n) <= 40 for n in names)
+            or not isinstance(parts, list) or not 2 <= len(parts) == len(names) <= 6
+            or not all(isinstance(p, (tuple, list)) and len(p) == 2 and p[0] == "memory"
+                       and isinstance(p[1], str) and p == parts[0] for p in parts)):
+        return
+    unit = source_units(text).get(parts[0][1])
+    if unit and len(_memory_subjects(names, unit, unit)) == len(names):
+        fields["questions"] = [("memory", locate(name.strip(), unit)) for name in names]
+
+
 class QuestionScope(Data):
     question: Literal["other", "biography", "prop"] = "other"
     questions: list[answer_parts.Part] = Field(max_length=6)
@@ -125,6 +159,7 @@ class SourceScope(QuestionScope):
         if fields.get("continuations") == []:
             fields.pop("continuations")
         text = (info.context or {}).get("player", "")
+        _shared_question(fields, text)
         veto = fields.pop("veto_words", "")
         if fields.get("owner") == "third_party" or (text and fields.get("owner") == "other"):
             words = fields.get("owner_words")
@@ -202,23 +237,8 @@ class SourceScope(QuestionScope):
         return any(not any(locate(f.value, part) for f in facts) for part in self.disclosures)
 
     def memory_subjects(self, text):
-        """Each requested owner needs a separate mention in a memory question."""
-        questions = folded("\0".join(locate(q, text) for kind, q in self.questions if kind == "memory"))
-        remaining = folded(text)
-        owners = set()
-        for span in sorted((s.strip() for s in self.subjects), key=len, reverse=True):
-            literal = locate(span, text)
-            name = owner_key(literal)
-            if (not literal or folded(literal) not in questions or name not in remaining
-                    or name in owners or len(name) < 2 and name != "我"):
-                return set()
-            # Consume possessives too. Splitting one person's title across
-            # overlapping question spans cannot establish a second owner.
-            for prefix in ("我的", "我", ""):
-                remaining = remaining.replace(prefix + name, "\0")
-                questions = questions.replace(prefix + name, "\0")
-            owners.add(name)
-        return owners
+        questions = "\0".join(locate(q, text) for kind, q in self.questions if kind == "memory")
+        return _memory_subjects(self.subjects, text, questions)
 
     def excludes(self, row):
         if not row.binding or not row.binding.subject or self.owner not in ("player", "other"):
