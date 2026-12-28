@@ -2,7 +2,7 @@
 
 ## 以寧 · 晴（錄製用）
 
-先執行 `.\scripts\setup.ps1`。以 `.\scripts\play.ps1` 開啟啟動器，頭顯加 `-XR`。在「安装并试听晴」確認下載即可，試聽不需要遊戲已經建置，也不需要輸入對話模型資料。按鈕會以一般語氣和突然冷下來的語氣各說一句。安裝後預設選中「以寧 · 晴（自动）」。錄影前確認狀態顯示「晴 · 单卡流式」或「晴 · CPU 整句合成（较慢）」。
+双击项目根目录的 `Start.cmd`，选择「安装并试听晴」即可先听日常与冷声，不需要先构建游戏或填写对话模型资料。新安装默认选中「以寧 · 晴（自动）」。录制前确认实际显示「晴 · 单卡流式」或「晴 · CPU 整句合成（较慢）」。
 
 - 安裝器從 PyTorch、PyPI 和 [Hugging Face 的 Qwen3-TTS 1.7B Base](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base/tree/fd4b254389122332181a7c3db7f27e918eec64e3) 取得公開軟體及模型。權重約 4.54 GB，建議專案所在磁碟預留 15 GB 或更多。環境在 `runtime/qing-env`，模型在 `runtime/voices/qing-base`，兩者均不進 Git。
 - 安裝時依第一張可見 NVIDIA 顯示卡的運算能力選擇 PyTorch 版本。每次載入時再檢查 PyTorch 的 CUDA 支援、運算能力至少 8.0 及可用顯存至少 6 GiB。符合時使用單卡串流。顯存仍需和 Unity、VR 執行環境共享，建議先啟動頭顯環境再試聽。

@@ -7,6 +7,31 @@ function Assert-YiningAutoMode {
     }
 }
 
+function Initialize-YiningLauncher {
+    if (Test-Path -LiteralPath '.venv/Scripts/python.exe') {
+        # A failed first download can leave an empty venv. Do not get stuck there.
+        & .venv/Scripts/python.exe -c "import importlib.util, sys; sys.exit(not all(importlib.util.find_spec(m) for m in ('fastapi','httpx','pydantic','uvicorn','opencc')))"
+        if ($LASTEXITCODE -ne 0) { & "$PSScriptRoot/setup.ps1" -Python '.venv/Scripts/python.exe' }
+        return
+    }
+    # Prefer an interpreter supported by both the launcher and the Qing worker.
+    $versionCheck='import sys, tkinter; assert (3,10) <= sys.version_info[:2] <= (3,13) and sys.maxsize>2**32; print(sys.executable)'
+    $pythonPath=$null
+    if (Get-Command py.exe -ErrorAction SilentlyContinue) {
+        foreach ($version in @('-3.12', '-3.11', '-3.13', '-3.10')) {
+            try { $pythonPath=& py.exe $version -c $versionCheck 2>$null }
+            catch { $pythonPath=$null; continue }
+            if ($LASTEXITCODE -eq 0 -and $pythonPath) { break }
+        }
+    }
+    if (!$pythonPath -and (Get-Command python.exe -ErrorAction SilentlyContinue)) {
+        $pythonPath=& python.exe -c $versionCheck
+    }
+    if (!$pythonPath -or $LASTEXITCODE -ne 0) { throw 'Install 64-bit Python 3.10-3.13 with Tk, then run Start.cmd again.' }
+    Write-Host 'First launch: installing the project dependencies into .venv ...'
+    & "$PSScriptRoot/setup.ps1" -Python $pythonPath
+}
+
 function Assert-YiningAgentHealth {
     param($Info, [bool]$VoiceRequested)
     $hint='Stop the previous Yining server with Ctrl+C. For a hidden process, verify the Yining listener on port 8765 in Resource Monitor before ending it, then retry.'
@@ -53,10 +78,11 @@ if ($StickTravel -and !$XR) {throw "Use -StickTravel with -XR"}
 if ($XR) {$flags+="--xr"}
 if ($RoomScaleOnly -and (!$XR -or $StickTravel)) {throw "Use -RoomScaleOnly with -XR and without -StickTravel"}
 if ($RoomScaleOnly) {$flags+="--room-scale-only"}
+if ($StickTravel) {$flags+="--stick-travel"}
 if ($Sim) {$flags+="--xr-sim"}
 if ($AzureVoice) {$flags+="--azure-voice"}
 if (!$NoAgent) {
-    if (!(Test-Path .venv/Scripts/python.exe)) {throw 'Run scripts/setup.ps1 first'}
+    Initialize-YiningLauncher
     & .venv/Scripts/python.exe scripts/model_window.py @flags
     if ($LASTEXITCODE) {throw 'Launcher failed'}
     return

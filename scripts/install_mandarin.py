@@ -22,9 +22,13 @@ def install():
         print("Downloading Mandarin Zipformer (127 MiB) ...", flush=True)
         with urllib.request.urlopen(URL, timeout=60) as response, archive.open("wb") as out:
             shutil.copyfileobj(response, out)
+        # hashlib.file_digest is unavailable in the desktop launcher's Python 3.10.
+        sha = hashlib.sha256()
         with archive.open("rb") as data:
-            if hashlib.file_digest(data, "sha256").hexdigest() != SHA256:
-                raise ValueError("Mandarin model download failed SHA-256 verification")
+            for block in iter(lambda: data.read(1024 * 1024), b""):
+                sha.update(block)
+        if sha.hexdigest() != SHA256:
+            raise ValueError("Mandarin model download failed SHA-256 verification")
         with tarfile.open(archive, "r|bz2") as source:
             for member in source:
                 name = member.name.rsplit("/", 1)[-1]

@@ -51,7 +51,7 @@ class Services:
             if not command[0] or not Path(command[0]).is_file():
                 raise ServiceError(message)
             env = {k: v for k, v in os.environ.items()
-                   if not k.upper().startswith(("YINING_", "OPENAI_", "AZURE_"))}
+                   if not k.upper().startswith(("YINING_", "OPENAI_", "AZURE_", "DEEPSEEK_", "HF_TOKEN"))}
             proc = subprocess.Popen(command, cwd=ROOT, env={**env, **extra},
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

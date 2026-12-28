@@ -10,20 +10,17 @@ Shen Yining / 沈以寧 is a fictional adult character. It is your first visit t
 
 ## First visit
 
-Use Windows PowerShell or PowerShell 7, Git, Python 3.10 (tested on 3.10.11) and a licensed Unity **6000.7.0f1** installation with Windows Standalone support. Allow network access for the first package restore. Review the [model terms](MODEL_LICENSE.md) before use.
+Install Git, 64-bit Python 3.10–3.13 with Tk and a licensed Unity **6000.7.0f1** Editor with Windows Standalone support. Close the Editor before building. Set `UNITY_EDITOR` to the full path to Unity.exe if Hub uses a custom directory. Read the [model terms](MODEL_LICENSE.md).
 
 ```powershell
 git clone https://github.com/ZincDYX/Yining-Ever-With-You.git
 Set-Location Yining-Ever-With-You
-.\scripts\setup.ps1
-.\scripts\setup-voice.ps1
-.\scripts\unity.ps1 build
-.\scripts\play.ps1
+.\Start.cmd
 ```
 
-For the demo voice, click **安装并试听晴** in the launcher. Allow about 15 GB of free space on the project drive for the first install. Listen to both delivery styles, then select **以寧 · 晴（自动）**. It uses local [Qwen3-TTS](docs/TTS.md) with automatic single-GPU streaming or slower CPU synthesis. Preview works without a key. Configure your own Chat Completions provider separately.
+Double-click **Start.cmd** on later visits. Enter your own model ID and key. The public DeepSeek base URL is prefilled for a new installation. For another Chat Completions service, change the URL first. The default is 流式对话 SSE, local Mandarin recognition and the [Qing voice](docs/TTS.md). Saved connection settings take precedence. Select desktop, PCVR or simulated ray and click **启动游戏**. The launcher offers to build the player and prepare missing components. Keep it open during play. Allow about 15 GB for Qing, including 4.54 GB of model weights. A supported GPU streams locally. CPU synthesis waits for a full utterance. The Mandarin model is about 127 MiB.
 
-If Unity is outside the standard Hub directory, set `$env:UNITY_EDITOR` to the full path of that version's `Unity.exe` before building. Close running Editors before batch commands. The committed scene is ready. Subsequent visits only need `.\scripts\play.ps1`. The launcher requires a Chat Completions model. Keep the window open during play. Microphone setup uses Python 3.13 and downloads the streaming Mandarin Zipformer model (127 MiB). The optional `.\scripts\setup-speech.ps1` command for the standard voice installs Kokoro Mandarin in the Agent environment and downloads a 365 MB archive. For keyboard input only, skip setup-voice and disable the microphone in the launcher.
+Use **导出最近耗时** to export up to five recent player turns while the game is running, without making new model requests. **一键诊断** also tests the selected provider with a synthetic memory task (potentially billable), local recognition with a sample, and installed local playback after stopping the game service. Share only the generated JSON in `runtime/diagnostics/`. Reports omit text, audio, endpoints, keys, model IDs, file paths and save identifiers. No report is uploaded automatically.
 
 - Press **T**, enter `我喜歡烏龍茶` and press Enter. Try `推薦喝什麼`, `我們約好在遊戲裡一起看書`, `一起看第一本書吧` and `切換燈`. After restarting ask `上次看了什麼書？`. Send `我現在更喜歡紅茶` and repeat the recommendation. The UI uses Traditional Chinese.
 - WASD moves, right drag turns, Home returns, left click selects an object for eight seconds. F2 opens memory management, Esc interrupts or opens the menu. Hold **V** to speak. Release, check the transcript and press Enter. The launcher defaults to [local Mandarin ASR](docs/ASR.md) and [offline Mandarin synthesis](docs/TTS.md) with the selected voice. Only the standard voice can fall back to Windows. [Azure speech](docs/TTS.md) is optional and sends spoken lines to Azure.
