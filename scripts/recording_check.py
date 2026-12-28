@@ -68,7 +68,7 @@ def dialogue(services, provider):
     return Check(ok, detail)
 
 
-def recognition(services, mic):
+def recognition(services, mic, *, metrics=None):
     if not mic:
         return Check(False, "未勾选 V 语音输入，仅可打字")
     services.speech()
@@ -81,6 +81,8 @@ def recognition(services, mic):
         response.raise_for_status()
         text = response.json()["text"]
     elapsed = monotonic() - started
+    if metrics is not None:
+        metrics["recognition_ms"] = round(elapsed * 1000)
     convert = OpenCC("t2s")
 
     def clean(line):
@@ -103,7 +105,7 @@ def _sample(chunks):
     return speech.wav(pcm), latency
 
 
-def output(selected, voice, provider):
+def output(selected, voice, provider, *, metrics=None):
     if selected == qing.SILENT:
         return Check(False, "仅字幕模式已开启，没有语音输出")
     if selected == qing.AZURE:
@@ -122,7 +124,16 @@ def output(selected, voice, provider):
         audio = speech.windows_voice(body)
         elapsed = monotonic() - started
         label = "Windows 备用语音"
+    if metrics is not None:
+        metrics["first_pcm_ms"] = round(elapsed * 1000)
+        if selected == qing.QING:
+            metrics["device"] = "cuda" if voice.device == "cuda" else "cpu"
+        elif selected == qing.STANDARD:
+            metrics["device"] = "kokoro" if speech.installed() else "windows"
+    started = monotonic()
     winsound.PlaySound(audio, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+    if metrics is not None:
+        metrics["sample_play_ms"] = round((monotonic() - started) * 1000)
     timely = elapsed < 2 and (selected != qing.QING or voice.device == "cuda")
     return Check(timely, f"{label}，首块合成 {elapsed:.2f} 秒，请确认听到声音")
 

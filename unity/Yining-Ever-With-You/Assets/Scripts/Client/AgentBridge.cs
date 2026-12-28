@@ -8,6 +8,16 @@ using UnityEngine;
 
 namespace Yining
 {
+    [Serializable]
+    internal sealed class ClientTimings
+    {
+        public string profile_id, session_id, turn_id;
+        public int recognition_ms = -1, queue_ms = -1, reaction_ms = -1, subtitle_ms = -1, playback_ms = -1, complete_ms;
+        public bool interrupted;
+        readonly System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+        public int Milliseconds => (int)Math.Min(elapsed.ElapsedMilliseconds, 600000L);
+    }
+
     /// <summary>从 Unity 主线程发起异步 HTTP。仅允许本机，禁止携带记忆跨地址重定向。</summary>
     public sealed class AgentBridge : IDisposable
     {
@@ -254,6 +264,17 @@ namespace Yining
 
         public Task<TraceSummary> Trace(string profile, string turn, CancellationToken token) =>
             Send<TraceSummary>("GET", "/v1/trace/" + Escape(turn) + "?profile_id=" + Escape(profile), null, token);
+
+        internal async Task ReportTimings(ClientTimings data)
+        {
+            // No retries and no dependency on this request for the next turn.
+            try
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await Send<object>("POST", "/v1/client-timings", data, deadline.Token);
+            }
+            catch (Exception) { /* Older servers, switched saves and shutdown are valid. */ }
+        }
 
         async Task<T> Send<T>(string method, string path, object body, CancellationToken token) where T : class
         {

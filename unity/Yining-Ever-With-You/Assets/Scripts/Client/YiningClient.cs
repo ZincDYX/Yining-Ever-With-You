@@ -32,6 +32,8 @@ namespace Yining
         Task releasingObservation = Task.CompletedTask;
         float glanceUntil;
         double listenStart;
+        ClientTimings timings;
+        int lastRecognitionMs = -1;
         public bool Ambient { get; private set; }
         public bool Interrupted { get; private set; }
         public event Action Offered;
@@ -232,6 +234,8 @@ namespace Yining
             // recognition must not bind a different prop to the user's words.
             world.LockSelectedTargetForVoice();
             State = DialogueState.Recognizing;
+            lastRecognitionMs = -1;
+            var recognition = System.Diagnostics.Stopwatch.StartNew();
             _ = Run(async token =>
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -255,6 +259,7 @@ namespace Yining
                     return;
                 }
                 Transcript = result.Text.Trim();
+                lastRecognitionMs = (int)recognition.ElapsedMilliseconds;
                 State = DialogueState.Review;
             });
         }
@@ -655,6 +660,13 @@ namespace Yining
 
         async Task Converse(TurnRequest request, CancellationToken token)
         {
+            var connection = bridge;
+            var sample = request.input.source is "text" or "asr" ? new ClientTimings
+            {
+                profile_id = request.profile_id, session_id = request.session_id, turn_id = request.turn_id,
+                recognition_ms = request.input.source == "asr" ? lastRecognitionMs : -1
+            } : null;
+            timings = sample;
             try
             {
                 await PlayTurn(request, token);
@@ -673,6 +685,16 @@ namespace Yining
                     State == DialogueState.Acting ? "動作已中止 · 請先確認物品狀態" :
                     "回覆未能完整同步 · 請勿重送";
                 Debug.LogWarning($"YINING_DELIVERY interrupted={error.GetType().Name} phase={State}");
+            }
+            finally
+            {
+                if (timings == sample) timings = null;
+                if (sample != null)
+                {
+                    sample.complete_ms = sample.Milliseconds;
+                    sample.interrupted = token.IsCancellationRequested;
+                    _ = connection.ReportTimings(sample);
+                }
             }
         }
 
@@ -734,7 +756,11 @@ namespace Yining
                 if (!this || !character || token.IsCancellationRequested || Reaction != null ||
                     cue?.turn_id != request.turn_id || LastTurnId != request.turn_id ||
                     State != DialogueState.Thinking || HandlingItem) return;
-                if (character.ShowReaction(cue)) Reaction = cue;
+                if (character.ShowReaction(cue))
+                {
+                    Reaction = cue;
+                    if (timings?.turn_id == request.turn_id) timings.reaction_ms = timings.Milliseconds;
+                }
             }
 
             async Task PresentOpening(TurnPlan first)
@@ -756,6 +782,7 @@ namespace Yining
                 // HTTP call must wait for the old per-save turn lock to clear.
                 await releasingObservation;
                 token.ThrowIfCancellationRequested();
+                if (timings?.turn_id == request.turn_id) timings.queue_ms = timings.Milliseconds;
                 plan = request.world.senses != null && !Ambient && !subtitles
                     ? await bridge.SpokenTurn(request, PresentOpening, token, spokenInput ? (Action<ReactionCue>)React : null)
                     : await bridge.Turn(request, token);
@@ -976,6 +1003,8 @@ namespace Yining
             failedVoice = default;
             if (style?.tone == "still") character.PrepareStill();
             Subtitle = text;
+            if (timings?.turn_id == LastTurnId && timings.subtitle_ms < 0)
+                timings.subtitle_ms = timings.Milliseconds;
             if (subtitles)
             {
                 SubtitleOnly = true;
@@ -1001,6 +1030,8 @@ namespace Yining
                 if (playbackEvent.SpeechId != request.SpeechId || playbackEvent.TurnId != request.TurnId) return;
                 if (playbackEvent.Status == "started")
                 {
+                    if (timings?.turn_id == request.TurnId && timings.playback_ms < 0)
+                        timings.playback_ms = timings.Milliseconds;
                     started = true;
                     PlayReplyGesture();
                     if (speech is IVisemeProvider provider &&

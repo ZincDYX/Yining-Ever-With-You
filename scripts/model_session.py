@@ -84,7 +84,7 @@ def message(code):
     }.get(code, "未通过检查，请核对模型与输出模式。")
 
 
-async def probe(provider):
+async def probe(provider, *, on_trace=None):
     """Live requests with a synthetic player, default character and in-memory DB."""
     empty = StoryBook(format="yining.canon.v1", revision=0, finals={})
     token = ACTIVE.set((empty, *compile_book(empty)))
@@ -103,6 +103,8 @@ async def probe(provider):
             plan = await core.turn(req)
         with store.transaction() as db:
             trace = json.loads(db.execute("SELECT trace FROM turns WHERE turn=?", (req.turn_id,)).fetchone()[0])
+        if on_trace is not None:
+            on_trace(trace)
         if trace["error"]:
             return False, message(trace["error"])
         recalled = plan.memory_refs and ("烏龍" in plan.speech_before or "乌龙" in plan.speech_before)
@@ -140,7 +142,8 @@ class Session:
 
 
 def play(flags=()):
-    clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("YINING_", "OPENAI_", "AZURE_"))}
+    clean = {k: v for k, v in os.environ.items()
+             if not k.upper().startswith(("YINING_", "OPENAI_", "AZURE_", "DEEPSEEK_", "HF_TOKEN"))}
     return subprocess.Popen([str(PLAYER), "-force-d3d11", "-screen-fullscreen", "0",
                       "-screen-width", "1280", "-screen-height", "720", *flags], cwd=ROOT, env=clean)
 

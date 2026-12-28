@@ -30,6 +30,18 @@ class Edit(Data):
     value: Text
 
 
+class ClientTimings(Session):
+    """Durations only. Missing milestones are -1, including interrupted playback."""
+    turn_id: Id
+    recognition_ms: int = Field(ge=-1, le=600000, strict=True)
+    queue_ms: int = Field(ge=-1, le=600000, strict=True)
+    reaction_ms: int = Field(ge=-1, le=600000, strict=True)
+    subtitle_ms: int = Field(ge=-1, le=600000, strict=True)
+    playback_ms: int = Field(ge=-1, le=600000, strict=True)
+    complete_ms: int = Field(ge=0, le=600000, strict=True)
+    interrupted: bool = Field(strict=True)
+
+
 class LocalSpeech(Data):
     text: Text
     locale: Literal["zh-CN"]
@@ -287,6 +299,23 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
     @app.post("/v1/events")
     def result(body: ActionResult, core: Coordinator = Depends(game)) -> Receipt:
         return core.result(body)
+
+    @app.post("/v1/client-timings")
+    def client_timings(body: ClientTimings, core: Coordinator = Depends(game)):
+        # A best-effort receipt can arrive after clear, save switch or replay.
+        # Only annotate the original completed trace, without touching game state.
+        with core.store.transaction() as db:
+            args = body.profile_id, body.session_id, body.turn_id
+            row = db.execute("SELECT trace FROM turns WHERE profile=? AND session=? AND turn=? "
+                             "AND trace IS NOT NULL", args).fetchone()
+            if not row:
+                return {"accepted": False}
+            trace = json.loads(row[0])
+            if "client" not in trace:
+                trace["client"] = body.model_dump(exclude={"profile_id", "session_id", "turn_id"})
+                db.execute("UPDATE turns SET trace=? WHERE profile=? AND session=? AND turn=?",
+                           (json.dumps(trace), *args))
+        return {"accepted": True}
 
     @app.get("/v1/trace/{turn_id}")
     def trace(turn_id: Id, profile_id: Id, core: Coordinator = Depends(game)):
