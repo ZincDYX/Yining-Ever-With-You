@@ -52,7 +52,25 @@ _MIGRATIONS = (
         """CREATE TRIGGER mem_remove AFTER DELETE ON mem_records BEGIN
              DELETE FROM mem_snapshots WHERE profile_id=OLD.profile_id; END""",
     ),
+    (
+        """CREATE TABLE mem_input_journal (
+             profile_id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+             date_number INTEGER NOT NULL, source TEXT NOT NULL CHECK(source IN ('text','asr')),
+             text TEXT NOT NULL CHECK(length(text) BETWEEN 1 AND 600),
+             created REAL NOT NULL, available REAL NOT NULL,
+             attempts INTEGER NOT NULL DEFAULT 0, token TEXT,
+             PRIMARY KEY(profile_id,turn_id),
+             FOREIGN KEY(profile_id,session_id)
+                REFERENCES mem_sessions(profile_id,session_id) ON DELETE CASCADE)""",
+        "CREATE INDEX mem_input_due ON mem_input_journal(available)",
+        "CREATE INDEX mem_input_age ON mem_input_journal(created)",
+    ),
 )
+
+
+def ensure_session(db: sqlite3.Connection, profile: str, session: str) -> None:
+    db.execute("INSERT OR IGNORE INTO mem_profiles VALUES (?)", (profile,))
+    db.execute("INSERT OR IGNORE INTO mem_sessions VALUES (?,?)", (profile, session))
 
 
 def migrate(db: sqlite3.Connection) -> None:

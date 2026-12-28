@@ -8,7 +8,8 @@ from pathlib import Path
 from sqlite3 import Connection
 from uuid import uuid4
 
-from .db import Database, Transaction
+from . import journal
+from .db import Database, Transaction, ensure_session
 from .anchors import folded
 from .facts import identity, preference_slot
 from .models import (
@@ -23,13 +24,8 @@ def _id() -> str:
     return "mem_" + uuid4().hex
 
 
-def _scope(db: Connection, profile: str, session: str) -> None:
-    db.execute("INSERT OR IGNORE INTO mem_profiles VALUES (?)", (profile,))
-    db.execute("INSERT OR IGNORE INTO mem_sessions VALUES (?,?)", (profile, session))
-
-
 def _write(db: Connection, m: MemoryRecord, operation: str, session: str, turn: str) -> None:
-    _scope(db, m.profile_id, m.session_id)
+    ensure_session(db, m.profile_id, m.session_id)
     db.execute(
         """INSERT INTO mem_records(id,profile_id,session_id,payload) VALUES (?,?,?,?)
            ON CONFLICT(id) DO UPDATE SET payload=excluded.payload
@@ -152,8 +148,9 @@ class MemoryStore(Database):
             )"""
         return self._select(db, profile, condition, (profile,))
 
-    def properties(self, db, profile):
-        self.expire(db, profile)
+    def properties(self, db, profile, *, expire=True):
+        if expire:
+            self.expire(db, profile)
         return self._select(db, profile, "json_extract(payload,'$.kind') IN ('note','preference')")
 
     @staticmethod
@@ -244,7 +241,7 @@ class MemoryStore(Database):
         op = s.operation
         if op == "NO_OP":
             return op
-        _scope(db, profile_id, session_id)
+        ensure_session(db, profile_id, session_id)
         rows = [m for m in self.properties(db, profile_id) if s.key and preference_slot(m) == s.key]
         active = [m for m in rows if m.status == "active" and bool(m.expires_at) == s.temporary]
         # Classic statements have neither note consent nor a reviewed predecessor.
@@ -342,6 +339,7 @@ class MemoryStore(Database):
             for m in rows
         ):
             raise ValueError("invalid_memory_or_type")
+        journal.purge(db, profile_id)
         self._retire(db, old, "corrected", session_id, turn_id, self.now())
         for m in rows:
             if m.kind == "preference" and m.id != old.id and m.key == key and m.value == canonical:
@@ -412,6 +410,7 @@ class MemoryStore(Database):
         cur = db.execute("DELETE FROM mem_records WHERE profile_id=? AND id=?",
                          (profile_id, memory_id))
         if cur.rowcount:
+            journal.purge(db, profile_id)
             self._forget_estimates(db, profile_id)
             removed = {memory_id}
             for item in reversed(self._all(db, profile_id)):
@@ -422,6 +421,7 @@ class MemoryStore(Database):
 
     def clear(self, db: Connection, profile_id: str) -> None:
         """Forget records, retaining content-free replay guards for late requests."""
+        journal.purge(db, profile_id)
         db.execute("DELETE FROM mem_records WHERE profile_id=?", (profile_id,))
 
     def reset(self, db: Connection, profile_id: str) -> None:

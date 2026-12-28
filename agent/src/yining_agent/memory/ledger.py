@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import timedelta
 
-from .anchors import folded, open_preference
+from .anchors import folded, locate, open_preference
 from .facts import EXPERIENCE, OPEN_PREFERENCE, PROPOSAL, identity, owner_candidates, owner_key, preference_slot
 from .models import Binding, MemoryRecord, POLICY
 from .statements import normalize
@@ -41,19 +41,87 @@ def timeline_key(record):
 
 def apply(store, db, req, fact, consent):
     """A model can propose a link, never silently reassign an existing owner."""
+    return _apply(store, db, req, fact, consent, deferred=False)
+
+
+def apply_deferred(store, db, job, fact: Assertion) -> str:
+    """Add an independently reviewed disclosure after consuming its lease in this transaction."""
+    if (fact.operation != "add" or fact.previous or fact.proposal
+            or fact.subject not in job.text or not fact.literal or not fact.attribute):
+        return "CLARIFY"
+    # Only a canonical scene preference can have a value different from the
+    # exact words. Require a known, source-bound alias in that case as well.
+    if not locate(fact.literal, job.text) and not (
+            fact.category and any(v == fact.literal and locate(k, job.text) for k, v in POLICY.aliases.items())):
+        return "CLARIFY"
+    return _apply(store, db, job, fact, True, deferred=True)
+
+
+def _deferred_event(db, job, fact, rows):
+    """Extend only one identified, live quotation. Preserve the original semantic index."""
+    if len(fact.excerpt) > 300 or job.text.count(fact.excerpt) != 1:
+        return "CLARIFY"
+    same = [m for m in rows if m.turn_id == job.turn_id and m.session_id == job.session_id
+            and m.binding and (m.content in fact.excerpt or fact.excerpt in m.content
+                               or m.binding.literal in fact.excerpt)]
+    if not same:
+        return None
+    old = same[0]
+    if (len(same) != 1 or old.source_kind != EXPERIENCE or old.status != "active"
+            or old.day != job.date_number or old.binding.subject != fact.subject):
+        return "CLARIFY"
+    if fact.excerpt in old.content:
+        return "NO_OP"
+    if fact.excerpt.count(old.content) != 1 or old.binding.literal not in old.content:
+        return "CLARIFY"
+    _write(db, old.model_copy(update={"content": fact.excerpt}), "EXTEND", job.session_id, job.turn_id)
+    return "EXTEND"
+
+
+def _deferred_attribute(job, fact, known):
+    """Late writes cannot shadow a revision under a different generated label."""
+    slot_key = fact.category or fact.note_domain
+    label = folded(normalize(fact.attribute))
+    for old in known:
+        same_source = (old.session_id, old.turn_id, old.day) == (job.session_id, job.turn_id, job.date_number)
+        if old.source_kind in (EXPERIENCE, PROPOSAL):
+            if same_source and fact.literal in old.content:
+                return "CLARIFY"
+            continue
+        prior_slot = preference_slot(old)
+        other = folded(normalize(old.binding.attribute if old.binding else old.key))
+        if slot_key and prior_slot:
+            if slot_key != prior_slot:
+                continue
+        elif label != other:
+            # Distinct prose labels alone cannot establish independent slots
+            # after a newer write. Never infer a replacement by similarity.
+            stale = not same_source and (old.day > job.date_number or old.updated_at >= job.created_at)
+            if stale or label in other or other in label or old.value == fact.literal:
+                return "CLARIFY"
+            continue
+        if old.status == "active" and not old.expires_at and old.value == fact.literal:
+            return "NO_OP"
+        return "CLARIFY"
+    return None
+
+
+def _apply(store, db, req, fact, consent, *, deferred):
     profile = req.profile_id
-    now = store.now()
+    now = req.created_at if deferred else store.now()
+    text = req.text if deferred else req.input.text
     subject = identity(fact.subject)
     if not subject:
         return "CLARIFY"
     if not consent and not fact.category:
         return "CONSENT"
     if fact.note_domain and (fact.category or fact.excerpt or fact.subject != "我"
-                             or fact.literal not in req.input.text
+                             or fact.literal not in text
                              or not open_preference(fact.attribute, fact.literal, fact.note_domain)):
         return "CLARIFY"
-    rows = store.properties(db, profile)
-    if len(owner_candidates(rows, fact.subject)) > 1:
+    rows = store.properties(db, profile, expire=not deferred)
+    candidates = owner_candidates(rows, fact.subject)
+    if len(candidates) > 1 or (deferred and candidates and folded(subject) not in candidates):
         return "CLARIFY"
     known = [m for m in rows if m.binding and owner_key(m.binding.subject) == folded(subject)]
     entities = {m.binding.entity for m in known}
@@ -70,9 +138,13 @@ def apply(store, db, req, fact, consent):
     if fact.excerpt:
         # Each observation has its own timeline. Sharing a subject and a
         # topic cannot merge two visits or retire an ordinary property.
-        if (fact.category or temporary or not consent or fact.excerpt not in req.input.text
+        if (fact.category or temporary or not consent or fact.excerpt not in text
                 or fact.literal not in fact.excerpt or not fact.proposal and fact.subject not in fact.excerpt):
             return "CLARIFY"
+        if deferred:
+            result = _deferred_event(db, req, fact, rows)
+            if result:
+                return result
         source_kind = PROPOSAL if fact.proposal else EXPERIENCE
         occurrences = [m for m in active if m.source_kind == source_kind and m.binding
                        and m.binding.entity == entity]
@@ -107,6 +179,12 @@ def apply(store, db, req, fact, consent):
         # replaces only a version with the same lifetime.
         siblings = matches or family
         key = siblings[0].key if siblings else "field_" + _id()
+    if deferred and not fact.excerpt:
+        if subject == "我":
+            known.extend(m for m in rows if m.kind == "preference" and not m.binding)
+        result = _deferred_attribute(req, fact, known)
+        if result:
+            return result
     if fact.previous and (not prior or prior not in matches):
         return "CLARIFY"
     if len(matches) > 1:
