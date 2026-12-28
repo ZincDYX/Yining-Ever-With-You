@@ -30,7 +30,7 @@ def setup(tmp_path, text=LINE):
     return core, stamp
 
 
-def fake(model, items, votes, *, during_check=None):
+def fake(model, items, votes, *, during_check=None, kind=None):
     calls = []
 
     async def complete(job):
@@ -41,10 +41,26 @@ def fake(model, items, votes, *, during_check=None):
         assert deferred.CHECK in system
         if during_check:
             during_check()
-        return json.dumps(dict(approved=votes))
+        candidates = json.loads(job["messages"][-1]["content"])["items"]
+        assert all("domain" not in item for item in candidates.values())
+        return json.dumps(dict(votes={
+            f"f{i}": dict(kind=kind or items[i]["domain"], supported=v) for i, v in enumerate(votes)
+        }))
 
     model._complete = complete
     return calls
+
+
+@pytest.mark.parametrize("kind", ["relationship", "revision", "other", "attribute"])
+def test_true_quote_is_not_permission_to_reclassify_a_failed_turn(tmp_path, kind):
+    core, _ = setup(tmp_path)
+    calls = fake(core.provider, [ITEM], [True], kind=kind)
+    assert asyncio.run(deferred.recover_one(core))
+    assert len(calls) == 2
+    with core.store.transaction() as db:
+        assert not core.store.list(db, "player")
+        assert not journal.pending(db, "player", "one")
+        assert json.loads(db.execute("SELECT trace FROM turns").fetchone()[0])["background_review"]["writes"] == []
 
 
 def test_delivery_failure_review_after_restart_recovers_bound_details_only(tmp_path):
