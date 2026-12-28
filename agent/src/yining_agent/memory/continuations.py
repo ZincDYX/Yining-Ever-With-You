@@ -47,6 +47,7 @@ class ReportEvidence:
     """Created from grounded source units, never deserialized from a model response."""
     excerpts: tuple[str, ...]
     links: tuple[tuple[str, str, str], ...] = ()
+    proposed: bool = False
 
     def covers(self, raw, first, second, vote):
         if not raw or (self.links and self.links != vote):
@@ -136,8 +137,9 @@ class ReportFragment:
     literal: str
 
     @classmethod
-    def resolve(cls, claim, unit, units, text):
-        if (claim.subject != "我" or claim.domain != "experience" or claim.operation != "add"
+    def resolve(cls, claim, unit, units, text, *, detail=False):
+        domain = claim.domain == "experience" or (detail and claim.domain == "attribute")
+        if (claim.subject != "我" or not domain or claim.operation != "add"
                 or claim.previous or not claim.attribute or not 2 <= len(claim.value) <= 24):
             return None
         literal = locate(claim.value, units.get(unit, ""))
@@ -163,9 +165,11 @@ def pending_report(source, read, units, text):
     # A topic may be one word or span the original comma. Judge the two
     # complete units in either case, without inventing another boundary.
     if len(read.facts) == 1:
+        if evidence.proposed:
+            return None
         return evidence if ReportFragment.resolve(read.facts[0], first, {first: raw}, text) else None
     refs = {part.unit for claim in read.facts for ref in (first, second)
-            if (part := ReportFragment.resolve(claim, ref, units, text))}
+            if (part := ReportFragment.resolve(claim, ref, units, text, detail=ref == second))}
     return evidence if len(refs) == len(read.facts) else None
 
 
@@ -203,6 +207,8 @@ def confirm_report(evidence, verdict, review, claims, units, text):
     else:
         return verdict
     lead, tail, owner = evidence.links[0]
+    if evidence.proposed and (rows is not None or verdict.continuations != evidence.links):
+        return verdict
     if verdict.continuations != evidence.links:
         if rows is not None or "continuations" in verdict.model_fields_set:
             return verdict
@@ -234,7 +240,7 @@ def confirm_report(evidence, verdict, review, claims, units, text):
         raw = original_pair(units, evidence.links, text)
         candidate._report = ReportEvidence((raw,), evidence.links)
         return _locate_topic(candidate, claims, units, text) or verdict
-    if not coalesced_report(claims, candidate, units, text, {}):
+    if not coalesced_report(claims, candidate, units, text, None):
         return verdict
     expected = {(i, owner, candidate.citations[str(i)], lead, True) for i in range(len(claims))}
     return candidate if rows is None or set(rows) == expected else verdict
@@ -350,7 +356,7 @@ def coalesced_report(claims, verdict, units, text, rejections):
         # Only two explicit votes can keep that fragment in the original
         # quote. It never becomes a separate, editable property.
         detail = (ref == second and claim.domain == "attribute" and evidence.links == vote
-                  and rejections.get(str(i)) == "invalid_owner")
+                  and (rejections is None or rejections.get(str(i)) == "invalid_owner"))
         if (claim.subject != "我" or (claim.domain != "experience" and not detail) or claim.operation != "add"
                 or claim.previous or not 2 <= len(claim.value) <= 24 or not claim.attribute
                 or ref not in units or not locate(claim.value, units[ref])

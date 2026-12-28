@@ -271,6 +271,15 @@ class SourceScope(QuestionScope):
                    and self.owner_words in ("", "我") and set(self.subjects) <= {"我"}
                    and tuple(self.disclosures) == self.continuations[0][:2])
         result._pending_report = ReportEvidence(tuple(disclosed), self.continuations) if pending else None
+        if (not pair and not self.continuations and single_owner and self.owner == "unclear"
+                and self.presentation == "unspecified" and self.owner_words in ("", "我")
+                and set(self.subjects) <= {"我"} and len(disclosed) == len(self.disclosures) == 2):
+            # Two identified disclosures do not by themselves prove shared
+            # ownership. Offer their precise boundaries for independent checks.
+            left, right = self.disclosures
+            candidate = ((left, right, "我"),)
+            if original_pair(units, candidate, text):
+                result._pending_report = ReportEvidence(tuple(disclosed), candidate, proposed=True)
         return result
 
     def missing(self, facts):

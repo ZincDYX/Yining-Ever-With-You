@@ -106,3 +106,19 @@ def test_multi_unit_citation_needs_the_exact_independently_confirmed_span(span, 
             Claim("我", "经历", "旧收音机", "add", "", "experience")])
         assert (trace.get("report_binding") == "confirmed") == valid
         assert any(item["content"] == event for item in notes(client)) == valid
+
+
+@pytest.mark.parametrize("primary,blind", [(True, True), (False, True), (True, False)])
+def test_source_can_locate_two_units_but_cannot_decide_their_shared_subject(primary, blind):
+    with app() as (client, model):
+        observe(model, dict(approved=[0, 1], lead="u1", detail="u2", same_player=blind))
+        model.source_vote["continuations"] = []
+        if not primary:
+            model.secondary.pop("continuations")
+        event = "我去参加了写生课，画了三棵树"
+        trace, _, _ = ask(client, model, "前天，" + event + "。", facts=[
+            Claim("我", "活动", "写生课", "add", "", "experience"),
+            Claim("我", "画面", "三棵树", "add", "", "attribute")])
+        row, = notes(client)
+        assert (trace["report_binding"] == "confirmed") == (primary and blind)
+        assert (row["content"] == event) == (primary and blind)
