@@ -7,7 +7,8 @@ from time import perf_counter
 import httpx
 from fastapi import HTTPException
 
-from . import recall, semantic, timing
+from . import reactions, recall, semantic, timing
+from .review_stream import finish
 from .planning import present, say, validate
 from .providers import layers
 from .psychology.policy import PERFORMANCE
@@ -43,6 +44,27 @@ def error_code(exc):
             "review_unsupported", "review_misattributed", "review_unwanted", "review_premature"}:
         return str(exc)
     return type(exc).__name__
+
+
+async def await_decision(task, budget, trace):
+    """Keep the original turn timeout and the Unity terminal-frame deadline."""
+    signal = reactions.opening_signal()
+    if signal is None:
+        return await asyncio.wait_for(task, budget)
+    start = perf_counter()
+    try:
+        done, _ = await asyncio.wait((signal, task), timeout=budget, return_when=asyncio.FIRST_COMPLETED)
+        if task in done:
+            return task.result()
+        if not done:
+            raise asyncio.TimeoutError
+        # Unity waits up to ten seconds for the matching terminal frame.
+        left = min(7.5, budget - (perf_counter() - start))
+        trace["post_speech_budget_ms"] = round(max(0, left) * 1000)
+        return await asyncio.wait_for(task, left)
+    finally:
+        if not task.done():
+            await finish(task)
 
 
 class Dialogue:
@@ -288,7 +310,7 @@ class Dialogue:
                 core.pending[key] = task
                 budget = self.sensed_budget() if use_episodes else core.provider.budget
                 trace["budget_ms"] = round(budget * 1000)
-                proposal, decision, candidates = await asyncio.wait_for(task, budget)
+                proposal, decision, candidates = await await_decision(task, budget, trace)
         except asyncio.CancelledError:
             core.cancel(req.profile_id, req.session_id, req.turn_id)
             raise HTTPException(409, "cancelled") from None
@@ -301,6 +323,7 @@ class Dialogue:
             candidates = []
         finally:
             core.pending.pop(key, None)
+            core.spoken_inputs.pop(key, None)
         updating = perf_counter()
         with core.store.transaction() as db:
             check_pending(db, req)
@@ -330,19 +353,32 @@ class Dialogue:
             if trace["error"] and "CORRECT" in decision.outcomes:
                 # A rejected performance still commits independently verified input.
                 self.working.forget(req.profile_id)
-            plan = present(req, proposal, expression, label)
+            opening = reactions.published()
+            plan = opening or present(req, proposal, expression, label)
+            if opening:
+                # Even a late storage conflict must not contradict words that
+                # reached Unity. Keep state errors explicit in the private trace.
+                trace["oral_finalized"] = True
+                label = plan.provider
+                if trace["error"]:
+                    trace["state_error"] = trace["error"]
+                decision.links = tuple(plan.memory_refs)
+                decision.embodied = True
             if trace["error"] and unattended:
                 # No player input to retry. Keep the fallback provider and trace
                 # for diagnostics, without performing or remembering the draft.
                 trace["initiative_failure"] = True
                 plan.speech_before = ""
                 plan.initiative = "wait"
-            if trace.get("confirmed_input") and trace.get("phase") == "input_only":
+            if not opening and trace.get("confirmed_input") and trace.get("phase") == "input_only":
                 plan.confirmed_input = True
                 # Keep only the confirmed player's side in this session. A
                 # rejected draft must never reappear as heard dialogue.
                 self.working.add(req, plan.model_copy(update={"speech_before": ""}), decision)
-            if not trace["error"] and decision.embodied and not trace.get("isolated"):
+            if opening:
+                if core.mode != "NoMemory":
+                    self.working.add(req, plan, decision)
+            elif not trace["error"] and decision.embodied and not trace.get("isolated"):
                 plan.movement = trace.get("movement", "stay")
                 plan.initiative = trace.get("presented", "speak")
                 if trace.get("receipt_only") or trace.get("presented") in ("wait", "watch"):
@@ -361,7 +397,7 @@ class Dialogue:
             if (not trace["error"] and not decision.embodied and req.input.source in ("text", "asr")
                     and decision.reason not in ("review_declined", "unreliable_input")):
                 self.remember(req, plan, decision)
-        if core.preview and not trace["error"] and not trace.get("receipt_only"):
+        if core.preview and not opening and not trace["error"] and not trace.get("receipt_only"):
             from .live import prefix
             opening = prefix(plan.speech_before) if use_episodes and not plan.actions else plan.speech_before
             core.preview.commit(decision.preview, plan.model_copy(update={"speech_before": opening}))

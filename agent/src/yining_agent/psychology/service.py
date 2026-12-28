@@ -139,7 +139,7 @@ def unresolved(records, *, notes=False):
     for row in pending:
         view = views.get((row.session_id, row.turn_id))
         result.append(dict(event=row.value, target=row.key, day=row.day or (view.date if view else None),
-                           source=(view.excerpt if view and notes else "") or row.content,
+                           source=row.testimony(view, consent=notes) or row.content,
                            concern=view.open_question if view and notes else ""))
     return result
 
@@ -163,7 +163,7 @@ class Psychology:
 
     def react(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
               text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None,
-              interpret_text=True, contested=False, linked=False, day=0) -> PsychologicalState:
+              interpret_text=True, contested=False, linked=False, day=0, event_quote="") -> PsychologicalState:
         """Admit at most one claim. In ablations, read no history and persist no state."""
         if mode not in ("NoMemory", "NaiveMemory", "StructuredMemory", "FullSystem"):
             raise ValueError("unknown_memory_mode")
@@ -207,6 +207,8 @@ class Psychology:
             kind="hypothesis" if hypothesis else "relationship",
             key=topic or ("commitment" if kind in ("promise", "fulfillment", "breach") else "context"),
             related_event_ids=[parent] if parent else [], day=day, linked=linked,
+            event_quote=(event_quote if linked and not hypothesis and kind != "overnight"
+                         and len(event_quote) <= 96 and event_quote in text else ""),
             value=kind, content=LABELS[kind], created_at=now, updated_at=now, valid_from=now,
             expires_at=now + timedelta(seconds=lifetime) if hypothesis else None,
             status="unconfirmed" if hypothesis else "active", confidence=0.2 if hypothesis else 1,

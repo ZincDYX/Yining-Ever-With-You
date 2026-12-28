@@ -94,6 +94,7 @@ UnitReference = Annotated[str, BeforeValidator(unit_reference)]
 
 class InputAudit(Observation):
     _report: ReportEvidence | None = PrivateAttr(default=None)
+    _ranges: dict[str, tuple[str, str]] = PrivateAttr(default_factory=dict)
     continuations: Continuations = ()
     invitation: Literal["open", "space", "unspecified"] = "unspecified"
     invitation_quote: str = Field(default="", max_length=180, exclude=True, repr=False)
@@ -114,6 +115,25 @@ class InputAudit(Observation):
     mind: StrictBool
     action: StrictBool
     preference_request: Literal["choose", "decline", "character", "recall", "unknown"] = "unknown"
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def preserve_source_ranges(cls, data, handler):
+        """Keep a two-unit citation separate from ordinary single-source grants.
+
+        A range alone grants nothing. UnitReference still refuses it. Only the
+        occurrence review can bind it after an independent scope confirmation.
+        """
+        result = handler(data)
+        if isinstance(data, dict) and isinstance(data.get("citations"), dict):
+            for key, ref in data["citations"].items():
+                if isinstance(ref, str):
+                    ref = [s.strip() for s in ref.split(",")]
+                if isinstance(ref, list) and len(ref) == 2:
+                    left, right = map(unit_reference, ref)
+                    if left and right and left != right:
+                        result._ranges[key] = (left, right)
+        return result
 
     @field_validator("room_question", mode="before")
     @classmethod
@@ -161,7 +181,10 @@ class InputAudit(Observation):
 
 
 FACT_BINDINGS = """
-只核對本輪 player 直接肯定的、可長期保存的生活資料。properties 每項提供屬性和值，不提供候選人物。
+只核對本輪 player 直接肯定的、可長期保存的生活資料。properties 只提供待核對的資料，不提供候選人物。
+"""
+
+PROPERTY_BINDINGS = FACT_BINDINGS + """
 找出每個值是誰的哪一項資料。玩家可以直接陳述別人的資料。不准把其他人的資料推給玩家，頻率也不等於最喜愛。
 已發生的生活經歷可用活動或事物原詞作值，須同一分句明確陳述當事人與進展，屬性摘要不能增加原話沒有的細節。
 只核准屬性和值都正確的項目。主人必須逐字摘自原文，身分和名字要完整。每項填五個欄位：
@@ -205,9 +228,21 @@ class InvitationBindings(Data):
         return FactBindings(rows=proposals).bind(claims, text)
 
 
+BindingRow = tuple[StrictInt, str, UnitReference, UnitReference, StrictBool]
+
+
+class OccurrenceBinding(Data):
+    """One independently witnessed occurrence or a strict legacy binding vote."""
+    approved: list[StrictInt] = Field(default_factory=list, max_length=2)
+    lead: UnitReference | None = None
+    detail: UnitReference | None = None
+    same_player: StrictBool = False
+    rows: list[BindingRow] = Field(default_factory=list, max_length=5)
+
+
 class FactBindings(Data):
     """A second attribution pass can only propose evidence for additions."""
-    rows: list[tuple[StrictInt, str, UnitReference, UnitReference, StrictBool]] = Field(max_length=5)
+    rows: list[BindingRow] = Field(max_length=5)
 
     def bind(self, claims, text):
         from .memory.proofs import support
@@ -387,7 +422,7 @@ SPEECH = LIFE_REVIEW + """
 任務是獨立審核「以寧草稿」。先讀「玩家原話」，判斷所問人物、時間、屬性、來源和授權，再核對整句。禁止從草稿補造證據。
 dialogue 中有明確說話人。本次約會中接續先前的聊天時，可用「玩家」原話核對玩家剛說過的話，屬 present。這只證明說過，不證明發生過，不能用來回答跨約會回憶、佐證以寧的生活史、物品操作或覆蓋有效的存檔。以寧自己的台詞不能作證。
 每個分句獨立核對行為方向。先判斷哪一方的行為影響了另一方，再看以寧台詞中各動詞的主體和對象是否一致。即使最後一句正確，只要中間有主客體倒置也填 swapped。
-1. 回應玩家剛陳述的事或答應眼前的邀請，grounded=present，不用 answers 或 life。提到東西的名字不代表講它的來歷。current_facts 如有資料，是本輪已核對的原話。對玩家自己的長期習慣作出回應，不是以寧自述，personal 不填 history 或 invented。不能把一方的習慣算給另一方。玩家只說了物件名稱或設計，不能補充它實際的外觀、感官經歷或所有權。資料主體是物件時，只能回答記錄裡該物件的屬性。
+1. 回應玩家剛陳述的事或答應眼前的邀請，grounded=present，不用 answers 或 life。current_facts 是本輪已核對的原話。以寧對已述內容的當下主觀評價用 personal=current，不等於聲稱經歷過或證明別人的想法。單純提名不等於講來歷。不可改換主體、捏造他人特徵、經歷、外觀、感官細節或所有權。資料主體是物件時，只能回答記錄裡該物件的屬性。
 answers 只能填本次 evidence 裡存在的編號。evidence 為空時 answers=[]。角色資料與物品的來源只填 life，單一事實選最直接的代號。角色資料能回答一部分、其餘坦言不確定時，grounded=canon，不把不確定本身當無據斷言。
 只有存檔記錄才用 answers。每個問題只選直接回答所需的 e 編號，多人各取對應屬性，不可選整段歷史。重述玩家說過的事須有玩家原話。問起事件的原因沿 parents 追溯，分辨事件、後續反應和不同關係中的雙方。當前感受不需引用。state 只支持此刻的主觀感受，不能證明事情發生。parents 是已核實的事件關聯，可用原事件的原話解釋後續指代。acknowledged 只表示已有回應，不代表情緒復原、和好或原話失效。
 2. 玩家資料以有效期和版本為準，簡繁等義。不能把偏好說成排他限制，不能把偶爾說成總是，不能從其一推測排斥其餘，即使是反問。回應這一輪新披露不代表記得過去。曾指向、注視或提問不證明共同操作或所有權。共同執行需要成功回執及 shared=true。時間看 day、order（大者較晚），不能看編號。

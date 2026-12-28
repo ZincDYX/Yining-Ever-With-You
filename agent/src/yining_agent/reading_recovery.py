@@ -1,6 +1,8 @@
 """Narrow recovery requests. They cannot mutate a different part of the interpretation."""
 import json
 
+from pydantic import ValidationError
+
 from . import episodes
 
 
@@ -14,7 +16,9 @@ def reassess(invalid):
 只輸出這三個欄位，依本輪填整數，範例零值僅示格式。不要輸出事實、台詞、動作或意圖。
 {json.dumps(shape, separators=(',', ':'))}
 appraisal 是相關性、利弊、確定度、責任程度、能否應對、強度、第三者威脅、掩飾。只有 valence 可用 -9..9，其餘 0..9。
-feeling 是喜悅、憤怒、悲傷、焦慮、平靜的變化，延續度、靠近感、釋然。persistence 為 0..9，其餘為 -9..9。
+依 confirmed_event（若有）評估實際衝擊。relevance 和 intensity 衡量內心的關聯與感受強度，不是表露多少。強烈的感受變化需要相稱的強度，掩飾只填 reserve。
+feeling 中喜悅、憤怒、悲傷、焦慮、平靜、靠近感、釋然都是變化量 -9..9。感受增強填正數，包含難過和憤怒。
+persistence 單獨表示這次情緒會持續多久的絕對程度，0..9，不是增減量，不能填負數。
 reliability 為可靠性變化 -9..9。只據已發生的新證據，重述往事不得再次改變長期關係。"""
 
 
@@ -24,7 +28,27 @@ def merge_affect(raw, revision, trace):
     original, changes = json.loads(raw), json.loads(revision)
     if not isinstance(changes, dict) or set(changes) != set(episodes.AFFECT_KEYS):
         raise ValueError("invalid_affect")
-    return episodes.decode(json.dumps({**original, **changes}), trace)
+    candidate = {**original, **changes}
+    try:
+        return episodes.decode(json.dumps(candidate), trace)
+    except ValidationError as exc:
+        # Duration is a forecast, independent of the current emotional shift.
+        # Only on a failed repair, abstain on this axis and expose that to the
+        # new reviewer. Never guess the sign, clamp a rating or shift a vector.
+        errors = exc.errors(include_input=False, include_context=False, include_url=False)
+        index = episodes.AffectFields._fields.index("persistence")
+        if len(errors) != 1 or errors[0]["loc"] not in (("feeling", "persistence"), ("feeling", index)):
+            raise
+        values = candidate["feeling"]
+        if isinstance(values, dict):
+            values["persistence"] = None
+        elif isinstance(values, list) and len(values) == len(episodes.AffectFields._fields):
+            values[index] = None
+        else:
+            raise
+        revised = episodes.decode(json.dumps(candidate), trace)
+        trace["affect_abstained"] = ["persistence"]
+        return revised
 
 
 FACTS_ONLY = """

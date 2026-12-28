@@ -540,8 +540,8 @@ target 就填該物件 id。已講過或不方便時可改為 look_at 或安靜�
                 (req.profile_id, *missing)))
 
     def content(m):
-        if provider.notes and m.kind == "relationship" and m.turn_id in previous:
-            excerpt = previous[m.turn_id].excerpt
+        if provider.notes and m.kind == "relationship":
+            excerpt = m.testimony(previous.get(m.turn_id), consent=provider.notes)
             if excerpt:
                 return f"玩家原話「{excerpt}」"
         return m.content

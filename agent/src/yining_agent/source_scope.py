@@ -7,7 +7,7 @@ from . import answer_parts
 from .contracts import Data
 from .memory.anchors import folded, locate
 from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence, original_pair
-from .memory.facts import owner_key
+from .memory.facts import owner_key, property_of
 from .memory.proofs import source_units
 
 
@@ -40,6 +40,20 @@ question 為 biography（問以寧的身分或個人經歷）、prop（問物件
 """ + answer_parts.EXTRACT
 
 
+def recall_subject(row):
+    """Use the same ownership as the memory directory for typed preferences.
+
+    Unbound legacy notes, observations and relationship events have no
+    attribute owner. Never infer one from the text or the speaker alone.
+    """
+    if row.binding:
+        return row.binding.subject
+    entry = getattr(row, "entry", None)
+    if entry and row.kind == "preference" and entry.subject_id == "player":
+        return property_of(row)["subject"]
+    return ""
+
+
 def _memory_subjects(subjects, text, questions):
     """Each requested owner needs a separate mention in a memory question."""
     questions = folded(questions)
@@ -61,17 +75,45 @@ def _memory_subjects(subjects, text, questions):
 
 
 def _shared_question(fields, text):
-    """Keep one answer obligation per named person sharing the same unit."""
+    """Separate clause addresses from the people each answer must cover.
+
+    A repeated clause is not proof of multiple owners. The independent
+    subject list must account for every occurrence in that same unit.
+    """
     parts, names = fields.get("questions"), fields.get("subjects")
     if (not text or fields.get("owner") != "mixed" or fields.get("presentation") != "unspecified"
+            or fields.get("question", "other") != "other" or fields.get("premise")
             or not isinstance(names, list) or not all(isinstance(n, str) and 0 < len(n) <= 40 for n in names)
-            or not isinstance(parts, list) or not 2 <= len(parts) == len(names) <= 6
-            or not all(isinstance(p, (tuple, list)) and len(p) == 2 and p[0] == "memory"
-                       and isinstance(p[1], str) and p == parts[0] for p in parts)):
+            or not isinstance(parts, list) or not 2 <= len(names) <= len(parts) <= 6):
         return
-    unit = source_units(text).get(parts[0][1])
-    if unit and len(_memory_subjects(names, unit, unit)) == len(names):
-        fields["questions"] = [("memory", locate(name.strip(), unit)) for name in names]
+    units = source_units(text)
+    by_unit = {}
+    for i, part in enumerate(parts):
+        if not isinstance(part, (tuple, list)) or len(part) != 2 or not isinstance(part[0], str):
+            return
+        span = f"u{part[1]}" if type(part[1]) is int else part[1]
+        if not isinstance(span, str):
+            return
+        unit = units.get(span)
+        if not unit:
+            literals = source_units(locate(span.strip(), text))
+            unit = literals.get("u0") if len(literals) == 1 else None
+        if unit and tuple(units.values()).count(unit) == 1:
+            by_unit.setdefault(unit, []).append(i)
+    shared = [(unit, rows) for unit, rows in by_unit.items() if len(rows) > 1]
+    if len(shared) != 1:
+        return
+    unit, rows = shared[0]
+    kinds = {parts[i][0] for i in rows}
+    # "other" conveys no positive domain. Never relabel an explicit
+    # feeling, history or setting, or remove a separate question.
+    if (len(rows) != len(names) or "memory" not in kinds or not kinds <= {"memory", "other"}
+            or len(_memory_subjects(names, unit, unit)) != len(names)):
+        return
+    normalized = list(parts)
+    for i, name in zip(rows, names):
+        normalized[i] = ("memory", locate(name.strip(), unit))
+    fields["questions"] = normalized
 
 
 class QuestionScope(Data):
@@ -241,6 +283,7 @@ class SourceScope(QuestionScope):
         return _memory_subjects(self.subjects, text, questions)
 
     def excludes(self, row):
-        if not row.binding or not row.binding.subject or self.owner not in ("player", "other"):
+        subject = recall_subject(row)
+        if not subject or self.owner not in ("player", "other"):
             return False
-        return (self.owner == "player") != (row.binding.subject == "我")
+        return (self.owner == "player") != (subject == "我")

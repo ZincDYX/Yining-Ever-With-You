@@ -67,6 +67,7 @@ class Coordinator:
         self.store, self.provider, self.mode, self.source = store, provider, mode, source
         self.psy = Psychology(store)
         self.pending = {}
+        self.spoken_inputs = {}
         self.dialogue = Dialogue(self)
 
     def prepare(self, db, req):
@@ -80,7 +81,13 @@ class Coordinator:
                          (profile, turn, req.request_id)).fetchone()
         if old:
             if old["digest"] == digest(req) and old["status"] in ("done", "acting"):
-                return TurnPlan.model_validate_json(old["plan"])
+                plan = TurnPlan.model_validate_json(old["plan"])
+                if old["trace"] and json.loads(old["trace"]).get("oral_finalized"):
+                    # A retried streaming request has to replay the same whole
+                    # utterance. Do not split it again or submit a second render.
+                    from . import reactions
+                    reactions.publish(plan)
+                return plan
             conflict("stale_or_duplicate")
         if db.execute("SELECT 1 FROM turns WHERE profile=? AND status IN ('pending','acting')",
                       (profile,)).fetchone():
@@ -138,6 +145,7 @@ class Coordinator:
             state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
                                    parent=prior.id if event and prior else decision.parent if decision else None,
                                    linked=bool(decision and decision.episode), day=req.date_number,
+                                   event_quote=decision.event_quote if decision and self.provider.notes else "",
                                    interpret_text=decision is None,
                                    contested=bool(decision and decision.contested))
         if reflecting:
@@ -238,12 +246,33 @@ class Coordinator:
         db.execute("UPDATE turns SET status=?,plan=?,trace=? WHERE profile=? AND turn=?",
                    ("acting" if plan.actions else "done", plan.model_dump_json(), json.dumps(trace), *key))
 
+    def _retain_spoken_input(self, db, profile, session, turn):
+        # Playback may have been interrupted while the optional affect pass
+        # was still running. Only retain independently admitted player input.
+        entry = self.spoken_inputs.get((profile, turn))
+        if not entry or self.mode != "FullSystem":
+            return
+        req, confirmed = entry
+        if (req.session_id != session or not confirmed.decision
+                or confirmed.decision.action or not self.provider.notes):
+            return
+        if req.date_number:
+            date = db.execute("SELECT day FROM dates WHERE profile=?", (profile,)).fetchone()
+            if not date or date[0] != req.date_number:
+                return
+        self.store.expire(db, profile)
+        expected = {m.id: m for m in confirmed.evidence}
+        if expected != {m.id: m for m in self.store.by_id(db, profile, expected)}:
+            return
+        self.evidence(db, req, decision=confirmed.decision)
+
     def cancel(self, profile, session, turn):
         with self.store.transaction() as db:
             row = db.execute("""UPDATE turns SET status='cancelled' WHERE profile=? AND session=?
                                 AND turn=? AND status IN ('pending','acting')""",
                              (profile, session, turn))
             if row.rowcount:
+                self._retain_spoken_input(db, profile, session, turn)
                 task = self.pending.get((profile, turn))
                 if task:
                     task.cancel()

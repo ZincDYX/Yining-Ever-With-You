@@ -148,7 +148,7 @@ class StateUpdater:
             # A flat reading cannot refresh yesterday's emotion. A new
             # appraisal can displace it in proportion to its own intensity.
             persistence = state.persistence
-            if event.intensity and affect != state.affect:
+            if feeling.persistence is not None and event.intensity and affect != state.affect:
                 persistence = max(feeling.persistence / 9, persistence * (1 - event.intensity))
             return updated.model_copy(update=dict(affinity=_clip(affinity), model_affect=True,
                                                    persistence=persistence))

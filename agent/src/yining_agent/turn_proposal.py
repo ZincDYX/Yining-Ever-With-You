@@ -137,7 +137,8 @@ class JointStream(ReviewStream):
     No partial text can reach playback or mutate state.
     """
 
-    def __init__(self, review, overlap, *, start_audit=None, reset_audit=None, trace=None, combine=None):
+    def __init__(self, review, overlap, *, start_audit=None, reset_audit=None, trace=None, combine=None,
+                 opening=None):
         super().__init__(review.fields, review.check, aliases=review.aliases)
         self.overlap = overlap
         self.start_audit = start_audit
@@ -146,6 +147,7 @@ class JointStream(ReviewStream):
         self.line = None
         self.standalone = False
         self.combine = combine
+        self.opening = opening
 
     def _observe(self, data):
         if self.overlap and self.overlap.observe_reading(data):
@@ -158,6 +160,14 @@ class JointStream(ReviewStream):
             reactions.offer(row["listen"], self.trace)
         self._observe(row)
         raw = row.get("delivery")
+        # The scalar after the delivery object seals the oral projection.
+        if (self.opening and not self.opening.header and isinstance(raw, dict)
+                and "independent" in row and self.opening.offer(row)):
+            if not self.standalone:
+                self.standalone = True
+                self.start_audit(self.opening.header.delivery)
+            if self.overlap:
+                self.overlap.ticket = self.opening.ticket
         checked = None
         if (self.task is None and ("new_facts" in row or "facts" in row)
                 and {"who", "event", "confidence", "recall", "appraisal", "feeling", "reliability"} <= row.keys()):
@@ -207,8 +217,12 @@ class JointStream(ReviewStream):
         self.trace["stream_chunks"] = count
         data = json.loads(raw)
         if isinstance(data, dict):
+            if self.opening:
+                self.opening.verify_tail(data)
             reactions.offer(data.get("listen"), self.trace)
             self.line = delivery(data.get("delivery"))
+            if self.opening and not self.opening.header:
+                self._prefix(data)
             self._observe(data)
         return raw
 
@@ -218,5 +232,8 @@ class JointStream(ReviewStream):
             await self.reset_audit()
         self.line = None
         self.standalone = False
+        if self.opening:
+            self.opening.header = self.opening.ticket = None
+            self.opening.pending_vote = None
         if self.overlap:
             self.overlap.reset()

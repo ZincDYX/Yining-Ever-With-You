@@ -86,7 +86,7 @@ class Feeling(StrictModel):
     sadness: Signed
     anxiety: Signed
     calmness: Signed
-    persistence: int = Field(ge=0, le=9)
+    persistence: int | None = Field(ge=0, le=9)
     closeness: Signed
     relief: Signed = 0
 
@@ -161,6 +161,7 @@ class MemoryRecord(StrictModel):
     binding: Binding | None = None
     day: int = Field(default=0, ge=0)
     linked: bool = False
+    event_quote: str = Field(default="", max_length=96, repr=False)
     report: ReportSubject | None = None
     perspective: Perspective | None = None
     id: Identifier
@@ -186,8 +187,17 @@ class MemoryRecord(StrictModel):
     schema_version: Literal[1, 2] = 2
     observation: ObservedEvent | None = None
 
+    def testimony(self, impression: Perspective | None, *, consent: bool) -> str:
+        """Older saves attached the same turn's evidence to its reflection."""
+        if not consent or self.kind != "relationship":
+            return ""
+        return self.event_quote or (impression.excerpt if impression else "")
+
     @model_validator(mode="after")
     def project_entry(self):
+        if self.event_quote and (self.kind != "relationship" or not self.linked
+                                 or self.source_kind != "attributed_user_statement"):
+            raise ValueError("invalid_event_source")
         # v1 stored a note's source quotation in value. Never treat that quote
         # as the property value. Project old and new writers identically.
         owner = self.binding.entity if self.binding else "player"

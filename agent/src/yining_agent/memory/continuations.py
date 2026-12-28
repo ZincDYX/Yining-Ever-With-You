@@ -16,9 +16,11 @@ CONTINUATION_PROMPT = """
 """
 
 REPORT_SCOPE = """
-此次只核對兩項已發生的生活經歷是否屬於同一件事。後句若只補充前句的成果或細節且明確省略同一個主語，可用前句做主人分句。
-兩個值都要逐字出現，分別引用各自的值分句，主人欄和主人分句都要一致。兩項都可完整保留才輸出兩列。
-不同人、不同事件、獨立屬性、關係事件、引語、否定、假設、未完成、私密資訊或不確定，一律輸出 {"rows":[]}。
+獨立判斷兩個 value 是否逐字出現在同一次、已發生的本人經歷中。以 source_units 的原文順序為準，properties 的順序與分句順序無關。
+必須是前句明寫當事人，緊接的後句省略同一主語、只補充同一事件的成果或細節。分別核對兩個值，兩句原話全部都可保存才同意。
+same_player 為 true 表示主句的「我」指玩家本人，且補充句的行為者仍是玩家。lead 和 detail 只能填 source_units 中的編號，不複述句子。
+同意時只輸出 {"approved":[0,1],"lead":"主句的u編號","detail":"補充句的u編號","same_player":true}。approved 用 properties 索引。
+換主語、不同事件、獨立屬性、關係事件、引語、否定、假設、未完成、私密資訊或不確定，一律輸出 {"approved":[],"same_player":false}。
 """
 
 
@@ -185,16 +187,47 @@ def _locate_topic(verdict, claims, units, text):
         return verdict
 
 
-def confirm_report(evidence, verdict, rows, claims, units, text):
-    """The blind vote must match every reviewed binding in the same occurrence."""
-    if len(rows) != 2 or verdict.continuations != evidence.links:
+def confirm_report(evidence, verdict, review, claims, units, text):
+    """Require the same occurrence in all three votes, never repair a dissent."""
+    if not evidence.links:
         return verdict
-    candidate = verdict.model_copy()
-    candidate._report = evidence
+    # The program grounds both literals against their unique units. The
+    # independent reader judges the shared subject once, over the entire pair.
+    # Explicit legacy citations remain binding, including a wrong antecedent.
+    if review.model_fields_set == {"rows"} and len(review.rows) == 2:
+        rows = review.rows
+    elif (review.model_fields_set == {"approved", "lead", "detail", "same_player"}
+          and sorted(review.approved) == [0, 1] and review.same_player
+          and ((review.lead, review.detail, "我"),) == evidence.links):
+        rows = None
+    else:
+        return verdict
     lead, tail, owner = evidence.links[0]
+    if verdict.continuations != evidence.links:
+        if rows is not None or "continuations" in verdict.model_fields_set:
+            return verdict
+        # When the primary value reviewer did not vote on the relationship
+        # between clauses, the two independent scope votes must agree. Explicit
+        # rejections, missing approvals and wrong citations still veto the write.
+        candidate = verdict.model_copy(update={"continuations": evidence.links})
+    else:
+        candidate = verdict.model_copy()
+    candidate._report = evidence
+    if rows is None and verdict._ranges:
+        # Split a range into value and owner coordinates only within the exact
+        # approved occurrence. A citation of the wrong pair is never repaired.
+        citations = dict(candidate.citations)
+        for key, span in verdict._ranges.items():
+            if span != (lead, tail) or key not in {str(i) for i in range(len(claims))}:
+                return verdict
+            matches = [ref for ref in span if ReportFragment.resolve(claims[int(key)], ref, units, text)]
+            if len(matches) != 1 or citations.get(key) != "":
+                return verdict
+            citations[key] = matches[0]
+        candidate = candidate.model_copy(update={"citations": citations})
     if len(claims) == 1:
         expected = {(0, owner, lead, lead, True), (1, owner, tail, lead, True)}
-        if set(rows) != expected or verdict.retractions or verdict.whole_source or verdict.spans:
+        if (rows is not None and set(rows) != expected) or verdict.retractions or verdict.whole_source or verdict.spans:
             return verdict
         # Only after both complete units are independently bound can a
         # single topic cite this occurrence as a single verbatim passage.
@@ -203,8 +236,8 @@ def confirm_report(evidence, verdict, rows, claims, units, text):
         return _locate_topic(candidate, claims, units, text) or verdict
     if not coalesced_report(claims, candidate, units, text, {}):
         return verdict
-    expected = {(i, owner, verdict.citations[str(i)], lead, True) for i in range(len(claims))}
-    return candidate if set(rows) == expected else verdict
+    expected = {(i, owner, candidate.citations[str(i)], lead, True) for i in range(len(claims))}
+    return candidate if rows is None or set(rows) == expected else verdict
 
 
 def reconcile_reports(read, initial, revised, checked, rows, units, text):

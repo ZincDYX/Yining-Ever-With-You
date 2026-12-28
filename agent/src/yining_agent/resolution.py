@@ -7,6 +7,7 @@ from .memory import MemoryRecord
 from .memory.anchors import folded, locate
 from .memory.facts import owner_key
 from .memory.ledger import slot
+from .source_scope import recall_subject
 
 
 def authored_answer(scene, read, review, line, scope):
@@ -215,7 +216,7 @@ class EvidenceScope:
         if (source.owner == "player" and "我" not in owners
                 or source.owner == "other" and owner_key(source.owner_words) not in owners):
             return set()
-        selected = {k: owner_key(timed[k].binding.subject) for k in agreed if timed[k].binding}
+        selected = {k: owner_key(subject) for k in agreed if (subject := recall_subject(timed[k]))}
         return agreed if selected.keys() == agreed and set(selected.values()) == owners else set()
 
     @staticmethod
@@ -263,7 +264,7 @@ class EvidenceScope:
         qualifier = locate(review.qualifier, text) if review else ""
         allowed, blocked = {}, set()
         for key, row in timed.items():
-            if people is not None and row.binding:
+            if people is not None and recall_subject(row):
                 excluded = key not in people
             else:
                 excluded = (source and read.recall and source.excludes(row)

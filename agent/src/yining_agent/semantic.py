@@ -86,6 +86,7 @@ class Decision:
     action: Intent | None = None
     detail: str = ""
     reason: str = ""
+    event_quote: str = field(default="", repr=False)
 
     @property
     def replaces(self):

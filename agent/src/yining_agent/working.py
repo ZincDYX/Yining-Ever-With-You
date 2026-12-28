@@ -443,7 +443,7 @@ def relationship_arc(records, day, notes):
         p = minds[m.session_id, m.turn_id]
         peak = max(abs(getattr(p.feeling, axis))
                    for axis in ("joy", "anger", "sadness", "anxiety", "calmness", "relief"))
-        return p.intensity * (peak + p.feeling.persistence) * p.relevance
+        return p.intensity * (peak + (p.feeling.persistence or 0)) * p.relevance
 
     chosen = eligible
     if len(eligible) > 4:
@@ -461,6 +461,6 @@ def relationship_arc(records, day, notes):
         shifts = p.feeling.model_dump(exclude={"closeness", "persistence"})
         moves = sorted(shifts, key=lambda k: abs(shifts[k]), reverse=True)[:2]
         source = m.value if m.kind == "relationship" else m.content[:100]
-        arc.append(dict(day=p.date, source=(p.excerpt if notes else "") or source,
+        arc.append(dict(day=p.date, source=m.testimony(p, consent=notes) or source,
                         shift={k: shifts[k] for k in moves if shifts[k]}))
     return arc, chosen

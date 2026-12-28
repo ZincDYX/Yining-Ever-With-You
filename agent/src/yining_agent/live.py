@@ -744,6 +744,9 @@ async def delivery(core, req):
     token = _channel.set(channel)
     try:
         plan = await core.turn(req)
+        from . import reactions
+        if reactions.published() is not None:
+            return plan, None
         if (getattr(core.provider, "episodes", False) and not plan.actions
                 and plan.provider.startswith("chat:") and plan.initiative == "speak"):
             opening = prefix(plan.speech_before)

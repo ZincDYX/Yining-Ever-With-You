@@ -222,7 +222,7 @@ def events(rows, consent):
     items = []
     for m in verified_records(issues, timeline):
         p = impressions.get((m.session_id, m.turn_id))
-        source = p.excerpt if consent and p else ""
+        source = m.testimony(p, consent=consent)
         status = "observed"
         if m.value == "promise":
             status = "closed" if m.id in closed else "open"

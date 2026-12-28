@@ -140,10 +140,17 @@
           "type": "integer"
         },
         "persistence": {
-          "maximum": 9,
-          "minimum": 0,
-          "title": "Persistence",
-          "type": "integer"
+          "anyOf": [
+            {
+              "maximum": 9,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Persistence"
         },
         "closeness": {
           "maximum": 9,
@@ -529,6 +536,12 @@
       "default": false,
       "title": "Linked",
       "type": "boolean"
+    },
+    "event_quote": {
+      "default": "",
+      "maxLength": 96,
+      "title": "Event Quote",
+      "type": "string"
     },
     "report": {
       "anyOf": [

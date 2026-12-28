@@ -10,7 +10,7 @@ Part = tuple[Literal["memory", "feeling", "setting", "other"], Annotated[str, Fi
 
 EXTRACT = """
 另做一次拆問：若 player 要求回答兩件以上的事，questions 依序逐項填 [類別,source_units中對應的u編號]，原句中同一分句有多個問題時才填各自最短且可辨認的連續提問原文，
-多個人、不同時間、回憶與現在的心情都要分開。即使同一句、沒有問號也要拆，最多六項。
+多個人、不同時間、回憶與現在的心情都要分開。共用一個問題的多人各用 memory 和自己的原文稱呼。最多六項。
 按需要幾個獨立答案拆分。只需選一項的選擇問句只有一個答案，保留整段連續原文，不把選項逐一列為問題。若要求分別評價各項，才逐項列出。
 不能把一個問題的時間、地點、關係、假設或從句另算一問。分句編號不足以表達完整問題時，抄錄含條件的整段提問原文。
 先分清玩家與以寧。玩家問自己或其他人的資料、物品、喜好、兩人共同經歷用 memory；問以寧當下想法與情緒用 feeling；問以寧本人的經歷、身分或房間物品設定才用 setting；其餘 other。
@@ -20,9 +20,9 @@ EXTRACT = """
 
 REVIEW = """
 這份輸入含 questions。額外輸出 answer_spans 字串陣列，長度和順序與 questions 相同。
-每項必須從草稿摘出直接回答該問的最短連續原文，各項片段不重疊。只有確實不知道的項目允許摘出明確的不確定表達。
+按問題順序摘出草稿中直接作答的最短連續原文，台詞可倒序，各片段不重疊。有明確資料時必須包含具體答案；只有無直接證據的一項允許摘出明確的不確定表達。
 問現在的感受需要符合 state 的當下自我表達，單純回憶、反問對方或說沒忘記不能代替感受。
-每項都要分別核實人物、屬性、時段與內容。缺答任一項填空字串，speech=missing。不得用同一句的無關片段湊數。
+逐項核實人物、屬性、時段與內容。缺答填空字串，speech=missing。摘錄外的說法若和答案矛盾、轉換人物或新增無據來源，整句不能判 ok。
 若有一部分依存檔明確回答，其他部分確實無依據且只表達不確定，整體 grounded=memory，answers 僅列有依據的記錄；整段都答不出才用 unknown。猜測仍為 unsupported。
 """
 
@@ -57,25 +57,51 @@ def complete(parts: list[Part], spans: list[str], speech: str) -> bool:
     """Each obligation needs a distinct, verbatim answer, in any speech order."""
     if not parts:
         return True
-    if len(spans) != len(parts):
+    if len(spans) != len(parts) or len(parts) > 6:
         return False
-    available = folded(speech)
-    # Reserve longer quotes first so a short repeated value cannot consume
-    # the only occurrence of a more specific answer.
-    for phrase in sorted(spans, key=len, reverse=True):
-        quote = folded(phrase.strip())
-        if not any(c.isalnum() for c in quote) or quote not in available:
-            return False
-        available = available.replace(quote, "\0", 1)
-    return True
+    words = folded(speech)
+    quotes = [folded(span.strip()) for span in spans]
+    if any(not any(c.isalnum() for c in q) for q in quotes):
+        return False
+    # The first occurrence of a repeated value may belong to another
+    # answer. For each subset retain the earliest possible non-overlapping
+    # end. Earlier ends always permit at least as many suffixes (<=64 sets).
+    ends = [len(words) + 1] * (1 << len(quotes))
+    ends[0] = 0
+    for mask, end in enumerate(ends):
+        if end > len(words):
+            continue
+        for i, quote in enumerate(quotes):
+            bit = 1 << i
+            if mask & bit:
+                continue
+            start = words.find(quote, end)
+            if start >= 0:
+                ends[mask | bit] = min(ends[mask | bit], start + len(quote))
+    return ends[-1] <= len(words)
+
+
+def _separate_sources(questions, evidence, target):
+    """State is never testimony. Apply the same boundary to both independent
+    views without passing one model's proposed answers to the other.
+    """
+    if not evidence or not {"memory", "feeling"} <= {kind for kind, _ in questions}:
+        return
+    target["answer_sources"] = {"memory": "evidence", "feeling": "state"}
+    unquoted = [key for key, row in evidence.items()
+                if row.get("event") and not (row.get("玩家原話", row.get("source")) or "").strip()]
+    if unquoted:
+        # Legacy events can lack testimony. The event tag is never enough
+        # to reconstruct what the player actually said.
+        target["無原話，不能還原所說內容"] = unquoted
 
 
 def review_view(questions, view):
     if not questions:
         return view
     result = dict(view, questions=questions)
-    if ({"memory", "feeling"} <= {kind for kind, _ in questions}
-            and view.get("以寧草稿", {}).get("refs") and view.get("evidence")):
+    _separate_sources(questions, view.get("evidence"), result)
+    if result.get("answer_sources") and view.get("以寧草稿", {}).get("refs"):
         # The critic extracts roles from the words without seeing the actor's
         # expected answers. A legacy request doesn't require this extra field.
         result["check_voices"] = True
@@ -92,4 +118,5 @@ def revise(questions, packet):
             objective.pop("answerable")
             packet["revision"] = "沒有可用的存檔記憶。別猜以前的事，refs=[]。"
         objective["questions"] = questions
+        _separate_sources(questions, packet.get("evidence"), objective)
         packet["revision"] += REPAIR

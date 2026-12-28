@@ -1,0 +1,203 @@
+"""Commit a complete, independently verified oral answer before the state transaction.
+
+Only the closed oral projection can authorize speech. It cannot authorize an
+action, a write or a psychological event. The input lane remains authoritative
+for those, even after a connection has received an opening.
+"""
+from dataclasses import dataclass
+from time import perf_counter
+from typing import Literal
+
+from pydantic import Field, StrictBool, StrictInt, ValidationError
+
+from . import acting, adjudication, answer_parts, episodes, perspective, planning, reactions, resolution, working
+from .contracts import Data, Proposal
+from .dialogue import check_pending
+from .story import norm
+from .turn_proposal import Delivery
+
+
+SYSTEM = episodes._JOINT_POLICY + """
+這次先輸出完整口頭回應，再輸出背景更新。兩部分共享同一組證據，依以下次序，只輸出一次各欄，不能在後段改動前段。
+who 必填 self/other/question/hypothetical/unclear。先判斷人物、事件、時間、操作與此刻語氣，先答完整，再填精細評估。不要用語助詞拖時間。
+只談眼前感受、直接回應剛聽到的新消息、或單純引用已有記錄，且不依賴這次寫入和任何動作，才可填 independent=true。
+新消息只接住對方說的內容，不聲稱已記住，不補寫共同經歷、時長和次數。提問逐項答完，明確區分人物和舊值。不要在答案前後另加猜測。
+需要處理關係事件、許諾、行動、要求更正、角色往事、情緒反轉或其他不確定時填 false，正常擬好整句。預先判斷的掩飾程度 hide 與後段 reserve 同為 0..9。
+delivery.move=speak，選填的 movement、task 放 delivery 內；其餘選填欄位放外層末尾。new_facts 即使為空也要填。
+appraisal、feeling 和 reliability 一律輸出整數，尤其 certainty 是 0 到 9 的整數。只有 confidence、strength 和 listen 強度用 0 到 1 的小數。
+{"who":"self","event":"none","select":[],
+"delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},
+"recall":false,"period":"current","action":"none","target":"","hide":0,
+"independent":true,"confidence":0.97,"new_facts":[],
+"appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
+"feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0}
+"""
+
+REVIEW = """
+額外必填 independent 布林值。全句包括開頭結尾都核對。只有直接、完整、與現有狀態相容且不用等待新狀態的回答可填 true。
+必須只談當下反應或逐項有證據的舊記憶。新消息只能當玩家剛說的話，不能補成曾經見過的事或推算日期、次數、時長。
+有關係事件、承諾、更正、動作要求、記住的保證、角色個人往事或需要等待新情緒的回答，一律 false，仍按正常標準審查。
+independent=false 本身不是拒絕。台詞自相矛盾、張冠李戴或加了無據的細節才判對應錯誤。
+answers 僅列台詞實際引用的記憶，不能把相關的背景或未曾說出的內容算成台詞引用。當下感受和對剛聽到的話的追問本身不構成回憶。
+"""
+
+
+class Audit(adjudication.SpeechAudit):
+    # Old models can still submit an ordinary review. Omission never
+    # grants an irreversible early presentation.
+    independent: StrictBool = False
+
+
+class Header(Data):
+    who: Literal["self", "other", "question"]
+    event: Literal["none"]
+    recall: StrictBool
+    period: Literal["current", "usual", "former", "first", "history"]
+    select: list[str] = Field(max_length=6)
+    action: Literal["none"]
+    target: Literal[""]
+    hide: StrictInt = Field(ge=0, le=9)
+    delivery: Delivery
+    independent: StrictBool
+    day: Literal[0] = 0
+
+    @classmethod
+    def read(cls, row):
+        if (row.get("independent") is not True or "delivery" not in row
+                or list(row).index("delivery") > list(row).index("independent")
+                or row.get("link") or row.get("plan_execution")
+                or row.get("page", "none") != "none"
+                or row.get("plan", ["none", "", "", "", 0]) != ["none", "", "", "", 0]):
+            return None
+        try:
+            value = cls.model_validate({k: row[k] for k in cls.model_fields if k in row})
+        except ValidationError:
+            return None
+        line = value.delivery
+        if (line.task or line.history or line.movement != "stay" or line.move != "speak"
+                or line.gaze not in ("player", "away") or not line.speech.strip()
+                or len(line.speech) > 135 or not acting.safe_text(line.speech)
+                or set(value.select) != set(line.refs) or bool(line.refs) != value.recall):
+            return None
+        return value
+
+    def approve(self, vote, source, book, text, previous):
+        line = self.delivery
+        if (not isinstance(vote, Audit) or not vote.independent or vote.speech != "ok"
+                or vote.life or vote._life_error or vote.personal not in ("none", "current")
+                or vote.request != "none" or vote.execution or vote.roles != "aligned"
+                or vote.scene_id or not source or source.question != "other" or source.premise
+                or source.presentation == "show" or norm(line.speech) == norm(text)
+                or working.repeated(line.speech, previous)
+                or not answer_parts.complete(source.questions, vote.answer_spans, line.speech)):
+            return None
+        kinds = {kind for kind, _ in source.questions}
+        if not self.recall:
+            if kinds - {"feeling"} or not adjudication.present_candidate(line, vote, text, previous):
+                return None
+            return []
+        if (kinds != {"memory"} or source.disclosures or vote.grounded != "memory"
+                or set(vote.answers) != set(line.refs) or vote.period not in ("", self.period)
+                or self.period != "current" and not vote.period):
+            return None
+        scope = resolution.EvidenceScope.resolve(book, text, self, vote, source)
+        if (scope.clarify or scope.required != set(line.refs)
+                or adjudication.speech_issue(vote, line, self, scope.allowed)):
+            return None
+        records = [book.handles[h] for h in dict.fromkeys(line.refs)]
+        if any(m.expires_at or m.kind not in ("note", "preference") for m in records):
+            return None
+        return records
+
+
+@dataclass
+class Opening:
+    core: object
+    req: object
+    book: object
+    previous: list
+    trace: dict
+    started: float
+    confirmed: object
+    header: Header | None = None
+    ticket: tuple | None = None
+    closed: bool = False
+    pending_vote: tuple | None = None
+
+    def offer(self, row):
+        if self.closed or reactions.published():
+            return None
+        self.header = Header.read(row)
+        if self.header:
+            line = self.header.delivery
+            self.ticket = self.core.preview.start(line.speech, self.direction())
+            self.trace["oral_draft_ms"] = self.elapsed()
+            if self.pending_vote:
+                self.reviewed(*self.pending_vote)
+        return self.header
+
+    def reviewed(self, projection, vote, source):
+        """Either the performance or the independent verdict can arrive first."""
+        if self.closed or reactions.published():
+            return
+        self.pending_vote = (projection, vote, source)
+        self.trace.setdefault("oral_review_ms", self.elapsed())
+        if self.header and projection == self.header.delivery.model_dump(include=perspective.SPEECH_FIELDS):
+            self.release(vote, source, self.header)
+
+    def verify_tail(self, row):
+        if self.header and Header.read(row) != self.header:
+            self.closed = True
+            self.trace["oral_conflict"] = True
+            raise ValueError("invalid_reading")
+
+    def check_authority(self, decision):
+        # If the input review finished first, never race an amended decision
+        # with the original performance. A spoken line is irreversible.
+        if decision and (decision.event or decision.action or decision.replaces
+                         or decision.commitment or self.trace.get("assessment")
+                         or self.trace.get("revision_context")):
+            self.closed = True
+            if reactions.published():
+                self.trace["oral_late_revision"] = True
+
+    def elapsed(self):
+        return round((perf_counter() - self.started) * 1000, 2)
+
+    def direction(self):
+        return acting.direction_for_reserve(self.header.delivery, self.header.hide / 9)
+
+    def result(self, decision):
+        """The state lane can never append a gesture, substitute text or make another preview."""
+        plan = reactions.published()
+        decision.embodied = True
+        decision.links = tuple(plan.memory_refs)
+        records = [r for r in self.book.handles.values() if r.id in decision.links]
+        return Proposal(speech_before=plan.speech_before, actions=[], memory_refs=plan.memory_refs), decision, records
+
+    def release(self, vote, source, header):
+        self.check_authority(self.confirmed.decision)
+        if (self.closed or self.header is not header or self.trace.get("source_unavailable")
+                or self.trace.get("coverage_unverified") or reactions.published() is not None):
+            return
+        records = header.approve(vote, source, self.book, self.req.input.text, self.previous)
+        if records is None:
+            return
+        proposal = Proposal(speech_before=header.delivery.speech, actions=[], memory_refs=[r.id for r in records])
+        try:
+            planning.validate(self.req, proposal, records, generated=True)
+        except ValueError:
+            return
+        with self.core.store.transaction() as db:
+            check_pending(db, self.req)
+            live = self.core.store.by_id(db, self.req.profile_id, (r.id for r in records))
+            if {r.id: r for r in live} != {r.id: r for r in records}:
+                return
+            state = self.core.psy.state(db, self.req.profile_id)
+        expression = self.core.psy.express(state).model_copy(update=self.direction())
+        plan = planning.present(self.req, proposal, expression, self.core.provider.name)
+        if reactions.publish(plan):
+            self.core.spoken_inputs[(self.req.profile_id, self.req.turn_id)] = (self.req, self.confirmed)
+            self.core.preview.commit(self.ticket, plan)
+            self.trace.update(oral_release_ms=self.elapsed(), presented="speak", movement="stay",
+                              preview_ready_at_approval=bool(self.ticket and self.ticket[1].done()))

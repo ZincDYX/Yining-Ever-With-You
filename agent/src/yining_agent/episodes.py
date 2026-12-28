@@ -42,7 +42,7 @@ class AffectFields(NamedTuple):
     sadness: Shift
     anxiety: Shift
     calmness: Shift
-    persistence: Rating
+    persistence: Rating | None
     closeness: Shift
     relief: Shift
 
@@ -206,8 +206,8 @@ promise_window 表示承諾的履行期限。明確今天或本次約會內為 s
 promise_target 專指以後的約定。promise 涉及場景物件就填 objects 唯一 id 或 comic，否則留空。action 和 target 只指當下，單純承諾填 none 和空字串。邀請現在執行只填 action，不算履約。
 outcome 只能填 external_report、pending 或 unknown。玩家明確自述已完成房間外的約定，填 fulfillment 和 external_report。仍打算做、正在做、邀請一起做填 pending，無履約事件填 unknown。
 appraisal 是八個整數。只有 valence 可為負值 (-9..9)。relevance、certainty、agency、coping、intensity、threat、reserve 各填 0..9 整數。
-依次是相關性、利弊、確定度、責任程度、能否應對、強度、威脅、掩飾。certainty 不用小數，勿與 confidence 混用。
-feeling 逐項按名稱評估。persistence 是延續度 (0..9)。其他各項的正負號只表示強弱變化 (-9..9)，好壞已在 valence 評過。任何感受變強都填正數，包含更難過、更生氣或更焦慮。減弱才填負數，當前已為零的感受無法再減少。內心感受與是否讓對方看出來分開評估。
+依次是相關性、利弊、確定度、責任程度、能否應對、強度、威脅、掩飾。certainty 不用小數，勿與 confidence 混用。relevance 衡量事件和兩人的關聯。intensity 衡量內心的感受強度，強烈的情緒變化需要相稱的強度。掩飾只填 reserve。
+feeling 逐項按名稱評估。persistence 是本次情緒會持續多久的絕對程度 (0..9)，不是增減量，不能填負數。其他各項的正負號只表示強弱變化 (-9..9)，好壞已在 valence 評過。任何感受變強都填正數，包含更難過、更生氣或更焦慮。減弱才填負數，當前已為零的感受無法再減少。內心感受與是否讓對方看出來分開評估。
 reliability 必須是單一整數，表示對可靠性的判斷變化 -9 到9，有證據才改變。情緒和信任可以不同方向。確認欺瞞或背叛會損害可信度，依傷害程度評估負值；提出分手本身不等於欺瞞。考慮未解事件、先前的感受、意圖與關係。
 mind 是當下主觀猜測、意願、未解的問題，各一句極短的摘要。不要輸出推理過程。
 plan 是以寧自己的下一步 [none/propose/defer/drop/pursue,已有g編號,具體意圖,可行時機,最早約會日]。
@@ -259,7 +259,7 @@ recent_delivery 是已說完的語氣，由遠到近。結合這一刻的變化�
 serious 認真但仍在交談。still 是笑意突然收掉，聲音低而穩，口音變淡，停一下才開口。這是突變，並非緊張時的常態。留意試探、釋懷或自責時語氣是否已鬆動。此時不撒嬌，不拖尾音，問句用「嗎」比「嘛」自然。無須用台詞解說這些變化。
 """
 
-JOINT = READ + PERFORMANCE + """
+_JOINT_POLICY = READ + PERFORMANCE + """
 同一回合只做一次決定。先完成歸屬、事件、依據、情境和感受評估，再按該評估演出以寧對玩家說的話。
 先選 select 再說話。delivery 的 refs 必須完整列出自己用到的記憶。只談此刻就留空。第一人稱敘述物品屬性時，若原話的子句裡只有物品與屬性，subject 填原句物品名，不補出省略的所有者。只談物品的屬性，不能斷言是誰擁有。
 談現況、感受和邀請時，只回應眼前的事，不引入額外往事、物件來歷或旁人動作。回答共同操作只根據已執行的記錄，不引用物品設定。台詞是單行對話，句子之間用標點，禁止換行。
@@ -280,6 +280,8 @@ face 可 neutral/happy/angry/sad/relaxed/surprised，gesture none/nod/head_tilt/
 movement stay/follow/approach/bed。task 僅實際推進有效既有計畫時填 g 編號。沒有新目標或掛念，省略 mind。
 appraisal 和 feeling 都按鍵名輸出，appraisal 中只有 valence 可以小於零。
 先選台詞的來源。新消息只談你此刻的反應，問近況只用 state 和本次交談。只有被問具體經歷、來歷才可用角色往事及房間故事。不可加入自己曾做過、平常怎樣或今天發生的事來陪襯玩家。簡短直接，先答所問。
+"""
+JOINT = _JOINT_POLICY + """
 輸出一個 JSON，嚴格按下列次序。who 必填 self/other/question/hypothetical/unclear，文字和轉錄沒有 sensor 或 none。把資料、情緒和操作放在台詞前，delivery 中 speech、refs、move 最先。move 固定 speak，要移動另填 movement。事件細節、page、plan、mind 等選填欄僅在需要時接在 delivery 之後，放在外層。
 """ + _OBSERVATION + """,
 "delivery":{"speech":"口語短句","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"}}
@@ -693,8 +695,10 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
                 trace["commitment"] = decision.commitment
         if decision.event in SIGNIFICANT:
             event_quote = locate(verdict.quote, text) or text
-        if decision.event and decision.mind and consent and len(event_quote or text) <= 96:
-            decision.mind = decision.mind.model_copy(update={"excerpt": event_quote or text})
+        # Approval of a relationship event is independent of the model's
+        # emotional estimate. Its evidence belongs to the event itself.
+        if decision.event and consent and len(event_quote or text) <= 96:
+            decision.event_quote = event_quote or text
     if event_quote:
         # A supplementary read can omit the event. Its independently confirmed
         # source still belongs to the relationship timeline, not a second note.

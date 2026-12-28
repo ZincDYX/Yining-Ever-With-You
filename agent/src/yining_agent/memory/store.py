@@ -76,12 +76,16 @@ def _independent_quotes(rows, retired):
     witnesses.pop((retired.session_id, retired.turn_id), None)
     keep = set()
     for m in rows:
-        if not m.perspective or not m.perspective.excerpt:
+        witness = witnesses.get((m.session_id, m.turn_id))
+        if not witness or retired.id in m.related_event_ids:
             continue
-        if (retired.id in m.related_event_ids
-                or witnesses.get((m.session_id, m.turn_id)) not in m.related_event_ids):
+        if m.id == witness and m.event_quote:
+            excerpt = m.event_quote
+        elif witness in m.related_event_ids and m.perspective and m.perspective.excerpt:
+            excerpt = m.perspective.excerpt
+        else:
             continue
-        text = folded(normalize(m.perspective.excerpt))
+        text = folded(normalize(excerpt))
         if not any(value in text for value in blocked):
             keep.add(m.id)
     return keep
@@ -185,6 +189,8 @@ class MemoryStore(Database):
             if item.kind == "note" and item.binding and item.value != item.binding.literal:
                 # Scrub older saves that copied the entire utterance into each sibling.
                 revised = item.model_copy(update={"value": item.binding.literal})
+            elif item.event_quote and item.id not in keep:
+                revised = item.model_copy(update={"event_quote": ""})
             elif p and (p.goal or p.belief or p.open_question or p.excerpt or p.initiative or p.opportunity):
                 clean = p.model_copy(update=dict(goal="", belief="", open_question="",
                                                  excerpt=p.excerpt if item.id in keep else "",
