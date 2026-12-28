@@ -169,6 +169,21 @@ def test_update_preserves_an_existing_property_type_without_scene_authority(doma
         assert not frames[-1]["actions"]
 
 
+@pytest.mark.parametrize("field,expected", [("運動偏好", "攀岩"), ("職業", "網球")])
+def test_whole_source_grant_can_preserve_but_not_retype_an_existing_slot(field, expected):
+    with app() as (client, model):
+        report(model)
+        ask(client, model, "我最喜歡打網球。", facts=[Claim("我", "運動偏好", "網球", "add", "")])
+        model.secondary = dict(subjects={"0": "我"}, whole_source=True, coverage=True)
+        _, frames, _ = ask(client, model, "我改變了喜好，現在最愛攀岩。", facts=[
+            Claim("我", field, "攀岩", "update", "e0", "music")])
+        with client.app.state.core.store.transaction() as db:
+            rows = client.app.state.core.store.properties(db, "case")
+        assert [m.value for m in at(rows, "current")] == [expected]
+        assert all(m.kind == "note" and m.binding.attribute == "運動偏好" for m in rows)
+        assert not frames[-1]["actions"]
+
+
 @pytest.mark.parametrize("mismatch", [False, True])
 def test_repair_keeps_existing_property_when_a_new_review_changes_its_domain(mismatch):
     with app() as (client, model):

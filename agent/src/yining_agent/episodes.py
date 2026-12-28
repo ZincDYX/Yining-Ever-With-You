@@ -180,7 +180,7 @@ READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE + """
 who 是 self/other/question/unclear/hypothetical/sensor。sensor 僅限 source 為 point、gaze 或 ambient。文字與語音請求即使涉及房內物品也用 self 或 question。玩家直接問你的物品時 who=question，即使主人是以寧。普通生活陳述、改名、提問都用 event=none。
 new_facts 只讀 player 這一句，提取本輪新增的具體愛好、人物、物件屬性、命名、狀態或變化。沒有就填 []。禁止把 evidence 或 recent 抄進 new_facts。每條都是有下列六鍵的 JSON 物件。
 {"subject":"原文主體","attribute":"穩定屬性","value":"原文值","operation":"add","previous":"","domain":"attribute"}
-domain 必填。持久偏好從 drink/music/book 選一個，生活經歷用 experience，未確認的未來共同活動邀請用 proposal，其餘穩定屬性用 attribute。subject 另外決定主人。previous 只填被更新的 e 編號。
+domain 必填。僅飲品、音樂、閱讀偏好分別用 drink、music、book。其他領域的喜好與穩定屬性一律用 attribute，用具體的類別命名 attribute 欄。生活經歷用 experience，未確認的未來共同活動邀請用 proposal。subject 另外決定主人。更新時 previous 只填被更新的 e 編號，沿用所選記錄的原屬性名和類別。
 玩家直接邀以寧將來一起做某件具體的事，即使是問句也提取 proposal。subject 固定「我」代表發話者，可省略主語，attribute=共同活動提議，value 摘該分句中具體活動原詞，operation=add，event=none，action=none，recall=false。只記提議，不等於已答應或承諾；不收假設、轉述、當下請求、個人計畫或對上次邀請的追問。
 玩家分享已發生、有後續可關心的生活進展或經歷時，提取 experience。subject 是原文當事人，value 逐字摘同一分句中具體的活動或事物名稱（2 至 24 字），attribute 概括主題與進展供搜尋。程式另取原文作證，不把整句改寫成 value。不同經歷各自 add。關係事件、物件屬性、偏好、假設、計畫及當下互動不屬此類。
 描述使用頻率、習慣或選擇次數時保留原本的表述和程度，寫為 attribute；不能推成喜歡或最愛。
@@ -400,7 +400,7 @@ def same_subject(left, right):
     return len(role_a) >= 2 and role_a == role_b
 
 
-def assertion(item, text, book, *, excerpt="", cited_preference=False):
+def assertion(item, text, book, *, excerpt="", cited_preference=False, verified_update=False):
     subject, key, value, operation, handle, domain = item
     # An addition has no predecessor. The ledger will still reject an active
     # conflicting value. Never connect homonyms through a speculative handle.
@@ -450,7 +450,7 @@ def assertion(item, text, book, *, excerpt="", cited_preference=False):
         # A domain is a routing suggestion. An update cannot turn a reviewed
         # ordinary property into a scene preference. Keep the existing type
         # only when the speaker, field, value citation and predecessor agree.
-        if (cited_preference and operation == "update" and domain in PREFERENCE_LABELS
+        if ((cited_preference or verified_update) and operation == "update" and domain in PREFERENCE_LABELS
                 and prior.kind == "note" and prior.source_kind == "attributed_user_statement"
                 and not slot and subject == item.subject == "我"
                 and folded(key) == folded(prior.binding.attribute)
@@ -598,7 +598,15 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
         cited = (proof.verified and proof.citation and proof.owner == item.subject
                  and i in verdict.approved and (item.subject != "我" or i in verdict.direct)
                  and str(i) not in verdict.antecedents)
-        fact = None if conflict else assertion(item, text, book, excerpt=excerpt, cited_preference=cited)
+        # A verified whole sentence can bind the owner of an existing note
+        # without the value and its subject sharing a single clause. Keep the
+        # original slot. This authority cannot create a new preference.
+        update = (verdict.whole_source and proof.verified and verdict.spans == {"0": text}
+                  and read.who == "self" and not read.recall and read.event == verdict.event == "none"
+                  and proof.owner == item.subject == "我" and verdict.approved == [i]
+                  and len(read.facts) == 1 and not verdict.temporary and not verdict.retractions)
+        fact = None if conflict else assertion(item, text, book, excerpt=excerpt,
+                                               cited_preference=cited, verified_update=update)
         # Lower global confidence may reflect an unrelated clause. Only a new,
         # independently attributed, literal fact can qualify on its own.
         corroborated = (not sensor and read.confidence >= .8 and item.operation == "add"
