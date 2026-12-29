@@ -3,13 +3,15 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from test_episodes import app, ask
 from test_turn_proposal import plain
 from test_verified_opening import Preview
-from yining_agent import episodes, reactions, source_scope, speech_scope
+from yining_agent import deferred, episodes, oral, reactions, source_scope, speech_scope
+from yining_agent.memory import journal
 from yining_agent.review_contracts import IMMEDIATE, SourceWire
 from yining_agent.structured_output import response_format
 
@@ -131,3 +133,64 @@ def test_speech_review_overlaps_style_but_playback_waits_for_authorized_header()
         assert signs == [True, True], trace
         assert trace["speech_route"] == "present"
         assert len(preview.commits) == 1 and preview.started == [spoken]
+
+
+@pytest.mark.parametrize("name", ["facts", "new_facts"])
+@pytest.mark.parametrize("operation", ["update", "correct", "temporary"])
+def test_whole_packet_never_grants_speech_before_known_change(name, operation):
+    row = dict(route="present", delivery=dict(move="speak", refs=[], speech="好喔。", tone="gentle",
+               face="happy", strength=.5, gaze="player", gesture="none"),
+               period="current", who="self", event="none", recall=False, select=[], action="none",
+               target="", hide=1, independent=True)
+    row[name] = [["我", "颜色", "蓝色", "add", ""]]
+    assert oral.Header.read(row)
+    row[name][0][3] = operation
+    assert oral.Header.read(row) is None
+
+
+def test_rate_limit_before_input_vote_keeps_the_original_for_later_review():
+    from test_deferred_review import fake
+
+    with app() as (client, model):
+        client.headers["X-Yining-Reaction"] = "1"
+        core = client.app.state.core
+        preview = core.preview = Preview()
+        original = model._complete
+        rejected = asyncio.Event()
+        text = "我最喜欢的乐器是竖琴。"
+
+        async def congested(job):
+            if IMMEDIATE in job["messages"][0]["content"]:
+                rejected.set()
+                response = httpx.Response(429, headers={"Retry-After": "60"},
+                                          request=httpx.Request("POST", "http://127.0.0.1"))
+                response.raise_for_status()
+            return await original(job)
+
+        async def events(job):
+            row = json.loads(await original(job))
+            header = dict(route="present", delivery=row.pop("delivery"), hide=0, period="current")
+            for key in ("who", "event", "recall", "select", "action", "target"):
+                header[key] = row.pop(key)
+            header["independent"] = True
+            yield json.dumps(header)[:-1] + ","
+            await asyncio.wait_for(rejected.wait(), 2)
+            yield json.dumps(row)[1:]
+
+        model._complete, model.events = congested, events
+        words = "你也喜歡它的聲音喔？"
+        trace, _, body = ask(client, model, text, spoken=words, update=plain(words),
+                             facts=[("我", "乐器", "竖琴", "add", "")])
+        assert trace["error"] == "http_429" and not preview.commits
+        with core.store.transaction() as db:
+            assert journal.pending(db, "case", body["turn_id"])
+            assert not core.store.list(db, "case")
+        assert not asyncio.run(deferred.recover_one(core))
+        model._rate_gate = None
+        calls = fake(model, [dict(subject="我", attribute="乐器", domain="attribute",
+                                  value="竖琴", units=["u0"])], [True])
+        assert asyncio.run(deferred.recover_one(core))
+        assert len(calls) == 2
+        with core.store.transaction() as db:
+            assert not journal.pending(db, "case", body["turn_id"])
+            assert [item.value for item in core.store.list(db, "case")] == ["竖琴"]

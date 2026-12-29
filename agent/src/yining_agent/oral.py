@@ -8,11 +8,12 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import Literal
 
-from pydantic import Field, StrictBool, StrictInt, ValidationError
+from pydantic import Field, StrictBool, StrictInt, TypeAdapter, ValidationError
 
 from . import acting, adjudication, answer_parts, episodes, perspective, planning, reactions, resolution, semantic, timing, working
 from .contracts import Data, Proposal
 from .dialogue import check_pending
+from .memory.facts import Claim
 from .story import norm
 from .turn_proposal import Delivery
 
@@ -68,6 +69,13 @@ class Audit(adjudication.SpeechAudit):
     independent: StrictBool = False
 
 
+_FACTS = TypeAdapter(list[Claim])
+
+
+def requires_state(facts):
+    return any(f.operation != "add" or f.previous or f.domain == "proposal" for f in facts)
+
+
 class Header(Data):
     who: Literal["self", "other", "question"]
     event: Literal["none"]
@@ -91,6 +99,11 @@ class Header(Data):
                 or row.get("plan", ["none", "", "", "", 0]) != ["none", "", "", "", 0]):
             return None
         try:
+            # A provider may return all fields at once, or send facts
+            # ahead of the speech flag. Never overtake a known revision.
+            for key in ("facts", "new_facts"):
+                if key in row and requires_state(_FACTS.validate_python(row[key])):
+                    return None
             value = cls.model_validate({k: row[k] for k in cls.model_fields if k in row})
         except ValidationError:
             return None

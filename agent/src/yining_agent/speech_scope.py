@@ -180,7 +180,7 @@ class FirstReview:
         """Only the original header and the same proposed effect may still speak."""
         if (read.action != "none" or read.event != "none" or read.target or read.link
                 or read.plan[0] != "none" or read.plan_execution or read.page != "none"
-                or any(f.operation != "add" or f.previous or f.domain == "proposal" for f in read.facts)):
+                or oral.requires_state(read.facts)):
             self.opening.closed = True
 
     def needs_blind(self, read, scope):
