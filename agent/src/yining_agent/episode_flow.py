@@ -1562,9 +1562,10 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 return safe
             if first:
                 first.restrict(read)
-                if first.opening.closed or (read.facts and not first.immediate):
+                if first.opening.closed or read.facts:
                     # A write requires the raw-source reader even when speech
-                    # succeeds. Share this task with the format fallback.
+                    # succeeds. Start it when the actor stream closes, never
+                    # behind the oral vote. Share it with the format fallback.
                     ensure_blind()
             if (joint and review.standalone and review.line and review.task is None
                     and not (first and first.immediate and not first.opening.closed)

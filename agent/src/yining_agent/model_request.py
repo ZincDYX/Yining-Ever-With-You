@@ -1,5 +1,6 @@
 """Bound one model task across transport retries and schema correction."""
 import asyncio
+import os
 from email.utils import parsedate_to_datetime
 from time import perf_counter, time
 
@@ -143,6 +144,14 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
             if watch:
                 return await _progressive(review, pieces, window.seconds)
             return await review.consume(pieces)
+        if os.getenv("YINING_STREAM_REVIEWS", "0") == "1" and stage in {
+            "speech_review", "source", "input_review", "stance_review", "coverage_review",
+            "binding_review", "fact_repair", "relation_review", "feeling_review", "parent_review",
+        }:
+            # Keep the exact same job, schema, deadline and attempt budget.
+            # events() validates the end marker and reports first content.
+            # A valid-looking JSON prefix is never a completed verdict.
+            return "".join([piece async for piece in model.events(job)])
         # A non-streaming reviewer has no observable progress signal. A
         # mid-window cancellation just requeues the identical prompt behind
         # the first one. The outer deadline still bounds the entire review.
