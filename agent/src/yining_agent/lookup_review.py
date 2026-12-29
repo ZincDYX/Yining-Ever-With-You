@@ -52,12 +52,14 @@ class LookupVote(Data):
 
 
 def eligible(judge, view, questions):
-    line = view["以寧草稿"]
+    line = view.get("以寧草稿")
+    if not questions or not isinstance(line, dict):
+        return False
     refs = line.get("refs")
     # A whole-line verdict cannot establish which person or which version
     # each clause describes. Keep the full attribution and chronology audit
     # for those turns, without first spending a narrow vote on the same line.
-    return (questions and len(questions) == 1 and questions[0][0] == "memory"
+    return (len(questions) == 1 and questions[0][0] == "memory"
             and live_format(getattr(judge, "live_format", None)) == "json_schema"
             and not view.get("event_scope")
             and not any(row.get("status") == "superseded" for row in view["evidence"].values())
