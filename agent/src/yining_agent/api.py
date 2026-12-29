@@ -110,10 +110,22 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
         os.getenv("YINING_LOCAL_VOICE") == "1" if local_voice is None else local_voice)
 
     require_directed = bool(getattr(selected, "require_directed_voice", False))
-    if (local_voice_enabled and require_directed and getattr(selected, "local_stream_preview", False)
-            and getattr(selected, "output", None) == "live" and callable(getattr(selected, "speech_streamer", None))):
+    stream_preview = (getattr(selected, "local_stream_preview", False)
+                      and getattr(selected, "output", None) == "live"
+                      and callable(getattr(selected, "speech_streamer", None)))
+    priority = None
+    hook = getattr(selected, "set_voice_priority", None)
+    # An ordinary launcher can yield its own new submissions. Only the owner
+    # of a colocated inference scheduler can pause already accepted work.
+    shared = stream_preview and os.getenv("YINING_SHARED_VOICE_GPU") == "1"
+    if local_voice_enabled and require_directed and (callable(hook) or shared):
+        from .provider_capacity import capacity
+        from .voice_priority import VoicePriority
+        priority = VoicePriority(hook if callable(hook) else None)
+        capacity(selected).voice_priority = priority
+    if local_voice_enabled and require_directed and stream_preview:
         from .preview import DirectedPreview
-        core.preview = DirectedPreview(selected.speech_streamer)
+        core.preview = DirectedPreview(selected.speech_streamer, priority=priority)
     if local_voice_enabled and not require_directed and speech.installed():
         speech.preload()
         if (getattr(selected, "output", None) == "live"
@@ -141,7 +153,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                         if ready:
                             first, chunks = ready
                         else:
-                            chunks = speech.directed_chunks(streamer, body)
+                            chunks = speech.directed_chunks(streamer, body, priority=priority)
                             first = next(chunks)
                         response = LocalStream(first, chunks, voice, "directed")
                         transfer = True
@@ -149,7 +161,7 @@ def create_app(path=None, mode="FullSystem", source="unity", provider=None, cloc
                     if renderer:
                         audio = speech.directed_voice(renderer, body)
                     else:
-                        audio = speech.wav(b"".join(speech.directed_chunks(streamer, body)))
+                        audio = speech.wav(b"".join(speech.directed_chunks(streamer, body, priority=priority)))
                     return Response(audio, media_type="audio/wav",
                                     headers={"X-Yining-Voice": "directed"})
                 except (OSError, RuntimeError, ValueError, httpx.HTTPError):

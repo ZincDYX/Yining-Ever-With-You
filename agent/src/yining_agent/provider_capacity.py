@@ -53,6 +53,7 @@ class Capacity:
         self.refusal = RateLimited
         self.generation = 0
         self.reserve_until = 0.
+        self.voice_priority = None
 
     def limited(self, now):
         if not self.gate:

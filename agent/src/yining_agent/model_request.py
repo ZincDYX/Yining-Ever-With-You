@@ -10,6 +10,7 @@ from .provider_capacity import Admission, RateLimited, ServiceUnavailable, capac
 from .providers import GenerationLimit
 from .review_stream import ReviewStream, finish
 from .structured_output import response_format
+from .voice_priority import DEFERRABLE
 
 
 def _retry_delay(value):
@@ -161,6 +162,9 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
     async def invoke(watch=False):
         nonlocal content_started
         content_started = False
+        priority = admission.state.voice_priority
+        if priority is not None and stage in DEFERRABLE:
+            await priority.wait()
         with admission.wrapped(job):
             return await send(watch)
 

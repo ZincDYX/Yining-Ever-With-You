@@ -118,17 +118,24 @@ def _checked_size(chunk, total=0):
     return total
 
 
-def directed_chunks(streamer, body):
+def directed_chunks(streamer, body, *, priority=None):
     """Validate mono 24 kHz signed PCM16 without buffering the full performance."""
     total = 0
-    chunks = iter(_perform(streamer, body))
+    chunks = None
+    release = priority.acquire() if priority else None
     try:
+        chunks = iter(_perform(streamer, body))
         for chunk in chunks:
             total = _checked_size(chunk, total)
+            if release and chunk.count(0) != len(chunk):
+                release()
+                release = None
             yield chunk
         if not total:
             raise ValueError("empty_voice")
     finally:
+        if release:
+            release()
         if hasattr(chunks, "close"):
             chunks.close()
 

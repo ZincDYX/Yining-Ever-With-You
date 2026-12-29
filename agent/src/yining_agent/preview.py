@@ -85,9 +85,10 @@ class SpeechPreview:
 class DirectedPreview(SpeechPreview):
     """Warm the single local streaming worker without lending its lock to a draft."""
 
-    def __init__(self, streamer):
+    def __init__(self, streamer, *, priority=None):
         super().__init__()
         self.streamer = streamer
+        self.priority = priority
 
     def _schedule(self, body):
         first = Future()
@@ -98,7 +99,7 @@ class DirectedPreview(SpeechPreview):
         # disconnected draft. directed_chunks caps each job at 60 s of PCM.
         tail = SimpleQueue()
         try:
-            chunks = speech.directed_chunks(self.streamer, body)
+            chunks = speech.directed_chunks(self.streamer, body, priority=self.priority)
             first.set_result((next(chunks), self._remaining(tail)))
             for chunk in chunks:
                 tail.put(chunk)
