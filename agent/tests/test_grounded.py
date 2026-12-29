@@ -286,3 +286,33 @@ def test_only_same_turn_visible_relationship_assessments_are_attached():
     book.evidence["e4"] = {"subject": "我", "day": 2}
     assert grounded.timeline(book) == [
         {"ref": "e0", "day": 2, "shift": {"joy": -1, "sadness": 3, "anxiety": 2}}]
+
+
+def test_foreign_keys_for_relationships_exclude_profile_notes_and_other_dates():
+    view = dict(day=2, memory={
+        "e0": dict(day=1, status="active", subject="我"),
+        "e1": dict(day=1, status="unresolved", event="dismissal"),
+        "e2": dict(day=3, status="open", event="promise"),
+        "e3": dict(day=1, status="resolved", event="breach"),
+        "e4": dict(day=2, status="open", event="promise"),
+        "e5": dict(day=2, status="open", subject="我"),
+        "u0": dict(day=1, status="unresolved", event="mistake"),
+    })
+    assert grounded.parent_choices(view) == {"e1": "unresolved", "e4": "open"}
+
+
+@pytest.mark.parametrize("links", [("",), ("", "e0", "e4")])
+def test_only_eligible_relationships_are_decodable(links):
+    from pydantic import ValidationError
+    from yining_agent.structured_output import response_format
+
+    schema = grounded.observation_contract(links)
+    contract = response_format(type("Provider", (), {"live_format": "json_schema"}), schema)
+    link = contract["json_schema"]["schema"]["$defs"]["CitedAffect"]["properties"]["link"]
+    assert link.get("enum", [link.get("const")]) == list(links)
+    fields = dict(scope="direct", quote="u0", event="none", link="", confidence=.95, target="",
+                  same_day=False, appraisal=None, feeling=None, reliability=None)
+    for key in links:
+        assert schema.model_validate(dict(facts=[], affect=dict(fields, link=key))).affect.link == key
+    with pytest.raises(ValidationError):
+        schema.model_validate(dict(facts=[], affect=dict(fields, link="e7")))
