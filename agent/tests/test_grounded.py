@@ -1,0 +1,166 @@
+"""The streaming release, receipt and later retrieval share one evidence view."""
+import asyncio
+import json
+
+import pytest
+
+from test_episodes import app, ask, command, memories
+from yining_agent import grounded
+
+
+def turn(speech, *, kind="now", refs=(), facts=(), affect=None):
+    line = dict(speech=speech, kind=kind, refs=list(refs), face="happy", tone="gentle", strength=.6,
+                gesture="nod", gaze="player")
+    return dict(line=line, facts=list(facts), affect=affect)
+
+
+def script(model, answers, checks):
+    model.live_format = "json_schema"
+    logs = []
+
+    async def stream(job):
+        name = job["response_format"]["json_schema"]["name"]
+        logs.append((name, json.loads(job["messages"][-1]["content"])))
+        assert name == "Turn"
+        raw = json.dumps(answers.pop(0), ensure_ascii=False)
+        for start in range(0, len(raw), 5):
+            yield raw[start:start + 5]
+            await asyncio.sleep(0)
+
+    async def complete(job):
+        name = job["response_format"]["json_schema"]["name"]
+        logs.append((name, json.loads(job["messages"][-1]["content"])))
+        if name == "Line":
+            return json.dumps(answers.pop(0)["line"])
+        assert name == "Review"
+        return json.dumps(dict(verdict=checks.pop(0)))
+
+    model.events = stream
+    model._complete = complete
+    return logs
+
+
+@pytest.fixture(autouse=True)
+def runtime(monkeypatch):
+    monkeypatch.setenv("YINING_AGENT_RUNTIME", "grounded")
+    monkeypatch.setenv("YINING_STREAM_REVIEWS", "0")
+
+
+TEXT = "我的專長是手風琴。"
+FACT = dict(subject="我", attribute="專長", quote=TEXT, value="手風琴")
+
+
+def test_reopen_and_recall(tmp_path):
+    path = tmp_path / "test.db"
+    with app(path) as (c, m):
+        logs = script(m, [turn("欸，好想聽你彈一首。", facts=[FACT])], ["ok"])
+        tr, frames, _ = ask(c, m, TEXT)
+        assert not tr["error"] and tr["input_receipt"]["written"] == 1
+        assert [l[0] for l in logs] == ["Turn", "Review"]
+        assert frames[-1]["speech_before"] == "欸，好想聽你彈一首。"
+        command(c, 1, "end")
+    with app(path, day=2) as (c, m):
+        logs = script(m, [turn("手風琴呀，我還想聽。", kind="memory", refs=["e0"])], ["ok"])
+        tr, frames, _ = ask(c, m, "我上次跟你說我擅長什麼？", day=2)
+        assert not tr["error"] and len(tr["retrieved"]) == 1
+        assert logs[0][1]["memory"]["e0"] == logs[1][1]["evidence"]["e0"]
+        assert frames[-1]["memory_refs"] == tr["retrieved"]
+
+
+def test_veto_does_not_erase_input_or_grant_replacement_write():
+    with app() as (c, m):
+        logs = script(m, [turn("你送過我一張船票。", facts=[FACT]), turn("能再說一次嗎？")],
+                      ["unsupported", "unsupported"])
+        tr, _, _ = ask(c, m, TEXT)
+        assert tr["error"] and tr["input_receipt"]["written"] == 1
+        assert [l[0] for l in logs] == ["Turn", "Review", "Line", "Review"]
+        assert len([r for r in memories(c) if r["kind"] == "note"]) == 1
+
+
+def test_no_recall_without_an_existing_ledger_entry():
+    with app() as (c, m):
+        logs = script(m, [turn("你喜歡紫色。", kind="memory", refs=["e3"]),
+                          turn("你能再告訴我嗎？", kind="uncertain")], ["ok"])
+        tr, frames, _ = ask(c, m, "你記得我最喜歡什麼色彩嗎？")
+        assert frames[-1]["speech_before"] == "你能再告訴我嗎？"
+        assert [l[0] for l in logs] == ["Turn", "Line", "Review"]
+        assert tr["repairs"] == 1 and not tr["retrieved"]
+
+
+def test_companion_scoring_failure_does_not_discard_a_fact():
+    with app() as (c, m):
+        script(m, [turn("你什么时候开始学的？", facts=[FACT], affect={"bad": True})], ["ok"])
+        tr, _, _ = ask(c, m, TEXT)
+        assert tr["affect_status"] == "invalid"
+        assert tr["input_receipt"]["written"] == 1
+
+
+def test_duplicate_keys_cannot_supersede_accepted_data():
+    with pytest.raises(ValueError, match="duplicate_field"):
+        json.loads('{"line": {}, "line": {}}', object_pairs_hook=grounded._unique)
+
+
+@pytest.mark.parametrize("vote,updated", [([True], True), ([False], False), ([], False)])
+def test_only_a_supported_replacement_may_retire_the_original(tmp_path, vote, updated):
+    path = tmp_path / "version.db"
+    with app(path) as (c, m):
+        script(m, [turn("好啊，下次帶來吧。", facts=[FACT])], ["ok"])
+        ask(c, m, TEXT)
+        command(c, 1, "end")
+    with app(path, day=2) as (c, m):
+        word = "我剛才說錯了，我的專長是中提琴。"
+        new = dict(FACT, operation="correct", previous="e0", value="中提琴", quote="我的專長是中提琴")
+        logs = script(m, [turn("好想聽你演奏。", facts=[new])], ["ok"])
+        check = m._complete
+
+        async def verify(job):
+            if job["response_format"]["json_schema"]["name"] == "RevisionCheck":
+                packet = json.loads(job["messages"][-1]["content"])
+                assert packet["changes"][0]["old"]["value"] == "手風琴"
+                return json.dumps(dict(supported=vote))
+            return await check(job)
+
+        m._complete = verify
+        tr, _, _ = ask(c, m, word, day=2)
+        assert not tr["error"] and tr["revision_votes"] == [updated]
+        assert tr["input_receipt"]["written"] == int(updated)
+        assert [l[0] for l in logs] == ["Turn", "Review"]
+        assert not tr.get("input_pending")
+
+
+def test_publish_after_speech_vote_before_state_tail():
+    from test_verified_opening import Preview
+    with app() as (c, m):
+        c.headers["X-Yining-Reaction"] = "1"
+        preview = c.app.state.core.preview = Preview()
+        answer = turn("我想聽你彈一首。", facts=[FACT])
+        script(m, [], ["ok"])
+
+        async def stream(job):
+            yield json.dumps({"line": answer["line"]}, ensure_ascii=False)[:-1] + ","
+            await asyncio.wait_for(preview.approval.wait(), timeout=1.)
+            assert len(preview.commits) == 1
+            yield json.dumps({"facts": answer["facts"], "affect": None})[1:]
+
+        m.events = stream
+        tr, frames, _ = ask(c, m, TEXT)
+        assert not tr["error"] and tr["oral_release_ms"] < tr["input_ready_ms"]
+        assert len(preview.commits) == 1 and tr["input_receipt"]["written"] == 1
+        assert frames[-1]["speech_before"] == answer["line"]["speech"]
+
+
+def test_a_read_only_exchange_does_not_admit_an_old_handle():
+    with app(mode="NoMemory") as (c, m):
+        logs = script(m, [turn("我記得你愛紅茶。", kind="memory", refs=["e0"]),
+                          turn("你想喝什麼？", kind="uncertain")], ["ok"])
+        tr, _, _ = ask(c, m, "我最想喝什麼？")
+        assert logs[0][1]["memory"] == {} and not tr["retrieved"]
+        assert not tr["input_receipt"]["written"]
+
+
+def test_facts_keep_original_indices_if_one_quote_has_no_support():
+    with app() as (c, m):
+        script(m, [turn("下次彈給我聽。", facts=[dict(FACT, value="口琴"), FACT])], ["ok"])
+        tr, _, _ = ask(c, m, TEXT)
+        assert tr["claims"] == ["unbound", "confirmed"]
+        assert tr["input_receipt"]["written"] == 1

@@ -1,0 +1,181 @@
+"""Bind one reading to player testimony and the existing relationship timeline."""
+import re
+from typing import Annotated, Literal
+
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, ValidationError
+
+from . import agenda, dates, semantic
+from .acting import safe_text
+from .contracts import Data, TurnRequest
+from .memory.anchors import locate
+from .memory.models import Feeling, Perspective
+from .psychology.service import relationship_statuses
+
+
+Rating = Annotated[StrictInt, Field(ge=0, le=9)]
+Shift = Annotated[StrictInt, Field(ge=-9, le=9)]
+
+
+class Affect(Data):
+    scope: Literal["direct", "other", "reported", "question", "hypothetical", "recall", "unclear"]
+    event: Literal["none", "care", "dismissal", "surprise", "promise", "fulfillment", "breach",
+                   "apology", "betrayal", "breakup", "attraction", "uncertainty", "denial",
+                   "clarification", "recall", "forgot", "mistake"]
+    quote: str = Field(max_length=600)
+    confidence: StrictFloat = Field(ge=0, le=1)
+    link: str = Field(default="", max_length=32)
+    target: str = Field(default="", max_length=96)
+    same_day: StrictBool = False
+    appraisal: tuple[Rating, Shift, Rating, Rating, Rating, Rating, Rating, Rating] | None = None
+    feeling: tuple[Shift, Shift, Shift, Shift, Shift, Rating | None, Shift, Shift] | None = None
+    reliability: Shift | None = None
+
+
+AFFECT_GUIDE = """
+無新感受或事件填 affect=null。只評玩家此刻直接對以寧說的話（scope=direct，quote 逐字摘完整原句，confidence 0..1）。
+轉述、假設、回顧、提問、歸屬不清填 null，否定不算承認。只有感受用 event=none。
+betrayal 限本人承認戀愛不忠，attraction 限對第三人心動，向伴侶示愛用 care。recall/forgot/mistake 限已聽過的物件故事。
+為舊事致歉用 apology，link 填該事 unresolved 編號。fulfillment 限已履行的外部約定，與已知失約 breach 都連 open。
+target 填 attraction 的第三人原詞或故事、承諾的物件 id。其餘 link、target 留空。same_day 僅承諾本次內履行時為 true。
+appraisal 依序為相關、利弊、確定、責任、應對、強度、新增第三者威脅、掩飾（整數 0..9，利弊可負）。
+feeling 為喜、怒、悲、焦慮、平靜、持續程度、親近、釋然。除持續程度 0..9 外填整數變化 -9..9，增強為正。
+reliability 為可靠性判斷變化 -9..9，無新證據填 0。無法評估的分數組填 null。
+"""
+
+
+def decode_affect(raw, trace: dict) -> Affect | None:
+    """Abstain from scoring only if every defect is a numeric rating outside its scale."""
+    if raw is None:
+        return None
+    try:
+        return Affect.model_validate(raw)
+    except ValidationError as exc:
+        defects = exc.errors(include_input=False, include_context=False, include_url=False)
+        if any(not error["loc"] or error["type"] not in ("greater_than_equal", "less_than_equal")
+               or error["loc"][0] not in ("appraisal", "feeling", "reliability") for error in defects):
+            trace["affect_status"] = "invalid"
+            return None
+        trace["affect_status"] = "out_of_range"
+        return Affect.model_validate(dict(raw, appraisal=None, feeling=None, reliability=None))
+
+
+def _quotation(text, proposed):
+    """Require a complete source clause, so a substring cannot omit its own negation."""
+    quote = locate(proposed.strip(), text)
+    if not quote or text.count(quote) != 1 or not any(c.isalnum() for c in quote):
+        return ""
+    if any(c in quote for c in '？?「」『』“”"'):
+        return ""
+    left, _, right = text.partition(quote)
+    left, right = left.rstrip(), right.lstrip()
+    stops = "，,。.!！;；"
+    if left and left[-1] not in stops + "？?":
+        return ""
+    if right and quote[-1] not in stops and right[0] not in stops:
+        return ""
+    return quote
+
+
+def _disputed_context(text, quote, kind):
+    """Only veto a proposed event. Include the framing clauses on both sides."""
+    left, _, right = text.partition(quote)
+    end = r"[。.!！?？]"
+    before = re.split(end, left)[-1]
+    after = "" if re.search(end + "$", quote) else re.split(r"(?<=[。.!！?？])", right, 1)[0]
+    sentence = semantic.norm(before + quote + after).translate(str.maketrans("设转词檯", "設轉詞台"))
+    if semantic.AMBIGUOUS.search(sentence) or re.search(
+            r"假定|假想|假裝|假装|倘使|即使|哪怕|聽說|據說|据說|說過|說[,:：]|[『』‘’]", sentence):
+        return True
+    if kind in ("betrayal", "breach", "breakup", "attraction", "fulfillment"):
+        return bool(re.search(r"沒有|[我從]沒|[並并從]未|未曾|[並并]非|[我並并從]不|不曾|不是|不想|不會|"
+                              r"不打算|否認|可能|也許|也许|好像", sentence))
+    return False
+
+
+def _beside(req, records):
+    senses = req.world.senses
+    return bool(req.date_number and senses and senses.room and senses.posture == senses.seat == "bed"
+                and senses.together >= 2 and 0 < senses.distance <= 1.25
+                and not any(r.perspective and r.perspective.beside and r.perspective.date == req.date_number
+                            for r in records))
+
+
+def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRequest, handles, records,
+                 *, consent: bool, trace: dict) -> semantic.Decision:
+    """Only the caller's transaction can persist an event and its optional appraisal."""
+    if affect is None:
+        return decision
+
+    def reject(reason):
+        trace["event_check"] = reason
+        return decision
+
+    player = req.input
+    if (player.source not in ("text", "asr") or not safe_text(player.text)
+            or player.confidence is not None and player.confidence < .7):
+        return reject("unreliable_input")
+    kind = affect.event
+    if affect.scope != "direct" or affect.confidence < (.94 if kind in semantic.RISK else .88):
+        return reject("uncertain_or_reported")
+    quote = _quotation(player.text, affect.quote)
+    if not quote:
+        return reject("missing_quote")
+    if (kind in (*semantic.RISK, "breakup", "apology", "promise", "fulfillment")
+            and _disputed_context(player.text, quote, kind)):
+        return reject("ambiguous_context")
+
+    parent = None
+    if affect.link or kind in ("apology", "fulfillment"):
+        parent = handles.get(affect.link)
+        required = {"apology": "unresolved", "fulfillment": "open", "breach": "open"}.get(kind)
+        if (not required or not parent or parent.profile_id != req.profile_id or parent.day > req.date_number
+                or parent not in records or relationship_statuses(records).get(parent.id) != required):
+            return reject("unresolved_reference")
+        if kind == "fulfillment" and (decision.action or agenda.needs_receipt(parent)
+                                      or parent.key.startswith("next_") and req.date_number <= parent.day):
+            return reject("awaiting_outcome")
+    if kind == "attraction" and not any(c.isalnum() for c in locate(affect.target, quote)):
+        return reject("unverified_affection_target")
+    if kind in semantic.STORY_EVENTS:
+        prior = next((m for m in dates.heard_records(records) if m.value == affect.target), None)
+        if not prior or any(m.key == f"d{req.date_number}_{prior.value}" and m.value == kind for m in records):
+            return reject("no_new_story_event")
+        decision.prior = prior
+    if kind == "promise":
+        decision.commitment = agenda.commitment_key(affect.target, "", same_visit=affect.same_day)
+
+    if kind != "none":
+        # Linked events without an estimate stay unevaluated on replay. They
+        # must never inherit the fixed appraisal of a legacy scripted event.
+        decision.episode = True
+        decision.event = kind
+        decision.parent = parent.id if parent else None
+        decision.event_quote = quote if consent and len(quote) <= 96 else ""
+        trace["event_check"] = "verified"
+    if affect.appraisal is None or affect.feeling is None or affect.reliability is None:
+        trace.setdefault("affect_status", "missing_fields")
+        trace["affect_unavailable"] = True
+        return decision
+
+    relevance, valence, certainty, agency, coping, intensity, threat, reserve = affect.appraisal
+    if kind == "betrayal" and (not relevance or not intensity and (valence < 0 or affect.reliability < 0)):
+        trace.update(affect_status="inconsistent_weight", affect_unavailable=True)
+        return decision
+    joy, anger, sadness, anxiety, calmness, persistence, closeness, relief = affect.feeling
+    # Only new evidence of another relationship can add exposure. An apology
+    # can relieve it only if it addresses that particular event.
+    repairs = parent.value == "betrayal" if kind == "apology" else None
+    if repairs is not None:
+        trace["apology_repairs_threat"] = repairs
+    decision.mind = Perspective(
+        relevance=relevance / 9, valence=valence / 9, certainty=certainty / 9,
+        agency=agency / 9, coping=coping / 9, intensity=intensity / 9, reserve=reserve / 9,
+        threat=threat / 9 if kind in ("betrayal", "attraction") else 0,
+        repairs_threat=repairs, reliability=affect.reliability,
+        feeling=Feeling(joy=joy, anger=anger, sadness=sadness, anxiety=anxiety, calmness=calmness,
+                        persistence=persistence, closeness=closeness, relief=relief),
+        date=req.date_number, beside=_beside(req, records),
+        belief="", goal="", open_question="", page_choice="none",
+    )
+    trace["affect_status"] = "accepted"
+    return decision

@@ -832,6 +832,15 @@ async def run(dialogue, req, trace, confirmed):
     card.pop("motive", None)
     card["author"] = {k: author[k] for k in ("meeting", "turning", "past", "repair") if k in author}
     base = dict(packet, character=card, avoid_phrasing=avoid)
+    from . import grounded
+    if grounded.enabled(req, core):
+        exchange = grounded.Exchange(dialogue, req, book, grounded.context(base, book), trace)
+        result = await exchange.run(confirmed)
+        if result is not None:
+            return result
+        # Spoken requests for a physical action still go through the scene
+        # authority. Never reuse a draft or write from the routing pass.
+        trace.update(phase="understand", review_path="scene", repairs=0)
     # Only the proposal sees characterization. Independent evidence review
     # receives the bounded sensor, input and ledger projection below.
     recent = packet["recent"][-2:]
