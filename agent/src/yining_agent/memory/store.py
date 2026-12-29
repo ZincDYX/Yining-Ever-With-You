@@ -132,13 +132,15 @@ class MemoryStore(Database):
             return []
         return self._select(db, profile, "id IN (" + ",".join("?" for _ in ids) + ")", ids)
 
-    def context(self, db, profile):
+    def context(self, db, profile, *, expire=True):
         """Exclude revoked records before deserialization, including in historical queries."""
-        self.expire(db, profile)
+        if expire:
+            self.expire(db, profile)
         condition = """
             json_extract(payload,'$.status') IN ('active','unconfirmed','superseded') AND (
               json_extract(payload,'$.kind') != 'reflection'
               OR json_extract(payload,'$.perspective.progress') != 'none'
+              OR json_extract(payload,'$.perspective.page_choice') != 'none'
               OR rowid IN (SELECT rowid FROM mem_records WHERE profile_id=?
                            AND json_extract(payload,'$.kind')='reflection' ORDER BY rowid DESC LIMIT 12)
               OR EXISTS (SELECT 1 FROM mem_records AS event
@@ -161,13 +163,13 @@ class MemoryStore(Database):
                              AND json_extract(payload,'$.kind') IN ('note','preference')""",
                           (profile,)).fetchone()[0]
 
-    def expire(self, db: Connection, profile_id: str) -> int:
+    def expire(self, db: Connection, profile_id: str, *, now: datetime | None = None) -> int:
         condition = ("json_extract(payload,'$.expires_at') IS NOT NULL "
                      "AND json_extract(payload,'$.status') IN ('active','unconfirmed')")
-        return self._expire(db, self._select(db, profile_id, condition))
+        return self._expire(db, self._select(db, profile_id, condition), now=now)
 
-    def _expire(self, db, records):
-        now = self.now()
+    def _expire(self, db, records, *, now=None):
+        now = now or self.now()
         count = 0
         for m in records:
             if m.status in ("active", "unconfirmed") and m.expires_at and m.expires_at <= now:

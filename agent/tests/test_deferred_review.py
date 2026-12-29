@@ -202,13 +202,14 @@ def test_explicit_questions_do_not_spend_any_recovery_requests(tmp_path, text):
 
 
 @pytest.mark.parametrize("stage_name", ["extract", "review"])
-def test_limited_background_work_survives_restarts_without_exhausting_review(tmp_path, stage_name):
+@pytest.mark.parametrize(("code", "reason"), [(429, "rate_limited"), (503, "service_unavailable")])
+def test_limited_background_work_survives_restarts_without_exhausting_review(tmp_path, stage_name, code, reason):
     core, stamp = setup(tmp_path)
 
     async def limit(job):
         if stage_name == "review" and deferred.EXTRACT in job["messages"][0]["content"]:
             return json.dumps(dict(items=[ITEM]))
-        response = httpx.Response(429, headers={"Retry-After": "30"},
+        response = httpx.Response(code, headers={"Retry-After": "30"},
                                   request=httpx.Request("POST", "http://127.0.0.1/v1"))
         response.raise_for_status()
 
@@ -218,7 +219,7 @@ def test_limited_background_work_survives_restarts_without_exhausting_review(tmp
         with core.store.transaction() as db:
             assert db.execute("SELECT attempts FROM mem_input_journal").fetchone()[0] == 0
             trace = json.loads(db.execute("SELECT trace FROM turns").fetchone()[0])
-            assert trace["input_pending"] and trace["background_review"]["status"] == "rate_limited"
+            assert trace["input_pending"] and trace["background_review"]["status"] == reason
             assert not core.store.list(db, "player")
         # Recreating the provider clears its local timer, but the database
         # still knows when this turn may resume.
@@ -378,3 +379,19 @@ def test_network_loss_after_release_does_not_restart_generation(monkeypatch):
     with pytest.raises(ValueError, match="incomplete_response"):
         asyncio.run(model_request.request(model, "read", {}, 90, review, retry_trace={}))
     assert len(calls) == 1
+
+
+def test_background_429_without_header_defers_job_across_restart(tmp_path):
+    core, stamp = setup(tmp_path)
+
+    async def busy(job):
+        httpx.Response(429, request=httpx.Request("POST", "http://127.0.0.1/v1")).raise_for_status()
+
+    core.provider._complete = busy
+    assert asyncio.run(deferred.recover_one(core))
+    restored = Coordinator(core.store, Stage(), "FullSystem", "unity")
+    calls = fake(restored.provider, [ITEM], [True])
+    stamp[0] += timedelta(seconds=59)
+    assert not asyncio.run(deferred.recover_one(restored)) and not calls
+    stamp[0] += timedelta(seconds=1)
+    assert asyncio.run(deferred.recover_one(restored)) and len(calls) == 2

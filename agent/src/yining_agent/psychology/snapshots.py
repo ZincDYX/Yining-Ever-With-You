@@ -1,5 +1,7 @@
 """Transactional event cursor. A snapshot is disposable and never replaces evidence."""
 from hashlib import sha256
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 
 from pydantic import ValidationError
@@ -8,6 +10,18 @@ from ..memory.models import MemoryRecord, StrictModel
 from ..story import DATES
 from .models import PsychologicalState
 from .insight import levels
+
+
+@dataclass(frozen=True)
+class ProfileSnapshot:
+    """One transaction and one clock reading for all projections of a turn."""
+    now: datetime
+    rows: list[MemoryRecord]
+    state: PsychologicalState
+
+    @property
+    def current(self) -> list[MemoryRecord]:
+        return [m for m in self.rows if m.status in ("active", "unconfirmed")]
 
 
 class Snapshot(StrictModel):
@@ -45,10 +59,9 @@ def events_since(db, profile, cutoff):
     return (rows[0][0] if rows else cutoff), [MemoryRecord.model_validate_json(row[1]) for row in rows]
 
 
-def materialize(db, profile, store, updater, timeline):
+def materialize(db, profile, store, updater, timeline, now):
     """Resume from a committed prefix, coalescing all same-turn records before applying decay."""
-    store.expire(db, profile)
-    now = store.now()
+    store.expire(db, profile, now=now)
     config = fingerprint(updater.config)
     cutoff, prior = load(db, profile, config)
     end, records = events_since(db, profile, cutoff)

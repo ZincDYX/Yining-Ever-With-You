@@ -7,7 +7,7 @@ from threading import RLock
 from time import monotonic
 
 from . import semantic
-from .psychology.service import open_issues, verified_records
+from .psychology.service import relationship_statuses
 from .story import ACTIVE, norm
 from .memory.models import Perspective, MemoryRecord
 from .memory.store import MemoryStore, _id, _write
@@ -396,8 +396,12 @@ def reflection(db, store, req, decision, consent):
     if (not mind.feeling and not decision.event and not mind.intensity and mind.page_choice == "none"
             and not mind.goal and not mind.belief and mind.progress == "none"):
         return
-    now = store.now()
     parents = store.turn_records(db, req.profile_id, req.session_id, req.turn_id)
+    if any(m.kind == "reflection" for m in parents):
+        # A later evidence review may add a missing claim, never a second
+        # psychological reaction to an input that has already been appraised.
+        return
+    now = store.now()
     if not any(m.kind == "relationship" and m.value == decision.event for m in parents):
         mind = mind.model_copy(update=dict(excerpt=""))
     sources = [m.id for m in parents]
@@ -427,16 +431,17 @@ def intentions(records, current: Perspective | None, notes):
                     p.date for p in past if p.date))[:3])
 
 
-def relationship_arc(records, day, notes):
+def relationship_arc(records, day, notes, *, statuses=None):
     """Choose a starting point, a salient shift and the latest development.
     Rebuild from the live profile so that deleting a source removes its impact.
     Only exact consented accounts and verified events can supply a subject.
     """
-    records = verified_records(records)
+    if statuses is None:
+        statuses = relationship_statuses(records)
     minds = {(m.session_id, m.turn_id): m.perspective for m in records if m.status == "active" and m.perspective
              and m.perspective.feeling and 0 < m.perspective.date <= day}
     eligible = [m for m in records if m.status == "active" and (m.session_id, m.turn_id) in minds
-                and ((m.kind == "relationship" and m.source_kind != "date")
+                and (m.id in statuses
                      or (notes and m.kind == "note" and m.key.startswith("moment_")))]
 
     def impact(m):
@@ -449,7 +454,7 @@ def relationship_arc(records, day, notes):
     if len(eligible) > 4:
         # Preserve both endpoints and a live concern even when newer,
         # unrelated moments have higher intensity. Sort by insertion order.
-        open_ids = {m.id for m in open_issues(records)}
+        open_ids = {key for key, status in statuses.items() if status in ("open", "unresolved")}
         middle = eligible[1:-1]
         concern = max((m for m in middle if m.id in open_ids), key=impact, default=middle[0])
         shift = max((m for m in middle if m.id != concern.id), key=impact)

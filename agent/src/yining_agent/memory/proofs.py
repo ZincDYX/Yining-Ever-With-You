@@ -66,6 +66,26 @@ def source_units(text):
     return {f"u{i}": part for i, part in enumerate(s for s in units if s)}
 
 
+def covered_additions(claims, text, verdict):
+    """Can the independent input review account for every source unit by itself?
+
+    This is a scheduling decision, never a grant. Do not derive owner labels,
+    citations, actions or approvals from the draft or its speech review.
+    """
+    if (not verdict.coverage or verdict.omission or verdict.event != "none" or verdict.parent
+            or verdict.action or verdict.room_question or verdict.preference_request != "unknown"
+            or verdict.antecedents or verdict.continuations or verdict.temporary or verdict.retractions
+            or verdict.whole_source or verdict.spans or verdict._ranges
+            or sorted(verdict.approved) != list(range(len(claims)))):
+        return False
+    for index, item in enumerate(claims):
+        checked = support(index, item, claims, verdict, text)
+        if (not checked.verified or checked.conflict or checked.citation != f"u{index}"
+                or checked.owner != item.subject or (item.subject == "我") != (index in verdict.direct)):
+            return False
+    return True
+
+
 def keep_confirmed(before, after, first, second, statuses, units):
     """Keep the first binding when a second pass relabels a sibling disclosure.
 

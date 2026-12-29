@@ -70,11 +70,16 @@ class ReviewStream:
                 self._offer(raw[:raw.rindex(",", start)])
         return raw
 
-    async def resolve(self, validated):
+    def matches(self, validated):
+        if self.task is None:
+            return False
         final = projection(validated.model_dump(mode="json"), self.fields)
+        # Compare JSON types too (in Python True == 1).
+        return json.dumps(final, sort_keys=True) == json.dumps(self.early, sort_keys=True)
+
+    async def resolve(self, validated):
         if self.task is not None:
-            # Compare JSON types too (in Python True == 1).
-            if json.dumps(final, sort_keys=True) == json.dumps(self.early, sort_keys=True):
+            if self.matches(validated):
                 return await self.task
             await finish(self.task)
-        return await self.check(final)
+        return await self.check(projection(validated.model_dump(mode="json"), self.fields))

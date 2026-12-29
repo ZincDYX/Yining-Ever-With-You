@@ -150,23 +150,28 @@ class Coordinator:
             topic = "d" + str(req.date_number) + "_" + prior.value
             if any(m.key == topic and m.value == event for m in self.store.list(db, req.profile_id)):
                 event = None
-        reflecting = decision and decision.mind and self.mode == "FullSystem"
-        # With no objective event, react would only replay the entire profile
-        # before replaying it again immediately after the new impression.
-        if not reflecting or event:
-            state = self.psy.react(*args, mode=self.mode, story_event=event, topic=topic,
-                                   parent=prior.id if event and prior else decision.parent if decision else None,
-                                   linked=bool(decision and decision.episode), day=req.date_number,
-                                   event_quote=decision.event_quote if decision and self.provider.notes else "",
-                                   interpret_text=decision is None,
-                                   contested=bool(decision and decision.contested))
-        if reflecting:
-            reflection(db, self.store, req, decision, self.provider.notes)
+        details = dict(story_event=event, topic=topic,
+                       parent=prior.id if event and prior else decision.parent if decision else None,
+                       linked=bool(decision and decision.episode), day=req.date_number,
+                       event_quote=decision.event_quote if decision and self.provider.notes else "",
+                       interpret_text=decision is None, contested=bool(decision and decision.contested))
+        admitted = None
+        if self.mode == "FullSystem":
+            # The event and its appraisal are one change. Publishing an intermediate
+            # snapshot here would force a full replay as soon as the appraisal lands.
+            if event or decision is None:
+                admitted = self.psy.record(*args, **details)
+            if decision and decision.mind:
+                reflection(db, self.store, req, decision, self.provider.notes)
             state = self.psy.state(db, req.profile_id)
+        else:
+            state = self.psy.react(*args, mode=self.mode, **details)
         expression = self.psy.express(state)
-        if (decision is not None and self.mode == "FullSystem" and decision.event
+        if (decision is not None and admitted and admitted.id in state.source_event_ids
                 and not decision.action and req.input.source not in ("point", "gaze")):
-            expression = relationship_delivery(state, expression, self.psy.events(db, req.profile_id), req.turn_id)
+            parents = self.store.by_id(db, req.profile_id, admitted.related_event_ids)
+            parent = parents[0].value if len(parents) == 1 and parents[0].kind == "relationship" else None
+            expression = relationship_delivery(state, expression, admitted.value, parent)
         if decision and decision.direction:
             expression = expression.model_copy(update=decision.direction)
         return op, state, expression

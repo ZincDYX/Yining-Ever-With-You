@@ -9,6 +9,7 @@ import pytest
 from yining_agent import deferred, model_request, timing
 from yining_agent.dialogue import error_code, fallback_label
 from yining_agent.providers import ChatProvider
+from yining_agent.provider_capacity import capacity, foreground_only
 from yining_agent.review_stream import ReviewStream
 
 
@@ -228,3 +229,209 @@ def test_late_timer_cannot_resurrect_expired_turn(admission_clock, monkeypatch):
         asyncio.run(model_request.admit_foreground(model, None, trace))
     assert admission_clock.waits == [2.]
     assert trace["admission_wait_ms"] == 2000.
+
+
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize(("code", "refusal"), [
+    (429, model_request.RateLimited), (503, model_request.ServiceUnavailable),
+])
+def test_provider_and_wrapped_requests_share_refusals(direct, code, refusal):
+    async def run():
+        judge = provider()
+        model = ChatProvider(judge.url, "writer", output="live", reviewer=judge)
+        calls = []
+
+        def send(req):
+            calls.append(1)
+            return httpx.Response(code, headers={"Retry-After": "60"}, text="private")
+
+        trace = {}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
+            model._pool = judge._pool = client
+            with timing.collect(trace):
+                with pytest.raises(httpx.HTTPStatusError) as failure:
+                    if direct:
+                        await judge._complete({})
+                    else:
+                        await model_request.request(model, "x", {}, 32, ReviewStream((), None),
+                                                    stage="response", retry_trace={})
+                assert model_request.is_overloaded(failure.value)
+                with pytest.raises(refusal) as blocked:
+                    await model_request.request(model, "y", {}, 32, stage="speech_review")
+                assert model_request.is_overloaded(blocked.value)
+                with pytest.raises(refusal):
+                    await judge._complete({})
+                with pytest.raises(refusal):
+                    [part async for part in judge.events({})]
+                assert timing.request_count() == len(calls) == 1
+            with timing.collect({}), pytest.raises(refusal):
+                await model_request.admit_foreground(model, judge, {})
+            assert not await deferred.recover_one(SimpleNamespace(provider=model, review_enabled=True))
+            assert not model_request.rate_limited(provider())
+        assert "private" not in json.dumps(trace)
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("probe_ok", [True, False])
+def test_parallel_unavailable_calls_share_one_probe_and_keep_inflight_results(probe_ok):
+    async def run():
+        model = provider()
+        barrier = asyncio.Event()
+        release = asyncio.Event()
+        calls = []
+
+        async def send(req):
+            calls.append(1)
+            index = len(calls)
+            if index == 5:
+                barrier.set()
+            await barrier.wait()
+            if index <= 2:
+                await release.wait()
+            if 2 <= index <= 5 or (index > 5 and not probe_ok):
+                return httpx.Response(503)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        trace = {}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as model._pool:
+            with timing.collect(trace):
+                tasks = [asyncio.create_task(model_request.request(model, "x", {}, 32)) for _ in range(5)]
+                results = await asyncio.gather(*tasks[2:], return_exceptions=True)
+                release.set()
+                assert await tasks[0] == "ok"
+                # A stale 503 arriving after the probe cannot start a second one.
+                with pytest.raises(httpx.HTTPStatusError):
+                    await tasks[1]
+                assert results.count("ok") == int(probe_ok)
+                assert all(model_request.is_overloaded(r) for r in results if r != "ok")
+                assert model_request.rate_limited(model) is not probe_ok
+        row = trace["model_calls"]["auxiliary"]
+        assert row["calls"] == len(calls) == 6
+        assert row["retries"] == 1 and row["gateway_errors"] == 5 - int(probe_ok)
+
+    asyncio.run(run())
+
+
+def test_delayed_sse_consumer_rechecks_admission_before_transport():
+    async def run():
+        model = provider()
+        calls = []
+
+        def send(req):
+            calls.append(1)
+            return httpx.Response(503, headers={"Retry-After": "60"})
+
+        class Delayed(ReviewStream):
+            async def consume(self, pieces):
+                with pytest.raises(httpx.HTTPStatusError):
+                    await model._complete({})
+                return await super().consume(pieces)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as model._pool:
+            with timing.collect({}):
+                with pytest.raises(model_request.ServiceUnavailable):
+                    await model_request.request(model, "x", {}, 32, Delayed((), None), retry_trace={})
+                assert len(calls) == timing.request_count() == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+def test_first_probe_fragment_unblocks_direct_review_unless_newer_refusal_won(superseded):
+    async def run():
+        model = provider()
+        gate = asyncio.Event()
+        ready = asyncio.Event()
+        reads = []
+
+        async def send(req):
+            if not json.loads(req.content).get("stream"):
+                if superseded:
+                    await gate.wait()
+                    return httpx.Response(429, headers={"Retry-After": "60"})
+                return httpx.Response(200, json={"choices": [{"message": {"content": "verified"}}]})
+            reads.append(1)
+            if len(reads) == 1:
+                return httpx.Response(503)
+            if superseded:
+                gate.set()
+                await ready.wait()
+            chunk = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                  text="data: " + json.dumps(chunk) + "\n\n")
+
+        class Consumer(ReviewStream):
+            async def consume(self, pieces):
+                async for part in pieces:
+                    if superseded:
+                        with pytest.raises(model_request.RateLimited):
+                            await model._complete({})
+                    else:
+                        assert await model._complete({}) == "verified"
+                    assert part == "ok"
+                return "complete"
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as model._pool:
+            with timing.collect({}):
+                if superseded:
+                    other = asyncio.create_task(model._complete({}))
+                    other.add_done_callback(lambda _: ready.set())
+                result = await model_request.request(model, "x", {}, 32, Consumer((), None), retry_trace={})
+                assert result == "complete" and len(reads) == 2
+                if superseded:
+                    with pytest.raises(httpx.HTTPStatusError):
+                        await other
+                assert model_request.rate_limited(model) == superseded
+                assert timing.request_count() == 3
+
+    asyncio.run(run())
+
+
+def test_new_server_cooldown_revokes_a_pending_probe(monkeypatch):
+    async def run():
+        model = provider()
+        calls = []
+        both = asyncio.Event()
+        backing_off = asyncio.Event()
+        release = asyncio.Event()
+
+        async def send(req):
+            calls.append(1)
+            if len(calls) == 1:
+                await both.wait()
+                return httpx.Response(503)
+            both.set()
+            await backing_off.wait()
+            return httpx.Response(429, headers={"Retry-After": "90"})
+
+        async def pause(_):
+            backing_off.set()
+            await release.wait()
+
+        monkeypatch.setattr(asyncio, "sleep", pause)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as model._pool:
+            with timing.collect({}):
+                retry = asyncio.create_task(model_request.request(model, "x", {}, 32))
+                sibling = asyncio.create_task(model_request.request(model, "y", {}, 32))
+                with pytest.raises(httpx.HTTPStatusError):
+                    await sibling
+                release.set()
+                with pytest.raises(model_request.RateLimited):
+                    await retry
+            assert len(calls) == 2 and model._rate_gate[1] > timing.perf_counter() + 80
+
+    asyncio.run(run())
+
+
+def test_headerless_limit_reserves_recovered_capacity_for_the_player(admission_clock):
+    actor, judge = provider(), provider()
+    state = capacity(judge)
+    state.record(httpx.Response(429), admission_clock.now, state.generation)
+    admission_clock.now += 4
+    assert not model_request.rate_limited(judge)
+    assert foreground_only(actor, judge) and not foreground_only(actor)
+    asyncio.run(model_request.admit_foreground(actor, judge, {}))
+    assert not admission_clock.waits
+    admission_clock.now += 56
+    assert not foreground_only(actor, judge)

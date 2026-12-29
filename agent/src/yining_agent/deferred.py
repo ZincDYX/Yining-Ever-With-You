@@ -21,7 +21,8 @@ from .memory.facts import Claim, owner_key
 from .memory.proofs import source_units
 from .memory.statements import normalize
 from .memory.subjects import OWNER_SCOPE, bound_to
-from .model_request import RateLimited, RequestBudget, _retry_delay, rate_limited, request
+from .model_request import RequestBudget, rate_limited, request
+from .provider_capacity import ServiceUnavailable, background_pause, foreground_only, is_overloaded, retry_delay
 
 log = logging.getLogger(__name__)
 _QUESTION = re.compile(r"[^。！？!?；;\n]+[？?]")
@@ -125,12 +126,19 @@ def remember_veto(trace, text, read, verdict):
     for index, claim in enumerate(read.facts):
         if index in bound.approved:
             continue
-        # A shared value can be cited by different speakers. Narrow a veto
-        # only when an explicit source reference and a unique owner agree.
+        # A closed vote addresses exactly one candidate even if its proof was
+        # dropped. Only a unique owner/value pair can narrow its source scope.
+        # Legacy votes still require their own explicit matching reference.
+        failure = verdict._addition_failures.get(index)
         matches = {u for u, part in units.items() if locate(claim.value, part)}
         local = recovery.local_units(units, claim.subject, claim.value)
-        if len(local) == 1 and bound.citations.get(str(index)) == local[0]:
+        if len(local) == 1 and (failure or bound.citations.get(str(index)) == local[0]):
             matches = set(local)
+        if failure == "incomplete":
+            # Re-extract from the original input. A missing literal grants
+            # no index or owner and cannot erase the entire utterance.
+            incomplete.update(matches or units)
+            continue
         if (index in verdict.approved and claim.operation == "add" and not claim.previous
                 and claim.domain != "proposal" and index not in verdict.retractions
                 and str(index) not in verdict.temporary and matches):
@@ -426,17 +434,20 @@ def apply(core, job, findings: Findings, metrics):
 
 
 def _pause(provider, exc):
-    if (isinstance(exc, RateLimited)
-            or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429):
+    if is_overloaded(exc):
         # One background cooldown per shared provider. Different saves must
         # not take turns probing a busy endpoint. Foreground requests use
         # their own gate and are never delayed by this longer retry policy.
-        requested = (_retry_delay(exc.response.headers.get("Retry-After", ""))
+        requested = (retry_delay(exc.response.headers.get("Retry-After", ""))
                      if isinstance(exc, httpx.HTTPStatusError) else 0.)
         _, delay = getattr(provider, "_background_gate", _BACKGROUND_READY)
         seconds = max(requested, delay)
+        if isinstance(exc, httpx.HTTPStatusError):
+            seconds = max(seconds, background_pause(exc.response))
         provider._background_gate = monotonic() + seconds, min(300., 2 * delay)
-        return "rate_limited", seconds
+        unavailable = (isinstance(exc, ServiceUnavailable) or
+                       isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 503)
+        return "service_unavailable" if unavailable else "rate_limited", seconds
     if isinstance(exc, (ForegroundBusy, asyncio.CancelledError)):
         return "paused", 1.
     return None
@@ -448,7 +459,8 @@ async def recover_one(core, *, busy=None):
 
     if not core.review_enabled:
         return False
-    if rate_limited(core.provider) or rate_limited(core.provider.reviewer):
+    if (rate_limited(core.provider) or rate_limited(core.provider.reviewer)
+            or foreground_only(core.provider, core.provider.reviewer)):
         return False
     if monotonic() < getattr(core.provider, "_background_gate", _BACKGROUND_READY)[0]:
         return False

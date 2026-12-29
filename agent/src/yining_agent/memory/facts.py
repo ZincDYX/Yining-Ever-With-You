@@ -23,6 +23,21 @@ PROPOSAL = "proposed_activity"
 OPEN_PREFERENCE = "reported_preference"
 
 
+PROPERTIES = ("attribute", "drink", "music", "book")
+REPORTS = ("experience", "proposal")
+
+
+def new_claim(claim):
+    return (isinstance(claim, Claim) and all(isinstance(v, str) for v in claim)
+            and bool(claim.subject and claim.attribute and claim.value)
+            and claim.operation == "add" and not claim.previous)
+
+
+def addition_eligible(claim: Claim) -> bool:
+    """An immediate addition may not revise history or bind a reported event."""
+    return new_claim(claim) and claim.domain in PROPERTIES
+
+
 def preference_slot(record):
     """Player preference timeline shared by selectable values and private notes."""
     if record.kind == "preference":

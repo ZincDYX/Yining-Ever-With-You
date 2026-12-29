@@ -206,6 +206,7 @@ def test_keepsake_requires_seen_object_and_two_unresolved_events(monkeypatch, tm
 
     def record(kind, value, key="", related=(), status="active"):
         return SimpleNamespace(id=value, value=value, status=status, observation=None,
+                               source_kind="attributed_user_statement" if kind == "relationship" else "observation",
                                key=key, kind=kind, related_event_ids=related)
 
     cat = record("episode", "shelf_cat", "gaze")

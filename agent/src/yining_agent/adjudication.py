@@ -103,6 +103,8 @@ UnitReference = Annotated[str, BeforeValidator(unit_reference)]
 class InputAudit(Observation):
     _report: ReportEvidence | None = PrivateAttr(default=None)
     _ranges: dict[str, tuple[str, str]] = PrivateAttr(default_factory=dict)
+    # Local transport metadata only. Neither an API field nor a write grant.
+    _addition_failures: dict[int, Literal["incomplete", "denied"]] = PrivateAttr(default_factory=dict)
     continuations: Continuations = ()
     invitation: Literal["open", "space", "unspecified"] = "unspecified"
     invitation_quote: str = Field(default="", max_length=180, exclude=True, repr=False)

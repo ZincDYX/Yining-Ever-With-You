@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import structured_output, timing
+from . import provider_capacity, structured_output, timing
 from .story import ACTIVE
 from .planning import LINES, say
 from .semantic import PREFERENCES, AttributionEdit, Interpretation, Reaction, Recommendation, Verdict
@@ -155,6 +155,8 @@ class ChatProvider:
         if key and (not key.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in key)):
             raise ValueError("Invalid key format")
         self.url, self.model, self.key = endpoint(url), model, key
+        shared = isinstance(reviewer, ChatProvider) and self.url == reviewer.url and self.key == reviewer.key
+        self._capacity = reviewer._capacity if shared else provider_capacity.Capacity()
         self.output, self.notes = output, notes
         self.live_format = structured_output.live_format(live_format)
         self.loopback = urlsplit(self.url).hostname in ("localhost", "127.0.0.1", "::1")
@@ -169,6 +171,15 @@ class ChatProvider:
         self.limit_field = "max_tokens" if legacy_limit or direct else "max_completion_tokens"
         self.name = "chat:" + model
         self._pool = None
+
+    @property
+    def _rate_gate(self):
+        return self._capacity.gate
+
+    @_rate_gate.setter
+    def _rate_gate(self, value):
+        self._capacity.gate = value
+        self._capacity.refusal = provider_capacity.RateLimited
 
     @asynccontextmanager
     async def connections(self):
@@ -243,7 +254,7 @@ class ChatProvider:
 
     async def _complete(self, payload):
         headers = {"Authorization": "Bearer " + self.key} if self.key else {}
-        with timing.attempt():
+        with provider_capacity.transport(self, payload), timing.attempt():
             async with self._http() as client:
                 response = await client.post(self.url, json=payload, headers=headers)
                 response.raise_for_status()
@@ -258,7 +269,7 @@ class ChatProvider:
         """Consume only public content from bounded Chat Completions SSE."""
         headers = {"Authorization": "Bearer " + self.key} if self.key else {}
         headers["Accept"] = "text/event-stream"
-        with timing.attempt() as first_content:
+        with provider_capacity.transport(self, payload), timing.attempt() as first_content:
             async with self._http() as client:
                 async with client.stream("POST", self.url, json=dict(payload, stream=True), headers=headers) as res:
                     res.raise_for_status()

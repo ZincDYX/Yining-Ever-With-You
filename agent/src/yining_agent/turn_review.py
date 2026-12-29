@@ -3,6 +3,9 @@ import asyncio
 from time import perf_counter
 
 from . import answer_plan, event_scope, perspective, semantic
+from .memory.facts import addition_eligible
+from .memory.proofs import covered_additions, source_units
+from .model_request import is_overloaded
 from .review_stream import finish
 from .stream_audit import DraftAudit
 
@@ -21,11 +24,26 @@ def isolated_gap(binding, source):
             and len(source.questions) == 1 and source.questions[0][0] == "memory")
 
 
+def direct_additions(read, text):
+    """Each clause has one explicit owner and one new value. No inferred links."""
+    if (not read.facts or read.who not in ("self", "other") or read.confidence < .88
+            or read.recall or read.select or read.event != "none" or read.link
+            or read.action != "none" or read.target or read.page != "none"
+            or read.plan[0] != "none" or read.plan_execution or read.affection_target != "none"
+            or semantic.INSTRUCTION.search(text) or semantic.FORBIDDEN.search(text)):
+        return False
+    clauses = source_units(text)
+    return len(clauses) == len(read.facts) and all(
+        addition_eligible(f) and f.subject in clause and f.value in clause
+        for f, clause in zip(read.facts, clauses.values())
+    )
+
+
 class TurnReview:
     """The source reader sees the player, never a rejected draft.
 
     A combined early speech vote can only stand in for a read-only observation.
-    State changes still require a blind reading. Cancelling the speech critic
+    State changes require independent input evidence. Cancelling the speech critic
     must not cancel that reading or let a later draft inherit the old vote.
     """
 
@@ -56,7 +74,16 @@ class TurnReview:
         if not self.first:
             self.observer = self.blind_source()
             return
-        reading.add_done_callback(self.first.finish)
+
+        def complete(task):
+            if task.cancelled() or (task.exception() and is_overloaded(task.exception())):
+                # Unblock observers without sending another request when
+                # the parent was refused before the speech header arrived.
+                if not self.first.ready.is_set():
+                    self.observer.cancel()
+            self.first.finish()
+
+        reading.add_done_callback(complete)
         # Punctuation can prefetch a request but never establish a permission.
         if any(mark in self.reader["player"] for mark in ("?", "？")):
             self.blind_source()
@@ -65,15 +92,26 @@ class TurnReview:
     def restrict(self, read):
         if self.first:
             self.first.restrict(read)
-            if self.first.opening.closed or read.facts:
+            if self.first.opening.closed or (read.facts and not direct_additions(read, self.reader["player"])):
                 self.blind_source()
 
-    async def input_source(self, read):
+    async def input_source(self, read, review=None):
         source = await self.observer
-        if self.first and self.first.needs_blind(read, source):
-            self.trace["blind_input_review"] = True
-            return await self.blind_source()
-        return source
+        if not self.first or not self.first.needs_blind(read, source):
+            return source
+        text = self.reader["player"]
+        if (self.blind is None and self.first.current() and self.first.immediate
+                and self.first.vote.independent and source.presentation == "voice"
+                and review is not None and review.matches(read)
+                and direct_additions(read, text)):
+            # This is the exact task InputLane will consume. Only its grounded
+            # citations can make a second search for omitted clauses redundant.
+            verdict = await review.task
+            if covered_additions(read.facts, text, verdict):
+                self.trace["input_source"] = "verified_units"
+                return source
+        self.trace["blind_input_review"] = True
+        return await self.blind_source()
 
     def part_scope(self, source, view):
         """Use identical evidence rules before and after the critic starts."""

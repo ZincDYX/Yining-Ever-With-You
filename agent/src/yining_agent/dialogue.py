@@ -50,7 +50,8 @@ def error_code(exc):
 
 def fallback_label(error):
     """Keep suppressed requests separate in traces, but share Unity's busy state."""
-    return "fallback:" + ("http_429" if error == "RateLimited" else error)
+    busy = {"RateLimited": "http_429", "ServiceUnavailable": "http_503"}
+    return "fallback:" + busy.get(error, error)
 
 
 async def await_decision(task, budget, trace):

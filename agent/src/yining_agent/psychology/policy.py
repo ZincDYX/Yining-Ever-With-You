@@ -1,6 +1,6 @@
 """Translate affect into a bounded, capability-friendly expression request."""
 
-from .models import DEFAULT, Appraisal, Expression, PsychologicalState, PsychologyConfig
+from .models import DEFAULT, Expression, PsychologicalState, PsychologyConfig
 
 
 class ExpressionPolicy:
@@ -60,11 +60,8 @@ PERFORMANCE = {
 
 
 def relationship_delivery(state: PsychologicalState, base: Expression,
-                          events: list[Appraisal], turn_id: str) -> Expression:
-    """Project the last admitted turn only. A discredited claim cannot drive a later performance."""
-    if not events or events[-1].turn_id != turn_id:
-        return base
-    kind = events[-1].kind
+                          kind: str, parent: str | None) -> Expression:
+    """Use the admitted event and its own verified parent, regardless of intervening events."""
     bond = state.relationship
     tension = .55 * bond["cognitive_jealousy"] + .45 * bond["emotional_jealousy"]
     if kind in ("attraction", "betrayal"):
@@ -82,10 +79,7 @@ def relationship_delivery(state: PsychologicalState, base: Expression,
     if kind == "denial":
         return base.model_copy(update=dict(preset="relaxed", weight=.45, strategy="unclench",
                                            tone="relieved", rate=.99, gesture="nod", gaze="player"))
-    if kind == "apology":
-        issue = next((e.kind for e in reversed(events[:-1])
-                      if e.kind in ("betrayal", "breach", "mistake")), None)
-        if issue == "betrayal":
-            return base.model_copy(update=dict(preset="sad", weight=.39, strategy="guarded_repair",
-                                               tone="soft", rate=.92, gesture="nod", gaze="player"))
+    if kind == "apology" and parent == "betrayal":
+        return base.model_copy(update=dict(preset="sad", weight=.39, strategy="guarded_repair",
+                                           tone="soft", rate=.92, gesture="nod", gaze="player"))
     return base

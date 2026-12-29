@@ -4,8 +4,7 @@ from dataclasses import dataclass
 import json
 
 from .contracts import CATALOG
-from .psychology.evidence import LABELS
-from .psychology.service import _timeline, is_scene_target, needs_receipt, verified_records
+from .psychology.service import is_scene_target, needs_receipt, relationship_statuses
 
 
 @dataclass(frozen=True)
@@ -212,25 +211,16 @@ def initiative(mind, goals, opportunities):
 def events(rows, consent):
     """One provenance projection for writer, interpreter and judge, including old saves."""
     impressions = {(r.session_id, r.turn_id): r.perspective for r in rows if r.perspective}
-    issues = [r for r in rows if r.kind == "relationship" and r.source_kind != "date"
-              and r.value in LABELS]
-    # These closures represent objective evidence. Acknowledgement does not erase distress.
-    addressed = {p for m in issues if m.value == "apology" for p in m.related_event_ids}
-    timeline = _timeline(rows)
-    closed = {ref for event in timeline if event.kind in ("fulfillment", "breach")
-              for ref in event.evidence_refs[1:]}
+    statuses = relationship_statuses(rows)
     items = []
-    for m in verified_records(issues, timeline):
+    for m in rows:
+        if m.id not in statuses:
+            continue
         p = impressions.get((m.session_id, m.turn_id))
         source = m.testimony(p, consent=consent)
-        status = "observed"
-        if m.value == "promise":
-            status = "closed" if m.id in closed else "open"
-        if m.value in ("breach", "betrayal", "breakup", "mistake"):
-            status = "acknowledged" if m.id in addressed else "unresolved"
         # Never reconstruct an activity or a player's words from an event label.
         items.append((m, dict(event=m.value, day=m.day or (p.date if p else 0),
-                              source=source, status=status)))
+                              source=source, status=statuses[m.id])))
     return items
 
 

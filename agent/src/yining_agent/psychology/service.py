@@ -10,7 +10,7 @@ from ..memory.store import _id, _receipt, _remember, _write
 from .evidence import LABELS, appraise, classify
 from .models import DEFAULT, Appraisal, Expression, PsychologicalState, PsychologyConfig
 from .update import StateUpdater
-from .snapshots import materialize
+from .snapshots import ProfileSnapshot, materialize
 
 
 def is_scene_target(target):
@@ -109,18 +109,33 @@ def verified_records(records, timeline=None):
     return [m for m in records if m.id not in claims]
 
 
+def relationship_statuses(records):
+    """Project confirmed relationships before ranking, prompt limits or consent redaction."""
+    issues = [m for m in records if m.kind == "relationship" and m.status == "active"
+              and m.source_kind != "date" and m.value in LABELS]
+    addressed = {ref for m in issues if m.value == "apology" for ref in m.related_event_ids}
+    # Only promises require matching receipts in order. Impressions and hypotheses
+    # cannot close a promise, so do not replay every feeling to rebuild this index.
+    timeline = []
+    if any(m.value == "promise" for m in issues):
+        timeline = _timeline([m for m in records if m.status == "active"
+                              and (m.kind == "relationship" or m.observation)])
+    closed = {ref for e in timeline if e.kind in ("fulfillment", "breach") for ref in e.evidence_refs[1:]}
+    statuses = {}
+    for m in verified_records(issues, timeline):
+        if m.value == "promise":
+            statuses[m.id] = "closed" if m.id in closed else "open"
+        elif m.value in ("breach", "betrayal", "breakup", "mistake"):
+            statuses[m.id] = "acknowledged" if m.id in addressed else "unresolved"
+        else:
+            statuses[m.id] = "observed"
+    return statuses
+
+
 def open_issues(records):
     """Return the complete set before any presentation or context limit."""
-    records = [m for m in records if m.status in ("active", "unconfirmed")]
-    relevant = {"mistake", "betrayal", "breakup", "breach", "promise"}
-    if not any(m.kind == "relationship" and m.value in relevant for m in records):
-        return []
-    events = _timeline(records)
-    closed = {ref for e in events if e.kind in ("fulfillment", "breach")
-              for ref in e.evidence_refs[1:]}
-    closed.update(ref for m in records if m.kind == "relationship" and m.value == "apology"
-                  for ref in m.related_event_ids)
-    return [m for m in records if m.kind == "relationship" and m.value in relevant and m.id not in closed]
+    statuses = relationship_statuses(records)
+    return [m for m in records if statuses.get(m.id) in ("open", "unresolved")]
 
 
 def unresolved(records, *, notes=False):
@@ -155,50 +170,58 @@ class Psychology:
         return _timeline(self.store.list(db, profile_id))
 
     def state(self, db: Connection, profile_id: str) -> PsychologicalState:
-        return materialize(db, profile_id, self.store, self.updater, _timeline)
+        return materialize(db, profile_id, self.store, self.updater, _timeline, self.store.now())
+
+    def snapshot(self, db: Connection, profile_id: str, *, blind=False) -> ProfileSnapshot:
+        now = self.store.now()
+        if blind:
+            return ProfileSnapshot(now, [], self.updater.initial(now))
+        # Expiration may invalidate both a quote and its psychological snapshot.
+        # Settle it exactly once before projecting any evidence for this turn.
+        state = materialize(db, profile_id, self.store, self.updater, _timeline, now)
+        return ProfileSnapshot(now, self.store.context(db, profile_id, expire=False), state)
 
     def express(self, state: PsychologicalState) -> Expression:
         """Project a snapshot to a presentation request without changing it."""
         return self.updater.policy.choose(state)
 
-    def react(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
-              text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None,
-              interpret_text=True, contested=False, linked=False, day=0, event_quote="") -> PsychologicalState:
-        """Admit at most one claim. In ablations, read no history and persist no state."""
+    def record(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
+               text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None,
+               interpret_text=True, contested=False, linked=False, day=0, event_quote="") -> MemoryRecord | None:
+        """Admit at most one event, leaving its appraisal and the final snapshot to the caller."""
         if mode not in ("NoMemory", "NaiveMemory", "StructuredMemory", "FullSystem"):
             raise ValueError("unknown_memory_mode")
         persist = mode == "FullSystem"
         now = self.store.now()
         ref = json.dumps([session_id, turn_id])
         if persist and _receipt(db, profile_id, "psych", ref):
-            return self.state(db, profile_id)
+            return None
         kind = story_event or (classify(text) if interpret_text else None)
         if kind is None:
-            return self.state(db, profile_id) if persist else self.updater.initial(now)
-        if persist:
+            return None
+        if persist and kind in ("denial", "apology", "clarification", "fulfillment"):
             records = self.store.list(db, profile_id)
             if kind == "denial" and not contested and not linked:
-                issue = next((m for m in records if m.value in ("betrayal", "attraction", "denial")), None)
+                issue = next((m for m in records if m.kind in ("relationship", "hypothesis")
+                              and m.value in ("betrayal", "attraction", "denial")), None)
                 if not issue or issue.value == "denial":
-                    return self.state(db, profile_id)
+                    return None
                 self.store.delete(db, profile_id, issue.id)
             if kind == "apology" and linked:
-                addressed = {key for m in records if m.value == "apology" for key in m.related_event_ids}
-                if parent in addressed or not any(m.id == parent and m.kind == "relationship"
-                                                 and m.value in ("breach", "betrayal", "breakup", "mistake") for m in records):
-                    return self.state(db, profile_id)
+                if relationship_statuses(records).get(parent) != "unresolved":
+                    return None
             elif kind == "apology":
-                last = next((m for m in records if m.value in ("breach", "betrayal", "breakup", "mistake",
-                             "apology", "clarification", "denial")), None)
+                last = next((m for m in records if m.kind == "relationship" and m.value in (
+                    "breach", "betrayal", "breakup", "mistake", "apology", "clarification", "denial")), None)
                 if not last or last.value not in ("breach", "betrayal", "breakup", "mistake"):
-                    return self.state(db, profile_id)
+                    return None
                 parent = last.id
             if kind == "clarification" and not contested and not linked:
                 # Only retract the nearest open issue. A denial never erases world evidence.
                 issue = next((m for m in records if m.kind in ("relationship", "hypothesis")
                               and m.value in ("uncertainty", "breach", "clarification")), None)
                 if not issue or issue.value == "clarification":
-                    return self.state(db, profile_id)
+                    return None
                 self.store.delete(db, profile_id, issue.id)
         hypothesis = kind in ("uncertainty", "attraction")
         lifetime = self.config.time_seconds.hypothesis_lifetime
@@ -221,12 +244,19 @@ class Psychology:
                 # whether the proposal uniquely closes an earlier promise.
                 events = _timeline([m, *records])
                 if not events or events[-1].event_id != m.id:
-                    return self.state(db, profile_id)
+                    return None
                 m = m.model_copy(update={"related_event_ids": events[-1].evidence_refs[1:]})
             _write(db, m, "ADD", session_id, turn_id)
             _remember(db, profile_id, "psych", ref, m.id)
+        return m
+
+    def react(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
+              text: str, mode: Mode = "FullSystem", **details) -> PsychologicalState:
+        """For standalone events. Ablations never consult or update stored history."""
+        m = self.record(db, profile_id, session_id, turn_id, text, mode, **details)
+        if mode == "FullSystem":
             return self.state(db, profile_id)
-        state = self.updater.initial(now)
-        for event in _timeline([m]):
+        state = self.updater.initial(m.created_at if m else self.store.now())
+        for event in _timeline([m] if m else []):
             state = self.updater.apply(state, event)
         return state

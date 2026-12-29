@@ -15,6 +15,7 @@ from .memory.context import directory
 from .memory.proofs import source_units
 from .planning import validate
 from .providers import layers
+from .provider_capacity import RateLimited, foreground_only
 from .model_request import RequestBudget, request
 from .review_contracts import source_contract
 from .structured_output import live_format
@@ -26,6 +27,10 @@ from .turn_review import TurnReview, isolated_gap, may_answer_in_parts
 from .turn_input import InputLane, input_only
 from .turn_proposal import (PASSIVE, BoundTurn, Delivery, JointStream, PassiveCheck,
                             delivery, joint_view, passive_authority, passive_candidate, passive_read)
+
+
+def _client_error(exc):
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500
 
 
 def turn_budget(provider):
@@ -41,14 +46,12 @@ def snapshot(dialogue, req, trace):
         raise ValueError("unreliable_input")
     with core.store.transaction() as db:
         check_pending(db, req)
-        now = core.store.now()
-        rows = [] if blind else core.store.context(db, req.profile_id)
-        current = [m for m in rows if m.status in ("active", "unconfirmed")]
-        state = core.psy.updater.initial(now) if blind else core.psy.state(db, req.profile_id)
+        view = core.psy.snapshot(db, req.profile_id, blind=blind)
+        now, current, state = view.now, view.current, view.state
         scene = semantic.scene(req, current, now)
         profile = dates.identity(db, req.profile_id)
         query = text + " " + scene.get("pointing", "") if scene.get("pointing") else text
-        book = directory(db, req.profile_id, rows, query, req.date_number, consent, now)
+        book = directory(db, req.profile_id, view.rows, query, req.date_number, consent, now)
         if consent and text:
             book.event_history = event_scope.snapshot(db, req, book)
         expiry = None if blind else core.store.last_expiry(db, req.profile_id)
@@ -67,7 +70,8 @@ def snapshot(dialogue, req, trace):
                 scene["handoff"]["canon"] = story[0]
     scene["comic"] = dict(edition=dates.edition(current, req.date_number),
                           pages=list(ACTIVE.get()[0].staging.pages))
-    arc, _ = working.relationship_arc(current, req.date_number, consent)
+    arc, _ = working.relationship_arc(current, req.date_number, consent,
+                                      statuses={row.id: info["status"] for row, info in book.events})
     impressions = [m.perspective for m in current if m.perspective and m.perspective.feeling]
     continuity = dict(arc=arc, intentions=working.intentions(current, immediate, consent),
                       opportunities=agenda.project(book.goals, req.date_number, scene["objects"]),
@@ -340,9 +344,8 @@ async def audit(judge, message, view, schema, trace, timer):
                                        strict=live_format(getattr(judge, "live_format", None)) == "json_schema")
         system += suffix
     elif issubclass(schema, InputAudit) and live_format(getattr(judge, "live_format", None)) == "json_schema":
-        wire = input_wire.wire_for(schema, view)
-        if wire:
-            system += input_wire.INPUT_FORMAT
+        wire, message = input_wire.contract(schema, view, message)
+        system = episodes.BOUNDARY + message
     output = wire or (schema if schema in (adjudication.Alternatives, adjudication.Admission) else None)
     window = RequestBudget(judge, attempts=1 if source_check else 2)
     try:
@@ -354,7 +357,8 @@ async def audit(judge, message, view, schema, trace, timer):
                                     stage=timer.removesuffix("_ms"), window=window,
                                     schema=output)
                 if wire:
-                    projected = wire.model_validate_json(raw).project()
+                    response = wire.model_validate_json(raw)
+                    projected = response.project() if source_check else response.project(view)
                     return schema.model_validate(projected, context=view)
                 return schema.model_validate_json(raw, context=view)
             except ValueError as exc:
@@ -808,6 +812,9 @@ async def run(dialogue, req, trace, confirmed):
     started = perf_counter()
     if req.input.source in ("text", "asr"):
         await model_request.admit_foreground(model, judge, trace)
+    elif req.input.source == "ambient" and not req.world.senses.handed and foreground_only(model, judge):
+        trace["priority_wait"] = True
+        raise RateLimited()
     if (req.input.source in ("text", "asr") and semantic.PRIVATE.search(req.input.text)
             and not semantic.INSTRUCTION.search(req.input.text) and not semantic.FORBIDDEN.search(req.input.text)
             and (req.input.confidence is None or req.input.confidence >= .7)):
@@ -890,16 +897,24 @@ async def read_source(judge, text, trace, recent=()):
     if heard:
         view["topic"] = perspective.dialogue(
             [dict(player=t["player"][:180], yining=t["yining"][:135]) for t in heard])
-    # Preserve one in-flight observation under congestion. Cutting a slow
-    # read at 3.5 s and allowing the replacement only 1.5 s wastes both.
-    # The restricted fallback is for an actual failure with time left.
+    async def observe(prompt, schema, seconds):
+        # Own the task even when cancellation and a refusal arrive on the
+        # same event-loop tick. Do not start a second read on cancellation.
+        task = asyncio.create_task(audit(judge, prompt, view, schema, trace, "source_ms"))
+        try:
+            done, _ = await asyncio.wait((task,), timeout=seconds)
+            if not done:
+                raise asyncio.TimeoutError
+            return task.result()
+        finally:
+            await finish(task)
+
     budget = min(9., getattr(judge, "budget", 9.))
     deadline = perf_counter() + budget
     try:
-        answer = await asyncio.wait_for(
-            audit(judge, source_scope.PROMPT, view, source_scope.SourceScope, trace, "source_ms"), budget)
+        answer = await observe(source_scope.PROMPT, source_scope.SourceScope, budget)
     except RECOVERY_ERRORS as exc:
-        if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
+        if model_request.is_overloaded(exc) or _client_error(exc):
             raise
         trace["source_unavailable"] = True
         # This fallback can require more checks but cannot authorize a
@@ -909,9 +924,7 @@ async def read_source(judge, text, trace, recent=()):
             trace["coverage_unverified"] = True
             return None
         try:
-            recovered = await asyncio.wait_for(
-                audit(judge, source_scope.QUESTION_ONLY, view, source_scope.QuestionScope,
-                      trace, "source_ms"), remaining)
+            recovered = await observe(source_scope.QUESTION_ONLY, source_scope.QuestionScope, remaining)
         except RECOVERY_ERRORS:
             trace["coverage_unverified"] = True
             return None
@@ -1028,7 +1041,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             reviews.start(reading)
             observer = reviews.observer
         prepared = (asyncio.create_task(prepare_answer(model, judge, observer, base, book, trace, recovery))
-                    if observer else None)
+                    if observer and not foreground_only(model, judge) else None)
         voice = None
         try:
             try:
@@ -1058,7 +1071,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 review.start_validated(read)
                 trace["input_review_overlap"] = True
             try:
-                source = await reviews.input_source(read) if reviews else None
+                source = await reviews.input_source(read, review) if reviews else None
             except RECOVERY_ERRORS:
                 # A speech-side outage cannot retract an in-flight, independent
                 # input vote. Only direct additions and event-only readings may
@@ -1106,8 +1119,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                     raise
                 if not reviews or confirmed.decision is not None:
                     raise
-                limited = (isinstance(exc, model_request.RateLimited) or
-                           isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429)
+                limited = model_request.is_overloaded(exc)
                 if not limited and (str(exc) not in ("invalid_reading", "invalid_judgment")
                                     and not isinstance(exc, (httpx.TransportError, asyncio.TimeoutError))):
                     raise
@@ -1174,7 +1186,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 try:
                     line, verdict, ticket = await asyncio.wait_for(voice, timeout=min(12., model.budget * .35))
                 except RECOVERY_ERRORS + (TypeError,) as exc:
-                    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500:
+                    if model_request.is_overloaded(exc) or _client_error(exc):
                         raise
                     trace["delivery_fault"] = type(exc).__name__
                     line = verdict = ticket = None

@@ -89,13 +89,15 @@ def test_wire_schema_round_trip_checks_source_spans_again():
         ground()
 
 
-def test_speech_review_overlaps_style_but_playback_waits_for_authorized_header():
+@pytest.mark.parametrize("unavailable", [False, True])
+def test_speech_review_overlaps_style_but_playback_waits_for_authorized_header(unavailable):
     with app() as (client, model):
         client.headers["X-Yining-Reaction"] = "1"
         preview = client.app.state.core.preview = Preview()
         original = model._complete
         voted = asyncio.Event()
         signs = []
+        reads = []
 
         async def complete(job):
             if IMMEDIATE in job["messages"][0]["content"]:
@@ -111,6 +113,9 @@ def test_speech_review_overlaps_style_but_playback_waits_for_authorized_header()
             if not system.startswith(episodes.READ):
                 yield await complete(job)
                 return
+            reads.append(1)
+            if unavailable and len(reads) == 1:
+                httpx.Response(503, request=httpx.Request("POST", model.url)).raise_for_status()
             row = json.loads(await original(job))
             line = row.pop("delivery")
             header = dict(route="present", delivery=line, hide=0, period="current")
@@ -131,6 +136,7 @@ def test_speech_review_overlaps_style_but_playback_waits_for_authorized_header()
         spoken = "那我們就慢慢來吧。"
         trace, _, _ = ask(client, model, "今天总算能放松了。", spoken=spoken, update=plain(spoken))
         assert signs == [True, True], trace
+        assert len(reads) == 1 + int(unavailable)
         assert trace["speech_route"] == "present"
         assert len(preview.commits) == 1 and preview.started == [spoken]
 

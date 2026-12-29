@@ -9,6 +9,7 @@ from .memory import MemoryRecord
 from .memory.store import _write
 from .memory.models import ObservedEvent
 from .planning import CLARIFY, MISSING, allowed, reference, say
+from .psychology.service import open_issues
 from .story import ACTIVE, DATES, DateView, fingerprint, norm
 
 
@@ -50,10 +51,9 @@ def heard_records(records):
             and m.source_ref == fingerprint(m.value)]
 
 
-def book_pending(core, db, profile):
-    from .psychology.service import unresolved
-    return any(p["event"] == "promise" and p["target"].removeprefix("next_") in (
-        "book", "book_01", "book_02", "commitment") for p in unresolved(core.store.list(db, profile)))
+def book_pending(records):
+    return any(m.value == "promise" and m.key.removeprefix("next_") in (
+        "book", "book_01", "book_02", "commitment") for m in open_issues(records))
 
 
 def mood(state):
@@ -75,17 +75,15 @@ def outcome(state, records):
     today = []
     shared = False
     for m in records:
-        if m.value == "overnight":
+        if m.kind == "relationship" and m.value == "overnight":
             break
-        today.append(m.value)
+        if m.kind in ("relationship", "hypothesis"):
+            today.append(m.value)
         shared |= m.kind == "episode" and bool(m.observation)
     recent = next((x for x in today if x in ("denial", "apology", "clarification", "breakup", "betrayal",
                                                "breach", "attraction", "mistake")), None)
     # A bounded display of unresolved threads can omit older serious events.
-    addressed = {ref for m in records if m.kind == "relationship" and m.value == "apology"
-                 for ref in m.related_event_ids}
-    unresolved = {m.value for m in records if m.kind == "relationship" and m.id not in addressed
-                  and m.status == "active" and m.value in ("breakup", "betrayal")}
+    unresolved = {m.value for m in open_issues(records) if m.value in ("breakup", "betrayal")}
     # A deliberate story branch. No elapsed-time, phrase or single-vote trigger.
     if (len(unresolved) == 2 and discoveries(records)
             and (feeling < .38 or concern > .35 or trust <= DATES.edge)):
@@ -111,18 +109,18 @@ def edition(records, day):
                  and m.perspective.page_choice != "none"), "original")
 
 
-def snapshot(core, db, profile):
+def snapshot(core, db, profile, *, view=None):
     BOOK, _, _, DATES = ACTIVE.get()
     day, phase, code = position(db, profile)
     blind = core.mode == "NoMemory"
-    records = [] if blind else core.store.list(db, profile)
-    state = core.psy.updater.initial(core.store.now()) if blind else core.psy.state(db, profile)
+    view = view or core.psy.snapshot(db, profile, blind=blind)
+    records, state = view.current, view.state
     trust = state.relationship["trust"]
     known = heard_records(records)
     line = DATES.firstLine if day <= 1 else DATES.return_line
     if day > 1 and trust <= DATES.edge:
         line = DATES.fragile
-    elif not blind and day > 1 and "return" not in BOOK.finals and book_pending(core, db, profile):
+    elif not blind and day > 1 and "return" not in BOOK.finals and book_pending(records):
         line = "上次說好一起看書，今天要挑一本嗎？想做別的也可以。"
     elif day > 1 and known and "return" not in BOOK.finals:
         line = "你來啦。還想聊聊之前提過的" + CATALOG[known[0].value].name + "嗎？"
@@ -166,6 +164,7 @@ def _read_comic(core, db, cmd):
 def transition(core, db, cmd):
     p = cmd.profile_id
     day, phase, code = position(db, p)
+    view = None
     if core.mode not in ("FullSystem", "NoMemory"):
         raise HTTPException(409, "date_requires_full_system")
     if cmd.day != day:
@@ -184,17 +183,17 @@ def transition(core, db, cmd):
     elif cmd.command == "next" and phase == "ended":
         day, phase, code = day + 1, "playing", ""
         if core.mode == "FullSystem":
-            core.psy.react(db, p, cmd.session_id, uuid4().hex, "", story_event="overnight", topic="calendar")
+            core.psy.record(db, p, cmd.session_id, uuid4().hex, "", story_event="overnight", topic="calendar")
     elif cmd.command == "end" and phase == "playing":
         if cmd.read_pages == 7 and core.mode == "FullSystem":
             _read_comic(core, db, cmd)
-        code = (outcome(core.psy.state(db, p), core.store.list(db, p)) if core.mode == "FullSystem"
-                else outcome(core.psy.updater.initial(core.store.now()), []))
+        view = core.psy.snapshot(db, p, blind=core.mode == "NoMemory")
+        code = outcome(view.state, view.current)
         phase = "finished" if code in ("goodbye", "kept") else "ended"
     else:
         raise HTTPException(409, "invalid_date_transition")
     db.execute("INSERT OR REPLACE INTO dates VALUES(?,?,?,?)", (p, day, phase, code))
-    return snapshot(core, db, p)
+    return snapshot(core, db, p, view=view)
 
 
 def heard(core, db, body):
