@@ -14,6 +14,7 @@ from . import adjudication, answer_parts, episodes, oral, source_scope
 from .memory.continuations import CONTINUATION_PROMPT
 from .memory.proofs import source_units
 from .model_request import RequestBudget, request
+from .review_contracts import IMMEDIATE, ImmediateVote
 
 
 SCOPE = """
@@ -89,15 +90,73 @@ def decode(raw, view):
     return grounded, vote
 
 
+def immediate_result(raw, view):
+    """Convert only a unanimous present-tense vote. No actor-supplied authority."""
+    verdict = ImmediateVote.model_validate_json(raw)
+    if (verdict.scope == "other" or view["以寧草稿"]["refs"]
+            or view["以寧草稿"]["move"] != "speak" or view.get("current_facts")
+            or any(mark in view["玩家原話"] for mark in ("?", "？"))):
+        return None
+    scope = source_scope.SourceScope(owner="unclear",
+                                     presentation="voice" if verdict.scope == "disclosure" else "unspecified")
+    # Negative verdicts are final for these exact words. Do not ask a
+    # second critic to approve a line that the first one rejected.
+    if verdict.roles == "swapped":
+        issue = "owner"
+    elif not verdict.supported:
+        issue = "unsupported"
+    elif not verdict.complete:
+        issue = "missing"
+    elif not verdict.independent:
+        return None
+    else:
+        issue = "ok"
+    vote = oral.Audit.model_validate(dict(roles=verdict.roles, independent=issue == "ok", personal="current",
+                                          speech=issue, grounded="present", answers=[], life=[]), context=view)
+    return (scope, vote) if oral.compatible(view, scope, vote) else None
+
+
 class FirstReview:
     """A one-shot rendezvous. An absent or withdrawn header takes the full path."""
 
     def __init__(self, opening):
         self.opening = opening
         self.ready = asyncio.Event()
+        self.sealed = asyncio.Event()
         self.header = self.view = self.vote = None
+        self.immediate = False
+        self.withdrawn = False
+
+    def withdraw(self):
+        self.withdrawn = True
+        self.finish()
+
+    def route(self, route, raw, player, build_view, trace):
+        """Schedule once on closed text. A route hint never grants permission."""
+        if self.ready.is_set():
+            return True
+        if route != "present" or any(mark in player for mark in ("?", "？")):
+            trace["speech_route"] = "full" if route != "evidence" else "evidence"
+            self.finish()
+            return True
+        if not isinstance(raw, dict) or not {"speech", "refs", "move"} <= raw.keys():
+            return False
+        if (raw["refs"] != [] or raw["move"] != "speak" or not isinstance(raw["speech"], str)
+                or not raw["speech"].strip() or len(raw["speech"]) > 135):
+            trace["speech_route"] = "full"
+            self.finish()
+            return True
+        self.immediate = True
+        trace["speech_route"] = "present"
+        self.offer(build_view({k: raw[k] for k in ("speech", "refs", "move")}))
+        return True
 
     def offer(self, view):
+        if self.immediate and self.ready.is_set():
+            if self.view == view and not self.sealed.is_set():
+                self.header = self.opening.header
+            self.sealed.set()
+            return
         if not self.ready.is_set():
             self.header = self.opening.header
             self.view = view
@@ -105,6 +164,7 @@ class FirstReview:
 
     def finish(self, _=None):
         self.ready.set()
+        self.sealed.set()
 
     def reuse(self, view):
         if self.view == view and self.current():
@@ -112,6 +172,8 @@ class FirstReview:
         return None
 
     def current(self):
+        if self.withdrawn:
+            return False
         return self.header is not None and self.opening.header is self.header and not self.opening.closed
 
     def restrict(self, read):
@@ -128,20 +190,28 @@ class FirstReview:
 
     async def observe(self, judge, trace, fallback):
         await self.ready.wait()
-        if self.view is None:
+        if self.view is None or self.withdrawn:
             return await fallback()
         start = perf_counter()
-        prompt = episodes.BOUNDARY + SCOPE
-        if any(e.get("status") == "superseded" for e in self.view["evidence"].values()):
+        prompt = episodes.BOUNDARY + (IMMEDIATE if self.immediate else SCOPE)
+        if not self.immediate and any(e.get("status") == "superseded" for e in self.view["evidence"].values()):
             prompt += adjudication.VERSION_REVIEW
         try:
-            raw = await request(judge, prompt, projection(self.view), 400, stage="speech_review",
-                                window=RequestBudget(judge, attempts=1))
-            pair = decode(raw, self.view)
+            data = projection(self.view)
+            if self.immediate:
+                # This reviewer can never select or corroborate an old fact.
+                data = {k: data[k] for k in ("玩家原話", "以寧草稿", "character", "state", "dialogue", "player_profile")}
+            raw = await request(judge, prompt, data, 96 if self.immediate else 400, stage="speech_review",
+                                schema=ImmediateVote if self.immediate else None, window=RequestBudget(judge, attempts=1))
+            pair = immediate_result(raw, self.view) if self.immediate else decode(raw, self.view)
         except (ValueError, httpx.NetworkError, httpx.RemoteProtocolError):
             pair = None
         finally:
             trace["speech_review_ms"] = round((perf_counter() - start) * 1000, 2)
+        if self.immediate and pair:
+            # A fast critic can finish first. No vote or source projection
+            # escapes until an identical, independent header has arrived.
+            await self.sealed.wait()
         if not pair or not self.current():
             trace["scope_review"] = "separate"
             return await fallback()

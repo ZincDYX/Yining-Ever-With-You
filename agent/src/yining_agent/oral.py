@@ -25,11 +25,12 @@ who 必填 self/other/question/hypothetical/unclear。先判斷人物、事件�
 需要處理關係事件、許諾、行動、要求更正、角色往事、情緒反轉或其他不確定時填 false，正常擬好整句。預先判斷的掩飾程度 hide 與後段 reserve 同為 0..9。
 delivery.move=speak，選填的 movement、task 放 delivery 內；其餘選填欄位放外層末尾。new_facts 即使為空也要填。
 appraisal、feeling 和 reliability 一律輸出整數，尤其 certainty 是 0 到 9 的整數。只有 confidence、strength 和 listen 強度用 0 到 1 的小數。
-輸出順序以這裡為準。心中選好證據，listen 之後立即寫 delivery。台詞一次把問題答全就停，別反問已知道的資料。
+輸出順序以這裡為準。listen 後先寫 route，再寫 delivery 的 speech、refs、move，之後才填表演和狀態。台詞一次把問題答全就停，別反問已知道的資料。
 舊記憶裡的相對日期屬於當時，不能挪到現在。回答只引用實際說出的部分。純告知或改變偏好就自然接住新資訊，不用回顧舊值。
-先在心裡決定 independent。若為 false，在 listen 後立刻輸出 independent=false 再輸出 delivery，後面不重複此鍵。若為 true，維持以下次序。
+route 是審查路線，僅當下反應或接住新消息且不需舊資料填 present；查詢記憶或有提問用 evidence；需操作、更正、承諾、關係事件、身世、拒絕或不確定用 full。
+route=full 時 independent 必為 false。route 不授權動作或寫入。先寫自然簡短的完整回應，表情與語調僅在下方對應欄位填寫。
 單純查問既有記憶用 who=question、event=none、recall=true。event=room_recall/room_forgot/room_mistake 需要已介紹的房間物件目標。即使情緒變化很小也填寫後段。
-{"delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},
+{"route":"present","delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},
 "who":"self","event":"none","select":[],
 "recall":false,"period":"current","action":"none","target":"","hide":0,
 "independent":true,"confidence":0.97,"new_facts":[],
@@ -83,6 +84,7 @@ class Header(Data):
     @classmethod
     def read(cls, row):
         if (row.get("independent") is not True or "delivery" not in row
+                or row.get("route", "present") not in ("present", "evidence")
                 or list(row).index("delivery") > list(row).index("independent")
                 or row.get("link") or row.get("plan_execution")
                 or row.get("page", "none") != "none"
@@ -93,6 +95,8 @@ class Header(Data):
         except ValidationError:
             return None
         line = value.delivery
+        if row.get("route") == "present" and (value.who == "question" or value.recall or value.select):
+            return None
         if (line.task or line.history or line.movement != "stay" or line.move != "speak"
                 or line.gaze not in ("player", "away") or not line.speech.strip()
                 or len(line.speech) > 135 or not acting.safe_text(line.speech)

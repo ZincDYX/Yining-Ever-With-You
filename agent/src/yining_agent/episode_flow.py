@@ -20,6 +20,8 @@ from .memory.proofs import keep_confirmed, needs_sentence_proof, outside_event, 
 from .planning import validate
 from .providers import ChatProvider, layers
 from .model_request import RequestBudget, request
+from .review_contracts import SOURCE_FORMAT, SourceWire
+from .structured_output import live_format
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
 from . import model_request, source_scope, speech_scope
@@ -337,13 +339,21 @@ async def audit(judge, message, view, schema, trace, timer):
     # Source recovery already has a separate, less privileged question-only pass.
     # Do not multiply that fallback by transport and schema retries.
     source_check = schema in (source_scope.SourceScope, source_scope.QuestionScope)
+    constrained = schema is source_scope.SourceScope and live_format(getattr(judge, "live_format", None)) == "json_schema"
+    if constrained:
+        system += SOURCE_FORMAT
     window = RequestBudget(judge, attempts=1 if source_check else 2)
     try:
         for attempt in range(2):
             try:
+                projected = None
                 raw = await request(judge, system, view, 420,
                                     retry_trace=trace if critical and not attempt else None,
-                                    stage=timer.removesuffix("_ms"), window=window)
+                                    stage=timer.removesuffix("_ms"), window=window,
+                                    schema=SourceWire if constrained else None)
+                if constrained:
+                    projected = SourceWire.model_validate_json(raw).project()
+                    return schema.model_validate(projected, context=view)
                 return schema.model_validate_json(raw, context=view)
             except ValueError as exc:
                 # Report only known schema fields and validation categories,
@@ -355,7 +365,7 @@ async def audit(judge, message, view, schema, trace, timer):
                     # authorize anything. Preserve independently grounded
                     # questions instead of reading the identical text again.
                     try:
-                        payload = json.loads(raw)
+                        payload = projected if constrained else json.loads(raw)
                     except ValueError:
                         payload = None
                     if (isinstance(payload, dict) and payload.get("questions") and "question" in payload
@@ -1399,6 +1409,9 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             else:
                 first.finish()
 
+        def on_route(route, raw):
+            return first.route(route, raw, reader["player"], lambda line: perspective.speech_review(base, line), trace)
+
         async def check_speech(passive, view):
             # Do not let cancellation of an early draft cancel the independent
             # reading of the player. Both draft checks share the same source.
@@ -1450,7 +1463,8 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
 
         review = JointStream(review, overlap, start_audit=start_audit, reset_audit=pipeline.reset,
                              trace=trace, combine=combine, opening=opening,
-                             on_header=on_header if first else None)
+                             on_header=on_header if first else None, on_route=on_route if first else None,
+                             withdraw=first.withdraw if first else None)
     async with review:
         view = joint_view(reader, base) if joint else reader
         reading = asyncio.create_task(read_input(model, view, trace, review))
@@ -1466,6 +1480,10 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 # Invalid JSON, early cancellation and legacy responses without
                 # an oral header must never leave the observer waiting for it.
                 reading.add_done_callback(first.finish)
+                if any(mark in reader["player"] for mark in ("?", "？")):
+                    # Prefetch only. Punctuation cannot establish ownership,
+                    # an interrogative, memory evidence or a permission.
+                    ensure_blind()
             observer = asyncio.create_task(first.observe(judge, trace, ensure_blind)) if first else ensure_blind()
         prepared = (asyncio.create_task(prepare_answer(model, judge, observer, base, book, trace))
                     if observer else None)
@@ -1489,7 +1507,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 return safe
             if first:
                 first.restrict(read)
-                if read.facts or first.opening.closed:
+                if first.opening.closed or (read.facts and not first.immediate):
                     # A write requires the raw-source reader even when speech
                     # succeeds. Share this task with the format fallback.
                     ensure_blind()

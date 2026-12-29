@@ -138,7 +138,7 @@ class JointStream(ReviewStream):
     """
 
     def __init__(self, review, overlap, *, start_audit=None, reset_audit=None, trace=None, combine=None,
-                 opening=None, on_header=None):
+                 opening=None, on_header=None, on_route=None, withdraw=None):
         super().__init__(review.fields, review.check, aliases=review.aliases)
         self.overlap = overlap
         self.start_audit = start_audit
@@ -149,6 +149,8 @@ class JointStream(ReviewStream):
         self.combine = combine
         self.opening = opening
         self.on_header = on_header
+        self.on_route = on_route
+        self.withdraw = withdraw
 
     def _observe(self, data):
         if self.overlap and self.overlap.observe_reading(data):
@@ -161,6 +163,13 @@ class JointStream(ReviewStream):
             reactions.offer(row["listen"], self.trace)
         self._observe(row)
         raw = row.get("delivery")
+        # Only sealed speech, evidence handles and move go to the critic.
+        # Voice synthesis and publication still require the full performance.
+        if self.on_route and "route" in row and self.on_route(row["route"], raw):
+            self.on_route = None
+            self.trace["route_ms"] = round((perf_counter() - self.started) * 1000, 2)
+        if self.opening and isinstance(raw, dict) and perspective.SPEECH_FIELDS <= raw.keys():
+            self.trace.setdefault("lead_ms", round((perf_counter() - self.started) * 1000, 2))
         # The scalar after the delivery object seals the oral projection.
         if (self.opening and not self.opening.header and isinstance(raw, dict)
                 and "independent" in row and self.opening.offer(row)):
@@ -236,6 +245,8 @@ class JointStream(ReviewStream):
         return raw
 
     async def discard_partial(self):
+        if self.withdraw:
+            self.withdraw()
         await super().discard_partial()
         if self.reset_audit:
             await self.reset_audit()
