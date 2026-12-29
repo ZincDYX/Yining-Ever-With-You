@@ -28,7 +28,11 @@ def test_review_cannot_authorize_repeated_ranges_or_unavailable_sources():
     view = example()
     model = SimpleNamespace(live_format="json_schema")
     assert response_format(model, lookup_review.LookupVote)["json_schema"]["strict"]
-    assert lookup_review.eligible(model, view, view["questions"])
+    assert not lookup_review.eligible(model, view, view["questions"])
+    one = view["questions"][:1]
+    assert lookup_review.eligible(model, view, one)
+    assert not lookup_review.eligible(model, dict(view, event_scope={"window": "last_turn"}), one)
+    assert not lookup_review.eligible(model, dict(view, evidence={"e1": {"status": "superseded"}}), one)
     assert vote().project(view).independent
     assert not vote(spans=["码头", "码头"]).project(view).independent
     assert vote(answers=["e2"]).project(view).speech == "unsupported"
@@ -36,7 +40,7 @@ def test_review_cannot_authorize_repeated_ranges_or_unavailable_sources():
     assert vote(speech="owner", special=True, answers=[]).project(view).speech != "ok"
     for refs in ([{}], 1, None, True, ["e2"]):
         view["以寧草稿"]["refs"] = refs
-        assert not lookup_review.eligible(model, view, view["questions"])
+        assert not lookup_review.eligible(model, view, one)
 
 
 def test_sealed_style_only_warms_audio_until_header_and_independent_review():
