@@ -183,8 +183,13 @@ async def perform(provider, packet, trace, review):
     elif packet["scene"]["source"] == "ambient":
         system = episodes.INITIATIVE
         view["initiative"] = packet["initiative"]
+    # A revised performance has a fixed contract. Missing operation fields
+    # must never be guessed locally, including after a successful write.
+    if live_format(getattr(provider, "live_format", None)) == "json_schema":
+        system += "\n本次台詞按固定格式填寫，口頭回答 move=speak。無任務 task 填空字串，無引用 refs、history 填空陣列，原地不動 movement=stay。"
     raw = await request(provider, system, view, 360, review,
-                        retry_trace=trace if not trace.get("repairs") else None, stage="response")
+                        retry_trace=trace if not trace.get("repairs") else None, stage="response",
+                        schema=Delivery)
     trace["response_ms"] = elapsed(start)
     result = json.loads(raw)
     if isinstance(result, dict):
@@ -345,6 +350,7 @@ async def audit(judge, message, view, schema, trace, timer):
     if source_check and live_format(getattr(judge, "live_format", None)) == "json_schema":
         wire = SourceWire if schema is source_scope.SourceScope else QuestionWire
         system += SOURCE_FORMAT if wire is SourceWire else QUESTION_FORMAT
+    output = wire or (schema if schema in (adjudication.Alternatives, adjudication.Admission) else None)
     window = RequestBudget(judge, attempts=1 if source_check else 2)
     try:
         for attempt in range(2):
@@ -353,7 +359,7 @@ async def audit(judge, message, view, schema, trace, timer):
                 raw = await request(judge, system, view, 420,
                                     retry_trace=trace if critical and not attempt else None,
                                     stage=timer.removesuffix("_ms"), window=window,
-                                    schema=wire)
+                                    schema=output)
                 if wire:
                     projected = wire.model_validate_json(raw).project()
                     return schema.model_validate(projected, context=view)
