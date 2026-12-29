@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import Field, StrictBool, StrictInt, TypeAdapter, ValidationError
 
 from . import acting, adjudication, answer_parts, episodes, perspective, planning, reactions, resolution, semantic, timing, working
+from . import event_scope
 from .contracts import Data, Proposal
 from .dialogue import check_pending
 from .memory.facts import Claim
@@ -28,12 +29,14 @@ delivery.move=speak，選填的 movement、task 放 delivery 內；其餘選填�
 appraisal、feeling 和 reliability 一律輸出整數，尤其 certainty 是 0 到 9 的整數。只有 confidence、strength 和 listen 強度用 0 到 1 的小數。
 輸出順序以這裡為準。listen 後先寫 route，再寫 delivery 的 speech、refs、move，之後才填表演和狀態。台詞一次把問題答全就停，別反問已知道的資料。
 舊記憶裡的相對日期屬於當時，不能挪到現在。回答只引用實際說出的部分。純告知或改變偏好就自然接住新資訊，不用回顧舊值。
+history_index 限定發言位置和事件種類。previous_last 是上次約會最後一次發言，last_turn 是上一句。選取同一時段和同類事件的證據，不能用別的話題代替。pending 或缺證據時坦白記不清，不推論事情沒發生。
 route 是審查路線，僅當下反應或接住新消息且不需舊資料填 present；查詢記憶或有提問用 evidence；需操作、更正、承諾、關係事件、身世、拒絕或不確定用 full。
 route=full 時 independent 必為 false。route 不授權動作或寫入。先寫自然簡短的完整回應，表情與語調僅在下方對應欄位填寫。
 單純查問既有記憶用 who=question、event=none、recall=true。event=room_recall/room_forgot/room_mistake 需要已介紹的房間物件目標。即使情緒變化很小也填寫後段。
-{"route":"present","delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},
+複合問題先分清所問的各個人、時段和屬性，每項用獨立短語直接回答，短語之間斷句。沒有依據的項目單獨表達不確定。感受和記憶不能互相替代。
+{"route":"present","delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},"hide":0,
 "who":"self","event":"none","select":[],
-"recall":false,"period":"current","action":"none","target":"","hide":0,
+"recall":false,"period":"current","action":"none","target":"",
 "independent":true,"confidence":0.97,"new_facts":[],
 "appraisal":{"relevance":0,"valence":0,"certainty":0,"agency":0,"coping":0,"intensity":0,"threat":0,"reserve":0},
 "feeling":{"joy":0,"anger":0,"sadness":0,"anxiety":0,"calmness":0,"persistence":0,"closeness":0,"relief":0},"reliability":0}
@@ -136,6 +139,9 @@ class Header(Data):
                 or set(vote.answers) != set(line.refs) or vote.period not in ("", self.period)
                 or self.period != "current" and not vote.period):
             return None
+        binding = event_scope.bind(book, source)
+        if binding and (binding.missing or not binding.accepts(line.refs)):
+            return None
         scope = resolution.EvidenceScope.resolve(book, text, self, vote, source)
         if (scope.clarify or scope.required != set(line.refs)
                 or adjudication.speech_issue(vote, line, self, scope.allowed)):
@@ -186,13 +192,33 @@ class Opening:
     closed: bool = False
     pending_vote: tuple | None = None
 
+    def prepare(self, row):
+        """Private synthesis may overlap the rest of the header, never playback."""
+        hide = row.get("hide")
+        if (self.closed or self.ticket or self.header or reactions.published()
+                or row.get("route") not in ("present", "evidence", "full")
+                or type(hide) is not int or not 0 <= hide <= 9):
+            return
+        try:
+            line = Delivery.model_validate(row.get("delivery"))
+        except ValidationError:
+            return
+        if (line.move != "speak" or not line.speech.strip() or len(line.speech) > 135
+                or not acting.safe_text(line.speech) or not set(line.refs) <= self.book.handles.keys()):
+            return
+        from .live import prefix
+        text = prefix(line.speech) if row["route"] == "full" else line.speech
+        self.ticket = self.core.preview.start(text, acting.direction_for_reserve(line, hide / 9))
+        if self.ticket:
+            self.trace["preview_start_ms"] = self.elapsed()
+
     def offer(self, row):
         if self.closed or reactions.published():
             return None
         self.header = Header.read(row)
         if self.header:
             line = self.header.delivery
-            self.ticket = self.core.preview.start(line.speech, self.direction())
+            self.ticket = self.core.preview.start(line.speech, self.direction(), reuse=self.ticket)
             self.trace["oral_draft_ms"] = self.elapsed()
             if self.pending_vote:
                 self.reviewed(*self.pending_vote)

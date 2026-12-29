@@ -170,6 +170,10 @@ class JointStream(ReviewStream):
             self.trace["route_ms"] = round((perf_counter() - self.started) * 1000, 2)
         if self.opening and isinstance(raw, dict) and perspective.SPEECH_FIELDS <= raw.keys():
             self.trace.setdefault("lead_ms", round((perf_counter() - self.started) * 1000, 2))
+            if not self.overlap or not self.overlap.ticket:
+                self.opening.prepare(row)
+                if self.overlap:
+                    self.overlap.ticket = self.opening.ticket
         # The scalar after the delivery object seals the oral projection.
         if (self.opening and not self.opening.header and isinstance(raw, dict)
                 and "independent" in row and self.opening.offer(row)):
