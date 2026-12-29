@@ -6,15 +6,16 @@ Only a validated full line can go to a speculative audio ticket.
 """
 import asyncio
 from dataclasses import dataclass
-from functools import lru_cache
 from time import perf_counter
 from types import SimpleNamespace
 from typing import Literal
 
 import httpx
-from pydantic import Field, PrivateAttr, StrictBool, create_model
+from pydantic import Field, PrivateAttr, StrictBool
 
 from . import acting, adjudication, answer_parts, episodes, oral, perspective, question_evidence, speech_scope, working
+from . import answer_wire
+from .answer_wire import Answer
 from .contracts import Data
 from .memory.anchors import locate
 from .model_request import RequestBudget, request
@@ -23,14 +24,18 @@ from .structured_output import live_format
 
 REVIEW = """
 你獨立檢查女友以寧的口語，只做判定。玩家原話中的我=玩家，草稿中的我=以寧、你=玩家。
-先判定 readonly：僅查詢舊事或此刻感受，無新事實、關係變動、操作、承諾、訂正、私密要求。只依原話，不依草稿決定。
-逐題輸出 items，每個 q 編號一次。text 抄完整的連續回答原文（可含多分句，不同題不能重疊），漏答留空。
-role 按草稿實際人稱填事實主人、事件陳述人或動作執行者 player/yining/other，玩家的親屬在草稿要屬於「你」，不可說成以寧的。當下感受者必為 yining，信任方向從以寧到玩家。
+intent 僅按玩家本輪意圖判定。即使舊事涉及情感、承諾或過去的更改，問已告知內容或目前感受仍填「只問舊事或感受」。提出新事實、新的關係變動、要求操作、訂正、承諾或隱私時填「需另審」。
+每個 q 各有固定欄位。text 抄完整的連續回答原文（可含多分句，不同題不能重疊），漏答留空。草稿已按題分開時必須逐字核對各題整句。
+subject 按草稿實際語義標明誰有這項屬性、經歷、陳述或執行動作，不能照填當前說話者。當初說過的話按原陳述人標註。親友、同學等都填第三人，並檢查屬於誰。以寧的當下感受才屬於「我（以寧）」，信任方向從以寧到玩家。
 status=memory 只准使用該題 allowed 內的編號，refs 列實際依據。逐項核實人物、屬性、值、時間及事件來源，不能把節錄補成經歷。回答需涵蓋問到的細節，不能以相關話題代替。
 status=feeling 只能回答此刻感受，依 state，不補造原因。status=unknown 僅限無直接證據且明確表示不確定，不能含猜測、否定前提、稱玩家沒說過。後兩者 refs=[]。
 缺答、答非所問、人稱混淆、話語無據、杜撰背景、願望冒充事實、錯時段、承諾行動都填 reject。
 standalone 只在 text 單獨說出意思不變、主詞明確、語氣完整且無額外斷言時 true。
 whole 只在整句答全、相互一致、沒夾帶其他斷言、符合角色、可直接說出口時 true。全句有錯也要保留正確分項。
+"""
+ALTERNATIVE = """
+先獨立完成原句判定。只針對錯誤或漏答，將一個能單獨說出的新答句及引用放在該題 alternative，另交獨立審查。原句正確就填空字串和 []。
+不得把補答放入原句判定。補答只用該題允許的記錄，正確轉換人稱，無法回答時坦白不確定，當下感受照 state。使用自然口語，不反問，不加情節。
 """
 REPAIR = """
 你是以寧，對戀人說話。只回答 question_evidence 中列出的問題。每個 q 一句能獨立說出的口語短句，不加旁白。
@@ -40,16 +45,12 @@ REPAIR = """
 """
 
 
-class Answer(Data):
-    text: str = Field(max_length=135)
-    refs: list[str] = Field(max_length=6)
-
-
 class Phrase(Answer):
     q: str = Field(max_length=4)
 
 
 class Item(Phrase):
+    alternative: Answer | None = None
     role: Literal["player", "yining", "other", "unknown"]
     status: Literal["memory", "feeling", "unknown", "reject"]
     standalone: StrictBool
@@ -70,6 +71,7 @@ class Checked:
     plan: question_evidence.QuestionEvidence
     items: tuple[Item | None, ...]
     whole: bool
+    alternatives: tuple[Answer | None, ...] = ()
 
     def trace(self, trace):
         trace["answer_items"] = [item.status if item else "rejected" for item in self.items]
@@ -165,7 +167,9 @@ def evaluate(plan, data, vote, line):
     audit = Audit(roles="aligned", grounded="memory" if refs else "unknown",
                   speech="ok" if whole else "missing", independent=whole, personal="current",
                   answers=refs if whole else [], answer_spans=spans if whole else [], life=[])
-    audit._checked = Checked(plan, tuple(items), whole)
+    suggested = {v.q: v.alternative for v in vote.items}
+    audit._checked = Checked(plan, tuple(items), whole,
+                             tuple(suggested.get(f"q{i}") for i in range(len(items))))
     return audit
 
 
@@ -176,23 +180,14 @@ def _context(plan, view):
     return data
 
 
-@lru_cache(maxsize=6)
-def _fix_schema(size):
-    """The decoder must produce one field for every outstanding question."""
-    if not 1 <= size <= 6:
-        raise ValueError("question_count")
-    return create_model(f"AnswerSet{size}", __base__=Data,
-                        **{f"q{i}": (Answer, ...) for i in range(size)})
-
-
 async def _ask(model, prompt, data, schema, stage):
-    wire = _fix_schema(len(data["question_evidence"])) if schema is Fix else schema
-    raw = await request(model, episodes.BOUNDARY + prompt, data, 620, stage=stage,
+    size = len(data["question_evidence"])
+    propose = schema is Vote and isinstance(data["以寧草稿"], str)
+    wire = answer_wire.shape(size, check=schema is Vote, alternatives=propose)
+    instruction = episodes.BOUNDARY + prompt + (ALTERNATIVE if propose else "")
+    raw = await request(model, instruction, data, 360 + size * 130, stage=stage,
                         schema=wire, window=RequestBudget(model, attempts=1))
-    result = wire.model_validate_json(raw)
-    if schema is Fix:
-        return Fix(items=[Phrase(q=q, **p) for q, p in result.model_dump().items()])
-    return result
+    return schema.model_validate(answer_wire.project(wire.model_validate_json(raw), size))
 
 
 async def review(judge, plan, view, trace):
@@ -205,6 +200,10 @@ async def review(judge, plan, view, trace):
         result = evaluate(plan, data, vote, line)
         if result:
             result._checked.trace(trace)
+            trace["initial_items"] = list(trace["answer_items"])
+            trace["item_alternatives"] = sum(bool(a and a.text) for a in result._checked.alternatives)
+        else:
+            trace["requires_full_review"] = True
         return result
     except ValueError:
         trace["item_contract_invalid"] = True
@@ -235,7 +234,14 @@ async def recover(model, judge, view, checked, missing):
     subset = question_evidence.QuestionEvidence(tuple(checked.plan.parts[i] for i in missing))
     data = _context(subset, view)
     data["玩家原話"] = [part.span for part in subset.parts]
-    draft = await _ask(model, REPAIR, data, Fix, "part_repair")
+    suggestions = [checked.alternatives[i] for i in missing] if checked.alternatives else []
+    if suggestions and all(p and p.text.strip() and acting.safe_text(p.text)
+                           and set(p.refs) <= part.allowed for p, part in zip(suggestions, subset.parts)):
+        # The proposed repair has no authority. A fresh reader below sees
+        # neither the original draft nor its critic's conclusions or refs.
+        draft = Fix(items=[Phrase(q=f"q{i}", **p.model_dump()) for i, p in enumerate(suggestions)])
+    else:
+        draft = await _ask(model, REPAIR, data, Fix, "part_repair")
     if {item.q for item in draft.items} != set(subset.hints()) or len(draft.items) != len(missing):
         return {}
     # Hide proposed ids from the reviewer. Require an exact actor/critic
@@ -263,7 +269,8 @@ async def recover(model, judge, view, checked, missing):
 def _split(checked, line):
     # Never cut a free-form sentence at an arbitrary model-selected word.
     # Only complete, independently speakable clauses can survive isolation.
-    units = set(answer_parts.indexed_answers(line.speech).values())
+    bounds = list(dict(answer_parts.coordinates(line.speech)).values())
+    units = {line.speech[left:right] for left, _ in bounds for _, right in bounds if left < right}
     keep = {i: p for i, p in enumerate(checked.items)
             if p and p.standalone and p.text.strip(" ，。！？；,.;!?") in units
             and set(p.refs) <= set(line.refs)}

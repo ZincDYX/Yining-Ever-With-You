@@ -106,7 +106,7 @@ IMMEDIATE = """
 {"scope":"present","roles":"aligned","supported":true,"complete":true,"independent":true,"holders":[]}
 先看玩家原話。純當下反應或閒聊 scope=present，直接告知新的日常事實或喜好用 disclosure。
 提問、查詢回憶、關係事件、要求動作、改動資料、承諾、拒絕授權、私密事項或含糊時 scope=other。
-檢查整段話，角色或行為人顛倒用 roles=swapped。未回應重點或重複敷衍用 complete=false。
+檢查整段話，角色或行為人顛倒用 roles=swapped。未回應重點或重複敷衍用 complete=false。單純分享新消息時，切題的情緒反應或接續追問就算完整，不必複述玩家所有分句。
 原話中的我屬於玩家，草稿中的我屬於以寧。轉述親友、物品及歸屬必須保持同一主人，換成說話者自己的親友也算 swapped。
 holders 只列兩邊都提到的同一人或物，source 和 reply 各逐字摘出含所有格的完整稱呼。不要改正草稿、不要單摘代詞。省略了稱呼、純情緒、直接引語不列。
 只允許此刻的感受及對新消息的反應。夾帶生活史、來歷、過去的事、無據的猜測、記憶保證、聲稱行動或違背角色都用 supported=false。

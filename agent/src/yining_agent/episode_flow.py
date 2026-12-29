@@ -1593,9 +1593,10 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                     # succeeds. Start it when the actor stream closes, never
                     # behind the oral vote. Share it with the format fallback.
                     ensure_blind()
+            required = first and (read.facts or read.event != "none" or read.action != "none")
             if (joint and review.standalone and review.line and review.task is None
-                    and not (first and first.immediate and not first.opening.closed)
-                    and observer and not observer.done()):
+                    and (required or not (first and first.immediate and not first.opening.closed)
+                         and observer and not observer.done())):
                 # A standalone speech vote cannot also authorize input.
                 # The validated input projection does not depend on scope.
                 review.start_validated(read)
