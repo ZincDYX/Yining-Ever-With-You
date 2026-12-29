@@ -50,6 +50,7 @@ def migrate(store):
             profile TEXT PRIMARY KEY, day INTEGER, phase TEXT, ending TEXT)""")
         if "date_number" not in {r[1] for r in db.execute("PRAGMA table_info(turns)")}:
             db.execute("ALTER TABLE turns ADD COLUMN date_number INTEGER NOT NULL DEFAULT 0")
+        db.execute("CREATE INDEX IF NOT EXISTS turns_visit ON turns(profile,date_number)")
         db.execute("""CREATE TABLE IF NOT EXISTS steps (
             profile TEXT, turn TEXT, step INTEGER, action TEXT, state TEXT,
             revision INTEGER, receipt TEXT, event TEXT, receipt_digest TEXT,

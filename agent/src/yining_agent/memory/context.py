@@ -5,6 +5,7 @@ from itertools import zip_longest
 from math import log
 
 from .. import agenda, attribution
+from ..event_scope import EventHistory
 from .anchors import folded
 from .facts import EXPERIENCE, PROPOSAL, family_role, identity, owner_key, property_of
 from .ledger import at, timelines, valid_ids
@@ -48,6 +49,7 @@ class Directory:
     evidence: dict
     goals: dict
     day: int
+    event_history: EventHistory | None = None
 
     def eligible(self, period, day):
         if period == "day" and not 1 <= day <= self.day:

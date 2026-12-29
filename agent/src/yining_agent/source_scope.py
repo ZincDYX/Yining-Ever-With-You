@@ -6,6 +6,7 @@ from pydantic import Field, PrivateAttr, ValidationInfo, field_validator, model_
 
 from . import answer_parts
 from .contracts import Data
+from .event_scope import EVENT_INSTRUCTION, EventDomain, EventWindow
 from .memory.anchors import folded, locate
 from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence, original_pair
 from .memory.facts import family_role, owner_key, property_of, recall_owner
@@ -15,7 +16,7 @@ from .memory.proofs import source_units
 PROMPT = """
 你正在讀玩家對沈以寧說的一句話，這是一對一的對話，第二人稱通常指沈以寧本人，引述時才按引述裡的角色判斷。只判斷 player，不猜答案。只輸出下列 JSON。
 topic 如有只用於理解追問在談哪個話題。延續當下關係或感受的追問屬 other，不是個人傳記。topic 絕不可用於填入引文、歸屬、授權、問題的前提或新事實，全部只從 player 取。
-{"owner":"unclear","owner_words":"","subjects":[],"presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":"","questions":[]}
+{"owner":"unclear","owner_words":"","subjects":[],"presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":"","questions":[],"event_domain":"any","event_window":"any"}
 question 與 owner 分開。若問以寧自己的過去、個人習慣或人物經歷（含問題中預設的經歷）填 biography；問眼前物件的來歷或準備經過填 prop。玩家自身、兩人互動、現在感受、想像及其他都填 other。
 premise 僅用於 biography。若問法預先假設了以寧的某件往事，填這段前提的連續原文，否則留空。
 owner 只判斷被詢問或用來挑選物品的資料歸屬。owner_words 抄出所有者的最短原文，不是聽者或代為操作的人。
@@ -28,7 +29,7 @@ presentation 單獨判斷玩家是否授權當場操作。request_display 僅表
 explicit_veto 僅限明說不要動手、撤回、否定或只要口頭回答，必須在 veto_words 抄出拒絕或限制的原文。它優先於前文。其餘一律 unspecified 且 veto_words 留空。
 disclosures 列出直接陳述可持續保存的具體資料的分句編號，包括多人各自的生活經歷、已發生的進展、作品、習慣、物品或屬性與更正。雙方的關係事件另有紀錄，不把同一事件再拆成普通個人資料。
 只列實際含有屬性值或具體經歷的分句，不列鋪墊、條件、原因或補述。用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受、關係事件、致歉都填 []。沒有要問的事必須填 questions=[]，不用 null。
-""" + CONTINUATION_PROMPT + answer_parts.EXTRACT + """
+""" + CONTINUATION_PROMPT + answer_parts.EXTRACT + EVENT_INSTRUCTION + """
 先以 player 自己的視角確認所有者。第一人稱是玩家，topic 裡的以寧說話不改變本輪人稱。比較同一人的新舊資料屬 memory。
 格式檢查：頂層 question 僅 other、prop、biography。questions 各項第一欄僅 memory、feeling、setting、other。
 disclosures 是 source_units 的字串鍵陣列，沒有陳述就填 []。不要把 questions 的二元組放在 disclosures 裡。
@@ -38,7 +39,7 @@ disclosures 是 source_units 的字串鍵陣列，沒有陳述就填 []。不要
 QUESTION_ONLY = """
 請獨立辨認本輪 player 的口頭問題。只輸出 JSON，必填 questions。每一項都要有原文依據。
 額外的 question 僅在問以寧的身分或個人經歷時填 biography，問物件來歷填 prop。其餘省略。沒有要拆的問題時 questions=[]。
-""" + answer_parts.EXTRACT
+""" + answer_parts.EXTRACT + EVENT_INSTRUCTION
 
 
 def recall_subject(row):
@@ -143,6 +144,8 @@ def _shared_question(fields, text):
 class QuestionScope(Data):
     question: Literal["other", "biography", "prop"] = "other"
     questions: list[answer_parts.Part] = Field(max_length=6)
+    event_domain: EventDomain = "any"
+    event_window: EventWindow = "any"
 
     @model_validator(mode="before")
     @classmethod
@@ -212,7 +215,8 @@ class SourceScope(QuestionScope):
     @classmethod
     def voice_only(cls, reading):
         return cls(owner="unclear", presentation="voice",
-                   question=reading.question, questions=reading.questions)
+                   question=reading.question, questions=reading.questions,
+                   event_domain=reading.event_domain, event_window=reading.event_window)
 
     @field_validator("disclosures", mode="before")
     @classmethod

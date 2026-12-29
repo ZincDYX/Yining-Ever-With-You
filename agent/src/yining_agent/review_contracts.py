@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import Field, StrictBool
 
 from .contracts import Data
+from .event_scope import EventDomain, EventWindow
 
 
 class ImmediateVote(Data):
@@ -41,6 +42,8 @@ class SourceWire(Data):
     premise: str
     questions: list[SourceQuestion] = Field(max_length=6)
     continuations: list[SourceLink] = Field(max_length=1)
+    event_domain: EventDomain = "any"
+    event_window: EventWindow = "any"
 
     def project(self):
         data = self.model_dump()
@@ -53,6 +56,7 @@ SOURCE_FORMAT = """
 本端使用固定 JSON schema，語義和證據要求不變。無內容時字串填空字串，陣列填 []。
 questions 每一項改寫為 {"kind":"memory","span":"u0"}，原本的類別和分句編號或連續原文各佔一欄。
 continuations 的每一項使用 {"lead":"u0","detail":"u1","subject":"我"}，沒有合法關係用 []。
+event_domain 與 event_window 各只填一個分類，不填記憶編號。
 """
 
 

@@ -1,7 +1,7 @@
 """Freeze what can support a reply before revising its wording or choosing a prop."""
 from dataclasses import dataclass
 
-from . import recall
+from . import event_scope, recall
 from .contracts import Intent
 from .memory import MemoryRecord
 from .memory.anchors import folded, locate
@@ -266,6 +266,11 @@ class EvidenceScope:
     @classmethod
     def resolve(cls, book, text, read, review, source=None):
         timed = book.eligible(read.period, read.day)
+        binding = event_scope.bind(book, source)
+        outside = set()
+        if binding:
+            outside = timed.keys() - binding.allowed
+            timed = {k: row for k, row in timed.items() if k in binding.allowed}
         agreed = (set(read.select) & set(review.answers) & timed.keys()
                   if review and read.recall else set())
         people = cls.named_people(timed, agreed, source, text, review, read)
@@ -296,7 +301,7 @@ class EvidenceScope:
                 allowed[key] = book.evidence[key]
         selected = (set(read.select) | set(review.answers if review else [])) & timed.keys()
         clarify = bool(agreed & blocked or read.recall and selected and selected <= blocked)
-        return cls(allowed, frozenset(agreed - blocked), frozenset(blocked), clarify)
+        return cls(allowed, frozenset(agreed - blocked), frozenset(blocked | outside), clarify)
 
     def bind(self, line, review):
         """Discard only demonstrably unused extra citations. Never add a missing one."""
