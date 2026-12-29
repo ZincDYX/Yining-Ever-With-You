@@ -30,6 +30,8 @@ class Job:
     attempts: int
     token: str = field(repr=False)
     remaining: tuple[str, ...] | None = None
+    rejected: tuple[str, ...] = ()
+    require_owner: bool = False
 
 
 def purge(db: Connection, profile: str | None = None, *, keep: str = "") -> None:
@@ -88,15 +90,25 @@ def _unmapped_veto(trace):
                for key in ("claims", "initial_claims", "supplement_status"))
 
 
+def _incomplete(trace):
+    return bool(trace.get("incomplete_bindings")) or any(
+        "unbound" in (trace.get(key) or ()) for key in ("claims", "initial_claims", "supplement_status"))
+
+
 def restrict_pending(db: Connection, req, trace) -> bool:
     """Narrow recovery rights before closing the turn in this transaction."""
     from .proofs import source_units
 
-    rejected = trace.get("rejected_units")
-    if not rejected:
-        return not _unmapped_veto(trace)
+    rejected = trace.get("rejected_units") or []
+    gaps = trace.get("incomplete_bindings") or []
+    if not rejected and not gaps and _unmapped_veto(trace):
+        return False
+    # Even if every clause remains eligible, save a non-null checkpoint
+    # when proof was missing. An empty extraction cannot erase this source.
+    if not rejected and not _incomplete(trace):
+        return True
     units = source_units(req.input.text)
-    if not set(rejected).issubset(units):
+    if not set(rejected).union(gaps).issubset(units):
         return False
     keep = [u for u in units if u not in rejected]
     if not keep:
@@ -123,6 +135,19 @@ def _remaining(value, trace):
     if not isinstance(items, list) or not all(isinstance(u, str) for u in items):
         return ()
     return tuple(items)
+
+
+def _limits(trace):
+    """Only use stored denials to shrink authority, never to grant a citation."""
+    try:
+        data = json.loads(trace) if trace else {}
+        denied = data.get("rejected_units", [])
+        require_owner = _incomplete(data)
+    except (ValueError, TypeError, AttributeError):
+        return None, False
+    if not isinstance(denied, list) or not all(isinstance(k, str) for k in denied):
+        return None, False
+    return tuple(denied), require_owner
 
 
 def claim(db: Connection, now: datetime, *, profile: str | None = None, turn_id: str | None = None,
@@ -152,9 +177,13 @@ def claim(db: Connection, now: datetime, *, profile: str | None = None, turn_id:
     db.execute("""UPDATE mem_input_journal SET token=?,available=?,attempts=attempts+1
                   WHERE profile_id=? AND turn_id=?""",
                (token, now.timestamp() + lease_seconds, row["profile_id"], row["turn_id"]))
+    remaining = _remaining(row["remaining"], row["trace"])
+    rejected, require_owner = _limits(row["trace"])
+    if rejected is None or rejected and set(rejected).intersection(remaining or ()):
+        remaining = ()
     return Job(row["profile_id"], row["session_id"], row["turn_id"], row["date_number"],
                row["text"], row["source"], datetime.fromtimestamp(row["created"], timezone.utc),
-               row["attempts"] + 1, token, _remaining(row["remaining"], row["trace"]))
+               row["attempts"] + 1, token, remaining, rejected or (), require_owner)
 
 
 def _lease(job, now):

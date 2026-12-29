@@ -14,7 +14,7 @@ from pydantic import Field, StrictBool, ValidationError
 
 from . import acting, episodes, semantic, timing
 from .contracts import Data, RULES
-from .memory import journal, ledger
+from .memory import journal, ledger, recovery
 from .memory.anchors import folded, locate
 from .memory.facts import Claim, owner_key
 from .memory.proofs import source_units
@@ -32,6 +32,9 @@ EXTRACT = """
 完整具體的已發生經歷用 experience，連續描述同一次經歷的每個分句放在同一組 units，保留數量、時間、顏色等細節。
 subject 必須是主語原文，value 是原文中的簡短連續主題（2..24字），不可刪字或概括。attribute 是穩定的屬性名。
 逐一檢查分句編號，同一屬性出現在不同人物身上也要分開列項，不可只保留第一人。
+source_units 是尚未處理的分句。player 中的其餘內容僅用作上下文，禁止重提已處理的人或值。
+若有 event_leads，鍵為尚未處理的後句，值為已確認的前句編號。只有後句確實省略了同一主語、
+是同一已發生事件的細節時才可列 units=[前句編號,後句編號]，value 必須摘自後句。不可跨事件或另加屬性。
 每項保留完整主語（含所屬關係）與值。domain 只用 experience/attribute/drink/music/book。
 只回 JSON {"items":[{"units":["u0"],"subject":"原文","attribute":"屬性","value":"原文","domain":"attribute"}]}。無項則空陣列。
 """
@@ -43,7 +46,10 @@ CHECK = """
 只用下列類別：relationship（牽涉伴侶、雙方關係或約定的行為與披露，即使是過去發生的事）、
 revision（更正、變更或短期選擇）、experience（與雙方關係無關的個人經歷）、
 attribute（首次告知的穩定屬性或偏好）、other（其餘或有疑義）。先檢查前兩類。
-用 items 裡的原編號逐項回 JSON {"votes":{"f0":{"kind":"other","supported":false}}}。不輸出解釋。
+請從 player 原話獨立摘出每項主語 subject，保留人物的完整稱呼。若引用 event_leads，必須確認是同一主語
+同一已發生事件的補充細節，另以 lead 回覆前句編號。換人、換事件或獨立資訊一律拒絕。
+用 items 裡的原編號逐項回 JSON {"votes":{"f0":{"kind":"attribute","supported":true,"subject":"主人原文"}}}。
+無法核實用 {"kind":"other","supported":false}。不輸出解釋。
 """
 
 
@@ -95,6 +101,8 @@ class Extraction(Data):
 class Vote(Data):
     kind: Literal["relationship", "revision", "experience", "attribute", "other"]
     supported: StrictBool
+    subject: str | None = Field(default=None, min_length=1, max_length=40)
+    lead: str | None = None
 
     def permits(self, item):
         expected = "experience" if item.domain == "experience" else "attribute"
@@ -112,15 +120,29 @@ def remember_veto(trace, text, read, verdict):
     bound = verdict.bind_claims(read.facts, text)
     units = source_units(text)
     excluded = set(trace.get("rejected_units", ()))
+    incomplete = set(trace.get("incomplete_bindings", ()))
     for index, claim in enumerate(read.facts):
         if index in bound.approved:
             continue
-        # Repeated values may have several plausible owners. A dropped or
-        # paraphrased literal cannot identify even one permitted subrange.
+        # A shared value can be cited by different speakers. Narrow a veto
+        # only when an explicit source reference and a unique owner agree.
         matches = {u for u, part in units.items() if locate(claim.value, part)}
+        local = recovery.local_units(units, claim.subject, claim.value)
+        if len(local) == 1 and bound.citations.get(str(index)) == local[0]:
+            matches = set(local)
+        if (index in verdict.approved and claim.operation == "add" and not claim.previous
+                and claim.domain != "proposal" and index not in verdict.retractions
+                and str(index) not in verdict.temporary and matches):
+            # The reader explicitly voted yes, but the proof layer could not
+            # resolve its coordinates. This permits a NEW independent check
+            # of this source, not admission of the missing or malformed proof.
+            incomplete.update(matches)
+            continue
         excluded.update(matches or units)
     if excluded:
         trace["rejected_units"] = [u for u in units if u in excluded]
+    if incomplete:
+        trace["incomplete_bindings"] = [u for u in units if u in incomplete and u not in excluded]
 
 
 def needs_review(trace, decision):
@@ -148,7 +170,7 @@ def _slot(fact):
             or folded(normalize(fact.attribute)))
 
 
-def _judge(indexed, votes):
+def _judge(indexed, votes, extensions, *, require_owner=False):
     """Resolve independent grants. Absence is never approval or a reason to reroll a veto."""
     candidates = []
     settled = set()
@@ -167,7 +189,10 @@ def _judge(indexed, votes):
         # blocks this unit if the judge added a field or omitted a flag.
         veto = isinstance(raw, dict) and (raw.get("supported") is False
                                           or raw.get("kind") in ("relationship", "revision", "other"))
-        if veto or vote is not None and not vote.permits(item):
+        anchor = extensions.get(key)
+        if veto or vote is not None and (
+                not vote.permits(item) or vote.subject and vote.subject != fact.subject
+                or vote.lead and (not anchor or vote.lead != anchor.lead)):
             settled.update(item.units)
             denied.update(item.units)
             continue
@@ -175,11 +200,13 @@ def _judge(indexed, votes):
             # An unknown ID could indicate a shifted index convention.
             # Never silently attach those approvals to different people.
             continue
+        if vote and ((anchor and not vote.lead) or ((anchor or require_owner) and not vote.subject)):
+            vote = None
         if vote is not None:
             settled.update(item.units)
         # Count unresolved alternatives too. A missing vote must not break a
         # tie between conflicting owners or values in the current batch.
-        candidates.append((item, fact, vote))
+        candidates.append((item, fact, vote, anchor))
         slot = _slot(fact)
         if slot in slots:
             collisions.add(slot)
@@ -187,17 +214,19 @@ def _judge(indexed, votes):
         for unit in item.units:
             owners.setdefault(unit, set()).add(slot[0])
     facts = []
-    for item, fact, vote in candidates:
+    for item, fact, vote, anchor in candidates:
         if _slot(fact) in collisions or any(u in denied or len(owners[u]) > 1 for u in item.units):
             settled.update(item.units)
         elif vote is not None:
-            facts.append(fact)
-    return tuple(facts), settled
+            facts.append((fact, (anchor.detail,) if anchor else tuple(item.units), anchor))
+    return facts, settled
 
 
 class Findings(NamedTuple):
     facts: tuple[ledger.Assertion, ...] = ()
     remaining: tuple[str, ...] = ()
+    citations: tuple[tuple[str, ...], ...] = ()
+    anchors: tuple[recovery.Anchor | None, ...] = ()
 
 
 class ForegroundBusy(Exception):
@@ -231,9 +260,16 @@ async def verify(core, job, busy) -> Findings:
     eligible = {u: part for u, part in units.items()
                 if (job.remaining is None or u in job.remaining)
                 and not (text.count(part) == 1 and any(part in q for q in questions))}
+    with core.store.transaction() as db:
+        if not core.review_enabled or not journal.current(db, job, core.store.now()):
+            return Findings()
+        rows = core.store.turn_records(db, job.profile_id, job.session_id, job.turn_id)
+        eligible, anchors = recovery.partition(rows, job, units, eligible)
     if not eligible:
         return Findings()
     view = dict(player=text, source_units=eligible)
+    if anchors:
+        view["event_leads"] = {u: a.lead for u, a in anchors.items()}
     model = core.provider
     judge = model.reviewer or model
     # Exactly one attempt per stage. Retry transport via the durable lease,
@@ -241,9 +277,10 @@ async def verify(core, job, busy) -> Findings:
     raw = await request(model, episodes.BOUNDARY + EXTRACT, view, 460,
                         stage="fact_repair", window=RequestBudget(model, attempts=1))
     items = Extraction.model_validate_json(raw).items
-    if not items and job.remaining is None:
+    if not items and job.remaining is None and not rows:
         return Findings()
     proposed = []
+    extensions = {}
     for candidate in items:
         try:
             item = Item.model_validate(candidate)
@@ -251,8 +288,16 @@ async def verify(core, job, busy) -> Findings:
             continue
         # Bind against the original positions so a skipped or rejected unit
         # can never be spliced into an apparently contiguous quotation.
-        if set(item.units) <= eligible.keys() and (bound := item.bind(text, units)):
-            proposed.append((item, bound))
+        anchor = recovery.extension(item, anchors)
+        if not anchor and not set(item.units) <= eligible.keys():
+            continue
+        if not (bound := item.bind(text, units)):
+            continue
+        if anchor:
+            if bound.literal not in eligible[anchor.detail] or bound.literal in anchor.excerpt:
+                continue
+            extensions[f"f{len(proposed)}"] = anchor
+        proposed.append((item, bound))
     if not proposed:
         return Findings(remaining=tuple(eligible))
     await _wait_for_idle(busy)
@@ -267,8 +312,9 @@ async def verify(core, job, busy) -> Findings:
     raw = await request(judge, episodes.BOUNDARY + CHECK, dict(view, items=candidates),
                         340, stage="binding_review", window=RequestBudget(judge, attempts=1))
     votes = Review.model_validate_json(raw).votes
-    facts, settled = _judge(indexed, votes)
-    return Findings(facts, tuple(u for u in eligible if u not in settled))
+    grants, settled = _judge(indexed, votes, extensions, require_owner=job.require_owner)
+    return Findings(tuple(f for f, _, _ in grants), tuple(u for u in eligible if u not in settled),
+                    tuple(c for _, c, _ in grants), tuple(a for _, _, a in grants))
 
 
 def _record(db, job, status, metrics, *, returned=False):
@@ -277,7 +323,7 @@ def _record(db, job, status, metrics, *, returned=False):
     db.execute("""UPDATE turns SET trace=json_set(trace,'$.input_pending',json(?),
                   '$.background_calls',coalesce(json_extract(trace,'$.background_calls'),0)+?,
                   '$.background_review',json(?)) WHERE profile=? AND turn=? AND session=? AND trace IS NOT NULL""",
-               ("false" if status == "checked" else "true", calls,
+               ("false" if status in ("checked", "blocked") else "true", calls,
                 json.dumps(dict(status=status, attempts=job.attempts - int(returned), **metrics)),
                 job.profile_id, job.turn_id, job.session_id))
 
@@ -288,16 +334,32 @@ def apply(core, job, findings: Findings, metrics):
             journal.purge(db)
             return
         now = core.store.now()
-        if findings.remaining:
-            # Shrink the lease scope in the same transaction as its writes.
-            # Transport failures on later attempts must preserve this scope.
-            if not journal.retry(db, job, now, suspend=job.attempts >= 3, remaining=findings.remaining):
-                return
-        elif not journal.consume(db, job, now):
+        if not journal.current(db, job, now):
             return
-        codes = [ledger.apply_deferred(core.store, db, job, fact) for fact in findings.facts]
-        status = "partial" if findings.remaining else "checked"
-        _record(db, job, status, dict(metrics, writes=codes, unreviewed_units=len(findings.remaining)))
+        pending = set(findings.remaining)
+        codes = []
+        for i, fact in enumerate(findings.facts):
+            anchor = findings.anchors[i] if findings.anchors else None
+            if anchor and not anchor.current(core.store.turn_records(db, job.profile_id, job.session_id, job.turn_id)):
+                codes.append("STALE")
+                continue
+            code = ledger.apply_deferred(core.store, db, job, fact)
+            codes.append(code)
+            if code == "CLARIFY" and findings.citations and not (fact.category or fact.note_domain):
+                # An ambiguous owner or open attribute was not written. Never
+                # retry a canonical slot conflict as an unrelated property.
+                pending.update(findings.citations[i])
+        # Preserve unresolved coordinates, including ledger refusals, in the
+        # same write transaction. A failed lease transition rolls back writes.
+        if pending:
+            remaining = tuple(u for u in source_units(job.text) if u in pending)
+            committed = journal.retry(db, job, now, suspend=job.attempts >= 3, remaining=remaining)
+        else:
+            committed = journal.consume(db, job, now)
+        if not committed:
+            raise RuntimeError("lost_review_lease")
+        status = "partial" if pending else ("blocked" if {"CLARIFY", "STALE"}.intersection(codes) else "checked")
+        _record(db, job, status, dict(metrics, writes=codes, unreviewed_units=len(pending)))
 
 
 def _pause(provider, exc):
