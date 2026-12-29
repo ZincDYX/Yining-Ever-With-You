@@ -117,7 +117,10 @@ async def _progressive(review, pieces, seconds, *, max_gap=2.5):
 
     task = asyncio.create_task(review.consume(observed()))
     try:
-        done, _ = await asyncio.wait((task, first), timeout=seconds * .55,
+        # A quiet queue is not a broken connection. Keep the original
+        # request until the shared deadline, even when other stages have
+        # already completed. Real transport failures still surface via task.
+        done, _ = await asyncio.wait((task, first), timeout=seconds,
                                      return_when=asyncio.FIRST_COMPLETED)
         if not done:
             raise asyncio.TimeoutError

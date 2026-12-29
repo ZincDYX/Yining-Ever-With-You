@@ -184,3 +184,32 @@ def test_independent_critic_sees_the_need_to_resolve_time_but_no_proposed_period
     monkeypatch.setattr(episode_flow, "audit", inspect)
     view = {"evidence": {"e0": {"status": status}}, "scene": {"objects": []}, "character": {}}
     assert episode_flow.review_reply(None, view, (), {}) == "verified"
+
+
+@pytest.mark.parametrize("stage", ["interpretation", "response"])
+@pytest.mark.parametrize("slow", [False, True])
+def test_queued_stream_gets_one_request_within_the_existing_deadline(stage, slow):
+    model = ChatProvider("http://127.0.0.1/v1", "fixture", output="live")
+    model.budget = .8
+    starts, closes, trace = [], [], {}
+
+    async def generate(job):
+        starts.append(True)
+        try:
+            # A slow but live queue can answer after the previous early
+            # cutoff. A genuinely hung queue must still close on deadline.
+            await asyncio.sleep(5. if slow else .55)
+            yield '{"a":1}'
+        finally:
+            closes.append(True)
+
+    model.events = generate
+    check = ReviewStream({"missing"}, None)
+    task = episode_flow.request(model, "read", {}, 100, check, retry_trace=trace, stage=stage)
+    if slow:
+        with pytest.raises(asyncio.TimeoutError):
+            asyncio.run(task)
+    else:
+        assert json.loads(asyncio.run(task)) == {"a": 1}
+    assert starts == closes == [True]
+    assert stage + "_timeout_retry" not in trace
