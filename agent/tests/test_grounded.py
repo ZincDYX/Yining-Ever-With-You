@@ -17,12 +17,13 @@ def turn(speech, *, kind="now", refs=(), facts=(), affect=None):
 def script(model, answers, checks):
     model.live_format = "json_schema"
     logs = []
+    pending = answers[0] if answers else None
 
     async def stream(job):
         name = job["response_format"]["json_schema"]["name"]
         logs.append((name, json.loads(job["messages"][-1]["content"])))
         assert name == "Turn"
-        raw = json.dumps(answers.pop(0), ensure_ascii=False)
+        raw = json.dumps({"line": answers.pop(0)["line"]}, ensure_ascii=False)
         for start in range(0, len(raw), 5):
             yield raw[start:start + 5]
             await asyncio.sleep(0)
@@ -30,6 +31,9 @@ def script(model, answers, checks):
     async def complete(job):
         name = job["response_format"]["json_schema"]["name"]
         logs.append((name, json.loads(job["messages"][-1]["content"])))
+        if name == "Observations":
+            assert "character" not in logs[-1][1] and "line" not in logs[-1][1]
+            return json.dumps({"facts": pending["facts"], "affect": pending["affect"]})
         if name == "Line":
             return json.dumps(answers.pop(0)["line"])
         assert name == "Review"
@@ -57,7 +61,8 @@ def test_reopen_and_recall(tmp_path):
         logs = script(m, [turn("欸，好想聽你彈一首。", facts=[FACT])], ["ok"])
         tr, frames, _ = ask(c, m, TEXT)
         assert not tr["error"] and tr["input_receipt"]["written"] == 1
-        assert [l[0] for l in logs] == ["Turn", "Review"]
+        assert sum(kind == "Observations" for kind, _ in logs) == 1
+        assert [kind for kind, _ in logs if kind != "Observations"] == ["Turn", "Review"]
         assert frames[-1]["speech_before"] == "欸，好想聽你彈一首。"
         command(c, 1, "end")
     with app(path, day=2) as (c, m):
@@ -65,7 +70,7 @@ def test_reopen_and_recall(tmp_path):
         tr, frames, _ = ask(c, m, "我上次跟你說我擅長什麼？", day=2)
         assert not tr["error"] and len(tr["retrieved"]) == 1
         assert tr["approved_kind"] == "memory" and tr["approved_citations"] == 1
-        assert logs[0][1]["memory"]["e0"] == logs[1][1]["evidence"]["e0"]
+        assert dict(logs)["Turn"]["memory"]["e0"] == dict(logs)["Review"]["evidence"]["e0"]
         assert frames[-1]["memory_refs"] == tr["retrieved"]
 
 
@@ -75,7 +80,8 @@ def test_veto_does_not_erase_input_or_grant_replacement_write():
                       ["unsupported", "unsupported"])
         tr, _, _ = ask(c, m, TEXT)
         assert tr["error"] and tr["input_receipt"]["written"] == 1
-        assert [l[0] for l in logs] == ["Turn", "Review", "Line", "Review"]
+        assert sum(kind == "Observations" for kind, _ in logs) == 1
+        assert [kind for kind, _ in logs if kind != "Observations"] == ["Turn", "Review", "Line", "Review"]
         assert len([r for r in memories(c) if r["kind"] == "note"]) == 1
 
 
@@ -85,7 +91,8 @@ def test_no_recall_without_an_existing_ledger_entry():
                           turn("你能再告訴我嗎？", kind="uncertain")], ["ok"])
         tr, frames, _ = ask(c, m, "你記得我最喜歡什麼色彩嗎？")
         assert frames[-1]["speech_before"] == "你能再告訴我嗎？"
-        assert [l[0] for l in logs] == ["Turn", "Line", "Review"]
+        assert sum(kind == "Observations" for kind, _ in logs) == 1
+        assert [kind for kind, _ in logs if kind != "Observations"] == ["Turn", "Line", "Review"]
         assert tr["repairs"] == 1 and not tr["retrieved"]
 
 
@@ -126,7 +133,8 @@ def test_only_a_supported_replacement_may_retire_the_original(tmp_path, vote, up
         tr, _, _ = ask(c, m, word, day=2)
         assert not tr["error"] and tr["revision_votes"] == [updated]
         assert tr["input_receipt"]["written"] == int(updated)
-        assert [l[0] for l in logs] == ["Turn", "Review"]
+        assert sum(kind == "Observations" for kind, _ in logs) == 1
+        assert [kind for kind, _ in logs if kind != "Observations"] == ["Turn", "Review"]
         assert not tr.get("input_pending")
 
 
@@ -136,15 +144,16 @@ def test_publish_after_speech_vote_before_state_tail():
         c.headers["X-Yining-Reaction"] = "1"
         preview = c.app.state.core.preview = Preview()
         answer = turn("我想聽你彈一首。", facts=[FACT])
-        script(m, [], ["ok"])
+        script(m, [answer], ["ok"])
+        complete = m._complete
 
-        async def stream(job):
-            yield json.dumps({"line": answer["line"]}, ensure_ascii=False)[:-1] + ","
-            await asyncio.wait_for(preview.approval.wait(), timeout=1.)
-            assert len(preview.commits) == 1
-            yield json.dumps({"facts": answer["facts"], "affect": None})[1:]
+        async def observe(job):
+            if job["response_format"]["json_schema"]["name"] == "Observations":
+                await asyncio.wait_for(preview.approval.wait(), timeout=1.)
+                assert len(preview.commits) == 1
+            return await complete(job)
 
-        m.events = stream
+        m._complete = observe
         tr, frames, _ = ask(c, m, TEXT)
         assert not tr["error"] and tr["oral_release_ms"] < tr["input_ready_ms"]
         assert len(preview.commits) == 1 and tr["input_receipt"]["written"] == 1
@@ -156,7 +165,7 @@ def test_a_read_only_exchange_does_not_admit_an_old_handle():
         logs = script(m, [turn("我記得你愛紅茶。", kind="memory", refs=["e0"]),
                           turn("你想喝什麼？", kind="uncertain")], ["ok"])
         tr, _, _ = ask(c, m, "我最想喝什麼？")
-        assert logs[0][1]["memory"] == {} and not tr["retrieved"]
+        assert dict(logs)["Turn"]["memory"] == {} and not tr["retrieved"]
         assert not tr["input_receipt"]["written"]
 
 
@@ -207,8 +216,8 @@ def test_same_typed_evidence_reaches_speaker_and_review(tmp_path):
         logs = script(m, [turn("你最愛綠茶。", kind="memory", refs=["e0"])], ["ok"])
         tr, _, _ = ask(c, m, "我平時喜歡哪種飲料？", day=2)
         assert not tr["error"]
-        assert logs[0][1]["memory"]["e0"]["domain"] == "drink"
-        assert logs[0][1]["memory"]["e0"] == logs[1][1]["evidence"]["e0"]
+        assert dict(logs)["Turn"]["memory"]["e0"]["domain"] == "drink"
+        assert dict(logs)["Turn"]["memory"]["e0"] == dict(logs)["Review"]["evidence"]["e0"]
 
 
 def test_named_ratings_do_not_depend_on_wire_key_order_or_assign_defaults():
@@ -238,3 +247,42 @@ def test_a_zero_vector_is_observable_without_program_supplied_emotion(score):
         script(m, [turn("好呀。", affect=affect)], ["ok"])
         tr, _, _ = ask(c, m, "我們下午一起曬太陽吧。")
         assert tr["nonzero_assessment"] is bool(score)
+
+def test_invalid_observer_cannot_rewrite_reviewed_line():
+    with app() as (c, m):
+        script(m, [turn("好呀。", facts=[FACT])], ["ok"])
+        complete = m._complete
+
+        async def observe(job):
+            if job["response_format"]["json_schema"]["name"] == "Observations":
+                return json.dumps({"line": {}, "facts": [FACT], "affect": None})
+            return await complete(job)
+
+        m._complete = observe
+        tr, frames, _ = ask(c, m, TEXT)
+        assert tr["observer_unavailable"] and tr["incomplete_input"]
+        assert frames[-1]["speech_before"] == "好呀。"
+        assert tr["input_receipt"]["written"] == 0
+
+
+def test_only_same_turn_visible_relationship_assessments_are_attached():
+    from types import SimpleNamespace as Item
+
+    def event(session, turn, status="active"):
+        return Item(status=status, session_id=session, turn_id=turn, perspective=None)
+
+    def rated(session, turn, day, status="active"):
+        row = event(session, turn, status)
+        feeling = grounded.FeelingFields(joy=-1, sadness=3, anger=0, anxiety=2, calmness=0, relief=0,
+                                         persistence=7, closeness=-1)
+        row.perspective = Item(feeling=feeling, date=day)
+        return row
+
+    book = Item(day=3, handles={"e0": event("a", "1"), "e1": event("a", "2"), "e2": event("b", "3"),
+                               "e3": event("a", "4"), "e4": event("a", "5")},
+                rows=[rated("a", "1", 2), rated("X", "2", 2), rated("b", "3", 1),
+                      rated("a", "4", 2, "deleted"), rated("a", "5", 2)],
+                evidence={f"e{i}": dict(event="care", day=2) for i in range(4)})
+    book.evidence["e4"] = {"subject": "我", "day": 2}
+    assert grounded.timeline(book) == [
+        {"ref": "e0", "day": 2, "shift": {"joy": -1, "sadness": 3, "anxiety": 2}}]
