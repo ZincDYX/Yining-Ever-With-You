@@ -1,4 +1,5 @@
 """No requests leave the test process. Test timing independently of speech content."""
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -7,6 +8,7 @@ import pytest
 from test_episodes import app, ask
 from test_verified_opening import Preview
 from yining_agent import adjudication, episode_flow, lookup_review, oral
+from yining_agent.review_contracts import QuestionWire
 from yining_agent.structured_output import response_format
 
 
@@ -86,3 +88,50 @@ def test_empty_evidence_does_not_discard_independent_questions(kinds, isolated):
     assert episode_flow.isolated_gap(SimpleNamespace(missing=True), source) is isolated
     source.disclosures = ["我换了一份工作"]
     assert not episode_flow.isolated_gap(SimpleNamespace(missing=True), source)
+
+
+def test_constrained_recovery_returns_questions_but_no_ownership_or_action(monkeypatch):
+    judge = SimpleNamespace(live_format="json_schema")
+    wires = []
+
+    async def reply(*args, schema, **kwargs):
+        wires.append(schema)
+        if len(wires) == 1:
+            return "{}"
+        assert schema is QuestionWire
+        obj = response_format(judge, schema)["json_schema"]["schema"]
+        assert not {"owner", "presentation", "disclosures"}.intersection(obj["properties"])
+        return json.dumps(dict(question="other", questions=[dict(kind="memory", span="u0")],
+                               event_window="previous_visit", event_domain="life"))
+
+    monkeypatch.setattr(episode_flow, "request", reply)
+    trace = {}
+    scope = asyncio.run(episode_flow.read_source(judge, "上次我去过哪里？", trace))
+    assert len(wires) == 2 and trace["source_recovered"]
+    assert scope.questions and scope.event_domain == "life" and scope.event_window == "previous_visit"
+    assert scope.owner == "unclear" and scope.presentation == "voice" and not scope.disclosures
+
+
+def test_lost_coverage_never_starts_a_doomed_speech_vote(monkeypatch):
+    from yining_agent import source_scope
+
+    original = episode_flow.audit
+    votes = []
+
+    async def unavailable(judge, message, view, schema, trace, timer):
+        if schema in (source_scope.QuestionScope, source_scope.SourceScope):
+            raise asyncio.TimeoutError
+        if timer == "speech_review_ms":
+            votes.append(schema)
+        if schema is adjudication.Admission:
+            return schema(quote=view["speech"], uncertainty_only=False, fact_free=False)
+        return await original(judge, message, view, schema, trace, timer)
+
+    monkeypatch.setattr(episode_flow, "audit", unavailable)
+    with app() as (client, model):
+        client.headers["X-Yining-Reaction"] = "1"
+        client.app.state.core.preview = Preview()
+        model.secondary = {"action": False}
+        trace, frames, _ = ask(client, model, "你还记得那家店吗？", who="question", recall=True)
+        assert trace["coverage_unverified"] and trace["error"] == "review_missing"
+        assert not votes and not frames[-1]["actions"]
