@@ -8,6 +8,7 @@ import httpx
 from . import live, reactions, timing
 from .providers import GenerationLimit
 from .review_stream import ReviewStream, finish
+from .structured_output import response_format
 
 
 class RateLimited(httpx.HTTPError):
@@ -130,9 +131,10 @@ async def _progressive(review, pieces, seconds, *, max_gap=2.5):
 _BROKEN = (BrokenPipeError, ConnectionResetError, httpx.NetworkError, httpx.RemoteProtocolError)
 
 
-async def request(model, instruction, packet, limit, review=None, *, retry_trace=None, stage="", window=None):
+async def request(model, instruction, packet, limit, review=None, *, retry_trace=None, stage="", window=None,
+                  schema=None):
     job = live.payload(model, instruction, packet, limit)
-    job["response_format"] = {"type": "json_object"}
+    job["response_format"] = response_format(model, schema)
     window = window or RequestBudget(model)
 
     async def send(watch):

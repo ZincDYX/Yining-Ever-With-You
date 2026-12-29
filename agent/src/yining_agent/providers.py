@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import timing
+from . import structured_output, timing
 from .story import ACTIVE
 from .planning import LINES, say
 from .semantic import PREFERENCES, AttributionEdit, Interpretation, Reaction, Recommendation, Verdict
@@ -140,7 +140,7 @@ class ChatProvider:
     budget = 42
 
     def __init__(self, url, model, key="", *, output="json_object", notes=False, legacy_limit=False,
-                 effort="", reviewer=None, reader=None, turn_batch=None, flow="episodes"):
+                 effort="", reviewer=None, reader=None, turn_batch=None, flow="episodes", live_format=None):
         if not re.fullmatch(r"[\w./:+-]{1,128}", model) or model.startswith(("sk-", "ghp_")):
             raise ValueError("Invalid model ID")
         if effort not in ("", "none", "disabled"):
@@ -156,6 +156,7 @@ class ChatProvider:
             raise ValueError("Invalid key format")
         self.url, self.model, self.key = endpoint(url), model, key
         self.output, self.notes = output, notes
+        self.live_format = structured_output.live_format(live_format)
         self.loopback = urlsplit(self.url).hostname in ("localhost", "127.0.0.1", "::1")
         if self.loopback:
             self.budget = 135
