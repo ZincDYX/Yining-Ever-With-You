@@ -135,3 +135,28 @@ def test_lost_coverage_never_starts_a_doomed_speech_vote(monkeypatch):
         trace, frames, _ = ask(client, model, "你还记得那家店吗？", who="question", recall=True)
         assert trace["coverage_unverified"] and trace["error"] == "review_missing"
         assert not votes and not frames[-1]["actions"]
+
+
+@pytest.mark.parametrize("truncated", [True, False])
+def test_streamed_vote_requires_a_clean_end(monkeypatch, truncated):
+    from yining_agent.model_request import request
+
+    monkeypatch.setenv("YINING_STREAM_REVIEWS", "1")
+    seen = []
+
+    async def events(job):
+        seen.append(job["response_format"]["json_schema"]["name"])
+        # Syntactically complete before the transport reports a fault.
+        yield '{"question":"other","questions":[],"event_domain":"any","event_window":"any"}'
+        if truncated:
+            raise ValueError("incomplete_response")
+
+    judge = SimpleNamespace(model="fixture", limit_field="max_tokens", effort="", events=events,
+                            live_format="json_schema")
+    pending = request(judge, "Review.", {}, 150, schema=QuestionWire, stage="source")
+    if truncated:
+        with pytest.raises(ValueError, match="incomplete_response"):
+            asyncio.run(pending)
+    else:
+        assert QuestionWire.model_validate_json(asyncio.run(pending)).questions == []
+    assert seen == ["QuestionWire"]
