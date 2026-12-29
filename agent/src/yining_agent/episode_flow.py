@@ -24,7 +24,7 @@ from .review_contracts import QUESTION_FORMAT, SOURCE_FORMAT, QuestionWire, Sour
 from .structured_output import live_format
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
-from . import event_scope, lookup_review, model_request, source_scope, speech_scope
+from . import answer_plan, event_scope, input_wire, lookup_review, model_request, source_scope, speech_scope
 from .stream_audit import DraftAudit
 from .turn_proposal import (PASSIVE, BoundTurn, Delivery, JointStream, PassiveCheck,
                             delivery, joint_view, passive_authority, passive_candidate, passive_read)
@@ -242,6 +242,11 @@ def ready_for_voice(core, line, read, previous=None):
         return None
     reserve = min(1., max(0., read.appraisal[-1] / 9))
     direction = acting.direction_for_reserve(line, reserve)
+    # An already scheduled full performance outranks a speculative prefix.
+    # The final playback check compares style and text again at commit.
+    from .preview import SpeechPreview
+    if SpeechPreview.reusable(previous, line.speech, direction):
+        return previous
     return core.preview.start(live.prefix(line.speech), direction, reuse=previous)
 
 
@@ -350,6 +355,10 @@ async def audit(judge, message, view, schema, trace, timer):
     if source_check and live_format(getattr(judge, "live_format", None)) == "json_schema":
         wire = SourceWire if schema is source_scope.SourceScope else QuestionWire
         system += SOURCE_FORMAT if wire is SourceWire else QUESTION_FORMAT
+    elif issubclass(schema, InputAudit) and live_format(getattr(judge, "live_format", None)) == "json_schema":
+        wire = input_wire.wire_for(schema, view)
+        if wire:
+            system += input_wire.INPUT_FORMAT
     output = wire or (schema if schema in (adjudication.Alternatives, adjudication.Admission) else None)
     window = RequestBudget(judge, attempts=1 if source_check else 2)
     try:
@@ -1447,6 +1456,7 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
     joint = req.input.source in ("text", "asr") and not perspective.contact(packet["scene"])
     observer = None
     pipeline = None
+    revisions = []
     opening = None
     first = None
     if joint:
@@ -1478,6 +1488,16 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 return None
             if independent and (combined := first.reuse(view)):
                 return combined
+            isolated = (scope and len(scope.questions) == 1
+                        and (not book.handles or isolated_gap(event_scope.bind(book, scope), scope)))
+            if independent and not isolated and (parts := answer_plan.scope_for(judge, scope, book, view, trace)):
+                checked = await answer_plan.review(judge, parts, view, trace)
+                if checked:
+                    opening.reviewed(view["以寧草稿"], checked, scope)
+                    task = checked.prepare(model, judge, view, trace, min(6., deadline - perf_counter() - 2.))
+                    if task:
+                        revisions.append(task)
+                    return checked
             view = perspective.review_sources(view, scope)
             if binding := event_scope.bind(book, scope):
                 view = binding.restrict(view)
@@ -1633,6 +1653,18 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                         str(exc) not in ("invalid_reading", "invalid_judgment")
                         and not isinstance(exc, (httpx.TransportError, asyncio.TimeoutError))):
                     raise
+                if (source and source.questions and opening and draft and voice
+                        and not source.disclosures and source.presentation != "show"
+                        and answer_plan.eligible(read, semantic.Decision(), draft, trace)):
+                    # The state lane granted nothing. Only an already verified,
+                    # unchanged, read-only reply can survive its failure.
+                    candidate, vote, ticket = await voice
+                    if (candidate == draft and isinstance(vote, answer_plan.Audit)
+                            and vote.records(candidate, book) is not None
+                            and vote.complete_candidate(candidate, reader["player"], base["previous"])):
+                        trace.update(response_only=True, input_deferred=True, phase="response_only")
+                        safe = semantic.Decision(embodied=True, reason="response_only")
+                        return commit_performance(req, packet, book, safe, candidate, ticket, trace)
                 if not source or source.questions or source.question != "other":
                     raise
                 if voice is None:
@@ -1669,7 +1701,8 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                      or (trace.get("revision_context") and draft and draft.refs))
             lookup = (oral.factual_projection(read, decision, source, draft, trace)
                       if draft and stale and opening else None)
-            if (draft and stale and not lookup and not voice.done()
+            by_question = opening and answer_plan.eligible(read, decision, draft, trace)
+            if (draft and stale and not lookup and not by_question and not voice.done()
                     and not _may_need_empty_lookup(book, source, read, decision, trace)):
                 # Only a genuinely empty lookup can still need the old vote.
                 await finish(voice)
@@ -1689,6 +1722,19 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 opening.closed = True
                 if reactions.published():
                     return opening.result(input_only(decision))
+            if by_question and isinstance(verdict, answer_plan.Audit) and line == draft:
+                trace["phase"] = "deliver"
+                checked_line = await answer_plan.assemble(
+                    model, judge, delivery_view(audit_base, read, draft, False), verdict, draft,
+                    base["previous"], trace, min(6., deadline - perf_counter() - 2.))
+                if checked_line:
+                    trace["consistency"] = "per_question"
+                    if checked_line != draft:
+                        ticket = ready_for_voice(core, checked_line, read, ticket)
+                    return commit_performance(req, packet, book, input_only(decision), checked_line, ticket, trace)
+                # An unverified full reply must never be reconsidered under a
+                # broader global permission after an item has failed.
+                raise ValueError("review_missing")
             # A changed interpretation invalidates its draft, never its independently verified input.
             if isinstance(verdict, PassiveCheck) and not verdict.coherent:
                 trace["assessment"] = "incoherent_delivery"
@@ -1715,6 +1761,9 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             if opening:
                 opening.closed = True
             await finish(*(t for t in (reading, voice, observer, prepared, blind) if t))
+            if pipeline:
+                await pipeline.reset()
+            await finish(*revisions)
 
 
 def _may_need_empty_lookup(book, source, read, decision, trace):

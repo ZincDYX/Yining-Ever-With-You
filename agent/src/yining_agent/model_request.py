@@ -146,7 +146,7 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
             return await review.consume(pieces)
         if os.getenv("YINING_STREAM_REVIEWS", "0") == "1" and stage in {
             "speech_review", "source", "input_review", "stance_review", "coverage_review",
-            "binding_review", "fact_repair", "relation_review", "feeling_review", "parent_review",
+            "binding_review", "fact_repair", "part_repair", "relation_review", "feeling_review", "parent_review",
         }:
             # Keep the exact same job, schema, deadline and attempt budget.
             # events() validates the end marker and reports first content.

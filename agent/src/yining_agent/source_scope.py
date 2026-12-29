@@ -11,6 +11,7 @@ from .memory.anchors import folded, locate
 from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence, original_pair
 from .memory.facts import family_role, owner_key, property_of, recall_owner
 from .memory.proofs import source_units
+from .review_contracts import QuestionTarget
 
 
 PROMPT = """
@@ -208,6 +209,7 @@ class SourceScope(QuestionScope):
     owner_words: str = Field(default="", max_length=64)
     subjects: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=6)
     items: list[str] = Field(default_factory=list, max_length=6)
+    targets: list[QuestionTarget] = Field(default_factory=list, max_length=6)
     presentation: Literal["show", "voice", "unspecified"]
     disclosures: list[str] = Field(default_factory=list, max_length=8)
     questions: list[answer_parts.Part] = Field(default_factory=list, max_length=6)

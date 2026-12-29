@@ -30,9 +30,17 @@ class SpeechPreview:
         job = self.executor.submit(self._start, body)
         return job, job
 
-    def start(self, text, direction, *, reuse=None):
+    @staticmethod
+    def _body(text, direction):
         style = speech.delivery(SimpleNamespace(**direction))
-        body = SimpleNamespace(text=text, locale="zh-CN", tone=style.tone, rate=style.rate, pitch=style.pitch)
+        return SimpleNamespace(text=text, locale="zh-CN", tone=style.tone, rate=style.rate, pitch=style.pitch)
+
+    @classmethod
+    def reusable(cls, ticket, text, direction):
+        return bool(ticket and ticket[0] == _identity(cls._body(text, direction)))
+
+    def start(self, text, direction, *, reuse=None):
+        body = self._body(text, direction)
         if reuse and reuse[0] == _identity(body):
             return reuse
         with self.lock:

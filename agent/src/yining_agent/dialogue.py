@@ -338,7 +338,7 @@ class Dialogue:
             check_pending(db, req)
             before = (core.psy.updater.initial(core.store.now()) if core.mode == "NoMemory"
                       else core.psy.state(db, req.profile_id))
-            if (trace.get("isolated") or trace.get("response_only")
+            if (trace.get("isolated") or trace.get("response_only") and not candidates
                     or trace["error"] and (unattended or not confirmed.decision)):
                 op, state, expression = "NO_OP", before, core.psy.express(before)
             else:
@@ -350,6 +350,10 @@ class Dialogue:
                     label = "fallback:expired_evidence"
                     proposal = say("記憶已變動，請重試。")
                     decision, candidates = semantic.Decision(), []
+                    op, state, expression = "NO_OP", before, core.psy.express(before)
+                elif trace.get("response_only"):
+                    # Read-only delivery must recheck dependencies inside the
+                    # commit transaction even if state review was unavailable.
                     op, state, expression = "NO_OP", before, core.psy.express(before)
                 else:
                     op, state, expression = core.evidence(db, req, decision=decision)

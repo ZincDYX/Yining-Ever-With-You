@@ -106,6 +106,16 @@ def snapshot(db, req, book):
     return EventHistory(req.date_number, previous, last(req.date_number) or previous, domains)
 
 
+def filter_evidence(evidence, allowed):
+    """Never turn an ambiguous set of parents into one authoritative link."""
+    visible = {k: v for k, v in evidence.items() if k in allowed}
+    for key, item in visible.items():
+        if (item.get("parents") and not set(item["parents"]) <= visible.keys()
+                or item.get("linked_origin") and item["linked_origin"].get("ref") not in visible):
+            visible[key] = {k: v for k, v in item.items() if k not in {"parents", "linked_origin"}}
+    return visible
+
+
 @dataclass(frozen=True)
 class EventBinding:
     domain: EventDomain
@@ -123,13 +133,7 @@ class EventBinding:
         return set(refs) <= self.allowed
 
     def restrict(self, view):
-        evidence = {k: v for k, v in view.get("evidence", {}).items() if k in self.allowed}
-        for key, item in evidence.items():
-            # Never collapse an ambiguous multi-parent link into a single
-            # authoritative one just because a parent was out of scope.
-            if (item.get("parents") and not set(item["parents"]) <= evidence.keys()
-                    or item.get("linked_origin") and item["linked_origin"].get("ref") not in evidence):
-                evidence[key] = {k: v for k, v in item.items() if k not in {"parents", "linked_origin"}}
+        evidence = filter_evidence(view.get("evidence", {}), self.allowed)
         scope = dict(domain=self.domain, window=self.window, pending=self.pending, missing=not evidence)
         return dict(view, evidence=evidence, event_scope=scope)
 

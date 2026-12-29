@@ -6,13 +6,17 @@ permits speech. The regular blind input audit owns all state transitions.
 """
 import asyncio
 import json
+import re
 from time import perf_counter
 
 import httpx
 
 from . import adjudication, answer_parts, episodes, oral, source_scope
+from .memory.anchors import folded, locate
 from .memory.continuations import CONTINUATION_PROMPT
+from .memory.facts import family_role
 from .memory.proofs import source_units
+from .memory.subjects import possessive_spans
 from .model_request import RequestBudget, request
 from .review_contracts import IMMEDIATE, ImmediateVote
 
@@ -47,13 +51,54 @@ def projection(view):
                 source_units=source_units(view["玩家原話"]))
 
 
+_QUOTED = re.compile(r'「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"')
+
+
+def _possessor(phrase):
+    # Return a point of view, not a person inferred from the noun.
+    if len(phrase) < 2:
+        return None
+    if phrase.startswith("我"):
+        return "self"
+    if phrase.startswith(("你", "妳")):
+        return "listener"
+    return None
+
+
+def _direct_holders(text):
+    by_title = {}
+    for phrase in possessive_spans(folded(text)):
+        title = phrase[1:].removeprefix("的")
+        by_title.setdefault(family_role(title) or title, set()).add(_possessor(phrase))
+    return by_title
+
+
+def holder_conflict(view, pairs=()):
+    """A literal contradiction vetoes playback; agreement never grants it."""
+    player = _QUOTED.sub(" ", view["玩家原話"])
+    reply = _QUOTED.sub(" ", view["以寧草稿"]["speech"])
+    for pair in pairs:
+        source, spoken = locate(pair.source, player), locate(pair.reply, reply)
+        if not source or not spoken:
+            return True
+        person = _possessor(source)
+        if person and person == _possessor(spoken):
+            # The two utterances have opposite speakers. Carrying over
+            # the same first/second-person possessive changes the owner.
+            return True
+    # Old readers may omit the pair. Only contradict a single explicit
+    # possessor; two people can legitimately use the same title.
+    given, heard = _direct_holders(player), _direct_holders(reply)
+    return any(len(owners) == 1 and owners & heard.get(title, set()) for title, owners in given.items())
+
+
 def decode(raw, view):
     """Ground both sets of coordinates before a vote can reach the opening."""
     result = json.loads(raw)
     if not isinstance(result, dict) or "defer" in result:
         return None
     fields = {k: result.pop(k) for k in ("owner", "owner_words", "subjects", "questions", "disclosures",
-                                        "continuations") if k in result}
+                                        "continuations", "event_domain", "event_window", "targets") if k in result}
     if not {"owner", "questions", "disclosures"} <= fields.keys():
         return None
     player = view["玩家原話"]
@@ -82,6 +127,8 @@ def decode(raw, view):
     if checked.get("check_voices") or checked.get("無原話，不能還原所說內容"):
         return None
     vote = oral.Audit.model_validate(result, context=checked)
+    if acknowledgement and holder_conflict(view):
+        vote.roles, vote.speech, vote.independent = "swapped", "owner", False
     if (vote.execution or vote.scene_id or vote.request != "none"
             or vote.personal not in ("none", "current") or vote.life or vote._life_error):
         return None
@@ -101,7 +148,7 @@ def immediate_result(raw, view):
                                      presentation="voice" if verdict.scope == "disclosure" else "unspecified")
     # Negative verdicts are final for these exact words. Do not ask a
     # second critic to approve a line that the first one rejected.
-    if verdict.roles == "swapped":
+    if verdict.roles == "swapped" or holder_conflict(view, verdict.holders):
         issue = "owner"
     elif not verdict.supported:
         issue = "unsupported"
@@ -111,7 +158,8 @@ def immediate_result(raw, view):
         return None
     else:
         issue = "ok"
-    vote = oral.Audit.model_validate(dict(roles=verdict.roles, independent=issue == "ok", personal="current",
+    roles = "swapped" if issue == "owner" else verdict.roles
+    vote = oral.Audit.model_validate(dict(roles=roles, independent=issue == "ok", personal="current",
                                           speech=issue, grounded="present", answers=[], life=[]), context=view)
     return (scope, vote) if oral.compatible(view, scope, vote) else None
 
@@ -201,7 +249,7 @@ class FirstReview:
             if self.immediate:
                 # This reviewer can never select or corroborate an old fact.
                 data = {k: data[k] for k in ("玩家原話", "以寧草稿", "character", "state", "dialogue", "player_profile")}
-            raw = await request(judge, prompt, data, 96 if self.immediate else 400, stage="speech_review",
+            raw = await request(judge, prompt, data, 192 if self.immediate else 400, stage="speech_review",
                                 schema=ImmediateVote if self.immediate else None, window=RequestBudget(judge, attempts=1))
             pair = immediate_result(raw, self.view) if self.immediate else decode(raw, self.view)
         except (ValueError, httpx.NetworkError, httpx.RemoteProtocolError):

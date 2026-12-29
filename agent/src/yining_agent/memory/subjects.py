@@ -17,6 +17,12 @@ def possessive(line):
     return bool(_POSSESSIVE.search(line))
 
 
+def possessive_spans(text):
+    """Direct possessives, retaining the speaker's spelling and point of view."""
+    first_person = text.translate(str.maketrans("你妳", "我我"))
+    return tuple(text[m.start():m.end()] for m in _POSSESSIVE.finditer(first_person))
+
+
 def bound_to(owner, clause):
     """Return the literal subject span or None. Never use an isolated substring twice."""
     if not owner.isalnum():

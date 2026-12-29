@@ -34,6 +34,7 @@ route 是審查路線，僅當下反應或接住新消息且不需舊資料填 p
 route=full 時 independent 必為 false。route 不授權動作或寫入。先寫自然簡短的完整回應，表情與語調僅在下方對應欄位填寫。
 單純查問既有記憶用 who=question、event=none、recall=true。event=room_recall/room_forgot/room_mistake 需要已介紹的房間物件目標。即使情緒變化很小也填寫後段。
 複合問題先分清所問的各個人、時段和屬性，每項用獨立短語直接回答，短語之間斷句。沒有依據的項目單獨表達不確定。感受和記憶不能互相替代。
+台詞用以寧的視角。玩家原話與長期記錄中的「我」在你口中是「你」，親屬、朋友與所有格跟著原主人轉換。保留對方明說的具體細節，不照搬人稱。
 {"route":"present","delivery":{"speech":"直接口語回應","refs":[],"move":"speak","tone":"gentle","strength":0.6,"face":"neutral","gesture":"none","gaze":"player"},"hide":0,
 "who":"self","event":"none","select":[],
 "recall":false,"period":"current","action":"none","target":"",
@@ -70,6 +71,10 @@ class Audit(adjudication.SpeechAudit):
     # Old models can still submit an ordinary review. Omission never
     # grants an irreversible early presentation.
     independent: StrictBool = False
+
+    def records(self, line, book):
+        """Only a specialized audit may bind separate owners and periods."""
+        return NotImplemented
 
 
 _FACTS = TypeAdapter(list[Claim])
@@ -131,6 +136,8 @@ class Header(Data):
                 or not answer_parts.complete(source.questions, vote.answer_spans, line.speech)):
             return None
         kinds = {kind for kind, _ in source.questions}
+        if not source.disclosures and (records := vote.records(line, book)) is not NotImplemented:
+            return records
         if not self.recall:
             if kinds - {"feeling"} or not adjudication.present_candidate(line, vote, text, previous):
                 return None
