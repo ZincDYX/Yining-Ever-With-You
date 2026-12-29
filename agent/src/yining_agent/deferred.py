@@ -354,13 +354,19 @@ async def verify(core, job, busy) -> Findings:
 def _record(db, job, status, metrics, *, returned=False):
     # Keep only counters. Never copy either model's raw response into trace.
     calls = sum(r["calls"] for r in metrics.get("model_calls", {}).values())
-    prior = db.execute("""SELECT json_extract(trace,'$.background_totals') FROM turns
+    prior = db.execute("""SELECT CASE WHEN json_type(trace,'$.background_totals')='object'
+                             THEN json_extract(trace,'$.background_totals') END FROM turns
                          WHERE profile=? AND turn=? AND session=?""",
                        (job.profile_id, job.turn_id, job.session_id)).fetchone()[0]
-    totals = json.loads(prior) if prior else {}
+    stored = json.loads(prior) if prior else {}
+    totals = {}
     for key, counts in (("writes", Counter(c for c in metrics.get("writes", ()) if c in ("ADD", "EXTEND"))),
                         ("reasons", Counter(metrics.get("reasons", {})))):
-        totals[key] = dict(Counter(totals.get(key, {})) + counts)
+        # A malformed diagnostic must not roll back a verified write.
+        previous = stored.get(key)
+        if isinstance(previous, dict):
+            counts.update({k: v for k, v in previous.items() if type(v) is int and v > 0})
+        totals[key] = dict(counts)
     db.execute("""UPDATE turns SET trace=json_set(trace,'$.input_pending',json(?),
                   '$.background_calls',coalesce(json_extract(trace,'$.background_calls'),0)+?,
                   '$.background_totals',json(?),

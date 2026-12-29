@@ -71,11 +71,15 @@ async def admit_foreground(model, judge, trace):
     budget_ms = trace.get("budget_ms")
     if ready > entered + 3.2 or (budget_ms is not None and ready >= started + budget_ms / 1000):
         raise RateLimited("model_rate_limited")
-    await asyncio.sleep(ready - entered)
-    now = perf_counter()
-    trace["admission_wait_ms"] = round((now - entered) * 1000, 2)
-    if available_at() > now:
-        raise RateLimited("model_rate_limited")
+    # An event loop timer may fire up to one clock tick early. Wait for the
+    # original absolute deadline only. Never extend it for a new refusal.
+    now = entered
+    while now < ready:
+        await asyncio.sleep(max(ready - now, .001))
+        now = perf_counter()
+        trace["admission_wait_ms"] = round((now - entered) * 1000, 2)
+        if available_at() > ready or (budget_ms is not None and now >= started + budget_ms / 1000):
+            raise RateLimited("model_rate_limited")
 
 
 class RequestBudget:

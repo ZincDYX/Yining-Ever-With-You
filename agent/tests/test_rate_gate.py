@@ -195,3 +195,36 @@ def test_inflight_result_survives_and_longest_retry_after_wins():
                 assert len(entered) == 3
 
     asyncio.run(run())
+
+
+def test_early_timer_wake_waits_out_only_the_original_remainder(admission_clock, monkeypatch):
+    model = provider()
+    model._rate_gate = 99., 102.
+    advance = asyncio.sleep
+
+    async def early(seconds):
+        await advance(seconds - .006 if not admission_clock.waits else seconds)
+
+    monkeypatch.setattr(asyncio, "sleep", early)
+    trace = {"budget_ms": 5000}
+    with timing.collect(trace):
+        asyncio.run(model_request.admit_foreground(model, None, trace))
+        assert not model_request.rate_limited(model)
+    assert admission_clock.waits == pytest.approx([1.994, .006])
+    assert trace["admission_wait_ms"] == 2000.
+
+
+def test_late_timer_cannot_resurrect_expired_turn(admission_clock, monkeypatch):
+    model = provider()
+    model._rate_gate = 99., 101.
+    advance = asyncio.sleep
+
+    async def late(seconds):
+        await advance(seconds + 1.)
+
+    monkeypatch.setattr(asyncio, "sleep", late)
+    trace = {"budget_ms": 1500}
+    with timing.collect(trace), pytest.raises(model_request.RateLimited):
+        asyncio.run(model_request.admit_foreground(model, None, trace))
+    assert admission_clock.waits == [2.]
+    assert trace["admission_wait_ms"] == 2000.

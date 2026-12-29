@@ -42,6 +42,8 @@ def test_pair_requires_new_whole_grant_then_stops(tmp_path, support):
     core, clock = setup(tmp_path, TEXT)
     with core.store.transaction() as db:
         trace = dict(occurrence_gap=True, incomplete_bindings=["u0", "u1"], claims=["unconfirmed"] * 2)
+        # Diagnostic data from an older writer cannot poison the retry.
+        trace["background_totals"] = {"writes": {"ADD": []}, "reasons": 1} if support else "unknown"
         db.execute("UPDATE turns SET trace=?", (json.dumps(trace),))
         db.execute("UPDATE mem_input_journal SET remaining=?", (json.dumps(["u0", "u1"]),))
     calls = fake(core.provider, [dict(ITEM, units=["u0"])], [True])
