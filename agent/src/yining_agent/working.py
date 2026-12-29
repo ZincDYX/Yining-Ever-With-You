@@ -416,6 +416,7 @@ def reflection(db, store, req, decision, consent):
                      created_at=now, updated_at=now, valid_from=now, importance=mind.intensity,
                      confidence=mind.certainty, related_event_ids=list(dict.fromkeys(sources)))
     _write(db, m, "ADD", req.session_id, req.turn_id)
+    return m
 
 
 def intentions(records, current: Perspective | None, notes):

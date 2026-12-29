@@ -1,6 +1,7 @@
 """Recover omitted disclosures without reopening a turn or repeating its effects."""
 import asyncio
 from collections import Counter
+from functools import lru_cache
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -11,11 +12,11 @@ from types import SimpleNamespace
 from typing import Literal, NamedTuple
 
 import httpx
-from pydantic import Field, StrictBool, ValidationError
+from pydantic import Field, StrictBool, ValidationError, create_model
 
 from . import acting, episodes, semantic, timing
 from .contracts import Data, RULES
-from .memory import journal, ledger, recovery
+from .memory import coordinates, journal, ledger, recovery
 from .memory.anchors import folded, locate
 from .memory.facts import Claim, owner_key
 from .memory.proofs import source_units
@@ -113,6 +114,22 @@ class Vote(Data):
 
 class Review(Data):
     votes: dict[str, object] = Field(max_length=6)
+
+
+class _Items(Data):
+    """Constrain transport syntax. Binding remains local to individual items."""
+    items: list[Item] = Field(max_length=6)
+
+
+@lru_cache(maxsize=6)
+def _vote_shape(size):
+    # Only ordinal identifiers enter the schema. Reuse the exact semantic
+    # checks below, including explicit rejections and independent ownership.
+    if not 1 <= size <= 6:
+        raise ValueError("invalid_review_size")
+    fields = {f"f{i}": (Vote, ...) for i in range(size)}
+    votes = create_model(f"Votes{size}", __base__=Data, **fields)
+    return create_model(f"EvidenceReview{size}", __base__=Data, votes=(votes, ...))
 
 
 def remember_veto(trace, text, read, verdict):
@@ -277,6 +294,24 @@ async def _wait_for_idle(busy):
         await asyncio.sleep(.1)
 
 
+def _pending_candidates(job, eligible, positions, pending):
+    """Skip re-extraction only if *every* unresolved proposal can be rebound.
+
+    The first attempt may reuse the foreground reader's literal coordinates.
+    A retry after partial settlement must independently read its smaller scope.
+    """
+    if (not positions or not pending or job.attempts != 1 or not job.require_owner
+            or job.rejected or job.remaining is None):
+        return []
+    try:
+        items = coordinates.resolve_all(json.loads(positions), eligible)
+        if items and [item["units"][0] for item in items] == json.loads(pending):
+            return items
+    except (ValueError, TypeError):
+        pass
+    return []
+
+
 async def verify(core, job, busy) -> Findings:
     text = job.text
     if not acting.safe_text(text) or semantic.AMBIGUOUS.search(text.replace("?", "").replace("？", "")):
@@ -299,9 +334,11 @@ async def verify(core, job, busy) -> Findings:
             return Findings()
         rows = core.store.turn_records(db, job.profile_id, job.session_id, job.turn_id)
         eligible, anchors = recovery.partition(rows, job, units, eligible)
-        pair = db.execute("""SELECT json_extract(trace,'$.occurrence_gap') FROM turns
-                            WHERE profile=? AND session=? AND turn=?""",
-                          (job.profile_id, job.session_id, job.turn_id)).fetchone()[0] == 1
+        flag, positions, pending = db.execute("""SELECT json_extract(trace,'$.occurrence_gap'),
+                json_extract(trace,'$.binding_candidates'),json_extract(trace,'$.incomplete_bindings')
+                FROM turns WHERE profile=? AND session=? AND turn=?""",
+                (job.profile_id, job.session_id, job.turn_id)).fetchone()
+        pair = flag == 1
         if pair and (not job.require_owner or len(units) != 2 or units != eligible or rows and any(
                 r.kind in ("note", "preference", "relationship") for r in rows)):
             raise ValueError("invalid_review_scope")
@@ -314,9 +351,17 @@ async def verify(core, job, busy) -> Findings:
     judge = model.reviewer or model
     # Exactly one attempt per stage. Retry transport via the durable lease,
     # never a cascading retry of the dialogue or its consequences.
-    raw = await request(model, episodes.BOUNDARY + EXTRACT + OWNER_SCOPE, view, 460,
-                        stage="fact_repair", window=RequestBudget(model, attempts=1))
-    items = Extraction.model_validate_json(raw).items
+    established = any(row.kind in ("note", "preference", "relationship") for row in rows)
+    items = [] if pair or established else _pending_candidates(job, eligible, positions, pending)
+    if items and all(Item.model_validate(c).bind(text, units) for c in items):
+        # Keep full player text as context. A non-disclosure beside a
+        # candidate must not become a new, unbounded extraction on retry.
+        eligible = {c["units"][0]: eligible[c["units"][0]] for c in items}
+        view["source_units"] = eligible
+    else:
+        raw = await request(model, episodes.BOUNDARY + EXTRACT + OWNER_SCOPE, view, 460,
+                            stage="fact_repair", schema=_Items, window=RequestBudget(model, attempts=1))
+        items = Extraction.model_validate_json(raw).items
     reasons = Counter()
     if not items:
         reasons["empty_extraction"] += 1
@@ -360,7 +405,8 @@ async def verify(core, job, busy) -> Findings:
     indexed = {f"f{i}": pair for i, pair in enumerate(proposed)}
     candidates = {k: item.model_dump(exclude={"domain"}) for k, (item, _) in indexed.items()}
     raw = await request(judge, episodes.BOUNDARY + CHECK + OWNER_SCOPE, dict(view, items=candidates),
-                        340, stage="binding_review", window=RequestBudget(judge, attempts=1))
+                        340, stage="binding_review", schema=_vote_shape(len(indexed)),
+                        window=RequestBudget(judge, attempts=1))
     votes = Review.model_validate_json(raw).votes
     grants, settled = _judge(indexed, votes, extensions, require_owner=job.require_owner, reasons=reasons)
     return Findings(tuple(f for f, _, _ in grants), tuple(u for u in eligible if u not in settled),

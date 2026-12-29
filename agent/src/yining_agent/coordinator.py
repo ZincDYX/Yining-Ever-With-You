@@ -161,8 +161,11 @@ class Coordinator:
             # snapshot here would force a full replay as soon as the appraisal lands.
             if event or decision is None:
                 admitted = self.psy.record(*args, **details)
-            if decision and decision.mind:
-                reflection(db, self.store, req, decision, self.provider.notes)
+            if decision:
+                decision.event_recorded = admitted is not None
+                decision.reflection_recorded = bool(
+                    decision.mind and reflection(db, self.store, req, decision, self.provider.notes)
+                )
             state = self.psy.state(db, req.profile_id)
         else:
             state = self.psy.react(*args, mode=self.mode, **details)

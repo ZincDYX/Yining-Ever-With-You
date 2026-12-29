@@ -75,6 +75,28 @@ async def await_decision(task, budget, trace):
             await finish(task)
 
 
+def input_receipt(decision, trace, mode):
+    """Record independently committed channels, never infer one from another."""
+    enabled = mode == "FullSystem"
+    incomplete = any(trace.get(k) for k in (
+        "incomplete_input", "input_deferred", "coverage_failure", "invalid_claims", "incomplete_bindings"
+    ))
+    outcomes = decision.outcomes if enabled else ()
+    written = sum(code in {"ADD", "UPDATE", "CORRECT"} for code in outcomes)
+    unchanged = outcomes.count("NO_OP")
+    rejected = len(outcomes) - written - unchanged
+    incomplete |= any(s not in ("confirmed", "relationship", "merged") for s in trace.get("claims", ()))
+    return dict(
+        staged=bool(trace.get("input_staged")),
+        attempted=len(outcomes), written=written, unchanged=unchanged, rejected=rejected,
+        unresolved=bool(incomplete or rejected),
+        event_authorized=bool(enabled and decision.event),
+        event_recorded=bool(enabled and decision.event_recorded),
+        affect_recorded=bool(enabled and decision.reflection_recorded),
+        disputed=trace.get("event_check") == "disagreement",
+    )
+
+
 class Dialogue:
     def __init__(self, core):
         self.core = core
@@ -303,9 +325,13 @@ class Dialogue:
     def _apply_input(self, db, req, decision, trace):
         outcome = self.core.evidence(db, req, decision=decision)
         if decision.episode:
+            # confirmed_input is a legacy client acknowledgement. A snapshot
+            # by itself does not establish coverage of the player's words.
             trace.update(fact_results=list(decision.outcomes),
+                         input_receipt=input_receipt(decision, trace, self.core.mode),
                          confirmed_input=self.core.mode == "FullSystem" and bool(
-                             decision.event or decision.mind or decision.outcomes),
+                             decision.event_recorded or decision.reflection_recorded or
+                             any(code in ("ADD", "CORRECT", "UPDATE", "NO_OP") for code in decision.outcomes)),
                          linked_event=bool(decision.parent))
         if trace.get("error") and "CORRECT" in decision.outcomes:
             self.working.forget(req.profile_id)

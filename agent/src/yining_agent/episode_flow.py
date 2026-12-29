@@ -21,7 +21,7 @@ from .review_contracts import source_contract
 from .structured_output import live_format
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
-from . import answer_plan, event_scope, input_wire, lookup_review, model_request, source_scope, speech_scope
+from . import answer_plan, event_scope, input_wire, lookup_review, model_request, source_scope, speech_scope, speech_wire
 from .reply_recovery import ReplyRecovery
 from .turn_review import TurnReview, isolated_gap, may_answer_in_parts
 from .turn_input import InputLane, input_only
@@ -345,6 +345,9 @@ async def audit(judge, message, view, schema, trace, timer):
         system += suffix
     elif issubclass(schema, InputAudit) and live_format(getattr(judge, "live_format", None)) == "json_schema":
         wire, message = input_wire.contract(schema, view, message)
+        system = episodes.BOUNDARY + message
+    elif issubclass(schema, SpeechAudit) and live_format(getattr(judge, "live_format", None)) == "json_schema":
+        wire, message = speech_wire.contract(schema, view, message)
         system = episodes.BOUNDARY + message
     output = wire or (schema if schema in (adjudication.Alternatives, adjudication.Admission) else None)
     window = RequestBudget(judge, attempts=1 if source_check else 2)

@@ -75,6 +75,8 @@ class Decision:
     parent: str | None = None
     accepted: tuple = ()
     outcomes: tuple[str, ...] = ()
+    event_recorded: bool = False
+    reflection_recorded: bool = False
     room_topic: tuple[str, str, str] | None = None
     room_pointer: tuple[str, str, str] | None = None
     embodied: bool = False

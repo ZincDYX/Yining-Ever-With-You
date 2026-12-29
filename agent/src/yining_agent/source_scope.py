@@ -11,7 +11,7 @@ from .memory.anchors import folded, locate
 from .memory.continuations import Continuations, ReportEvidence, original_pair
 from .memory.facts import family_role, owner_key, property_of, recall_owner
 from .memory.proofs import source_units
-from .memory.subjects import OWNER_READING
+from .memory.subjects import OWNER_READING, bound_to
 from .review_contracts import QuestionTarget
 
 
@@ -336,10 +336,12 @@ class SourceScope(QuestionScope):
                 result._pending_report = ReportEvidence(tuple(disclosed), candidate, proposed=True)
         return result
 
-    def missing(self, facts):
+    def missing(self, facts, *, accounted=()):
         # Raw observations can only request an independent fact-only read.
         # They have no authority to create a fact or grant a gesture.
-        return any(not any(locate(f.value, part) for f in facts) for part in self.disclosures)
+        return any(part not in accounted and not any(
+            locate(f.value, part) and (f.domain == "proposal" or bound_to(locate(f.subject, part), part))
+            for f in facts) for part in self.disclosures)
 
     def memory_subjects(self, text):
         questions = "\0".join(locate(q, text) for kind, q in self.questions if kind == "memory")

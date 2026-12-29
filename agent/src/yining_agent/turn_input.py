@@ -8,7 +8,7 @@ from time import perf_counter
 
 import httpx
 
-from . import adjudication, episodes, occurrence_review, perspective, reading_recovery
+from . import adjudication, episodes, input_wire, occurrence_review, perspective, reading_recovery
 from . import resolution, semantic, version_review
 from .adjudication import InputAudit
 from .contracts import TurnRequest
@@ -33,6 +33,20 @@ def input_only(decision):
     if mind and mind.progress == "pursue":
         mind = mind.model_copy(update={"progress": "defer"})
     return replace(decision, mind=mind, direction=None, links=(), preview=None, action=None)
+
+
+def _accounted(verdict, statuses, accepted, units):
+    """Dependent details inherit their owner only from a confirmed binding.
+
+    A merged experience is one verified excerpt, even if the reviewer used
+    several citations or a supplementary extraction changed their order.
+    """
+    parts = {units[ref] for i, status in enumerate(statuses)
+             if status == "confirmed" and (ref := verdict.citations.get(str(i))) in units}
+    for item in accepted:
+        if item.excerpt:
+            parts.update(source_units(item.excerpt).values())
+    return parts
 
 
 @dataclass
@@ -149,6 +163,15 @@ class InputLane:
     audit: Audit
     deferred: bool
 
+    def primary_view(self, packet, view):
+        if version_review.eligible(view["candidate"], packet):
+            return version_review.ChangeAudit, dict(view, source_units={})
+        if occurrence_review.coordinates(view):
+            return occurrence_review.OccurrenceAudit, view
+        if self.notes and self.req.input.source in ("text", "asr"):
+            return input_wire.inventory_view(self.judge, view)
+        return InputAudit, view
+
     def check(self, trace, *, packet=None, observe=None):
         """Build an independent input review. Observers receive progress only."""
         if packet is None:
@@ -160,12 +183,11 @@ class InputLane:
             view = perspective.input_review(packet, candidate)
             primary = (self.deferred and not packet.get("verify_sentence")
                        and not packet.get("verify_split") and not packet.get("citation_errors"))
-            if primary and version_review.eligible(candidate, packet):
-                schema = version_review.ChangeAudit
+            if primary:
+                schema, view = self.primary_view(packet, view)
+            if schema is version_review.ChangeAudit:
                 instruction = version_review.PROMPT
-                view["source_units"] = {}
-            elif primary and occurrence_review.coordinates(view):
-                schema = occurrence_review.OccurrenceAudit
+            elif schema is occurrence_review.OccurrenceAudit:
                 instruction = occurrence_review.PROMPT
             if "feedback" in packet["continuity"]:
                 instruction += episodes.CONVERSATION_SPACE
@@ -185,7 +207,7 @@ class InputLane:
                                 "玩家直接陳述本人資料才列入 direct。替別人做的事或歧義一律不收。")
             elif packet.get("citation_errors"):
                 instruction += "\n上回的證據範圍無法定位。重新獨立判定；只有原文同時支持歸屬、值和屬性時才核准，核准時優先選 source_units 裡的完整子句編號，禁止截去值。"
-            if candidate.get("facts"):
+            if view["candidate"].get("facts"):
                 instruction += OWNER_SCOPE
             return self.audit(self.judge, instruction, view, schema, trace, "input_review_ms")
         return ReviewStream(perspective.INPUT_FIELDS, evaluate, aliases={"new_facts": "facts"},
@@ -256,6 +278,22 @@ class InputLane:
         return result
 
     async def understand(self, read, review, trace, confirmed, deadline, override=None, source=None):
+        if self.deferred and read.facts and not override:
+            text = self.reader["player"]
+            candidate = read.model_dump(mode="json", include={"action", "facts"})
+            schema, _ = self.primary_view(self.reader, dict(player=text, candidate=candidate,
+                                                            source_units=source_units(text)))
+            if schema is input_wire.InventoryAudit:
+                # Reuse the exact original streaming projection. The reviewer
+                # never saw these unlocatable claims, so it cannot have either
+                # granted or vetoed them. Do not launch a separate owner vote.
+                verdict = await review.resolve(read)
+                if not isinstance(verdict, input_wire.InventoryAudit):
+                    raise ValueError("inventory_contract")
+                trace["unlocatable_claims"] = len(read.facts)
+                clean = read.model_copy(update={"facts": []})
+                return await self.verify(clean, verdict, trace, confirmed, deadline, source,
+                                         passive=False, retryable=False, supplement=None)
         # The independent source reader knows about omissions before the
         # authority vote completes. Overlap only extraction, never a decision.
         gap = self.missing(source, read)
@@ -285,8 +323,8 @@ class InputLane:
             if supplement:
                 await finish(supplement)
 
-    def missing(self, source, read):
-        return bool(source and source.missing(read.facts) and not read.recall
+    def missing(self, source, read, *, accounted=()):
+        return bool(source and source.missing(read.facts, accounted=accounted) and not read.recall
                     and read.who in ("self", "other") and not semantic.AMBIGUOUS.search(self.reader["player"]))
 
     async def verify(self, read, verdict, trace, confirmed, deadline, source, passive, retryable, supplement):
@@ -323,14 +361,6 @@ class InputLane:
             # Authoritative capability boundary. Even a name shared with a
             # prop cannot create an observation on this read-only path.
             decision = semantic.Decision(embodied=True, episode=True, mind=decision.mind)
-        confirmed.retain(self.book, decision)
-        # Establish the authority of this event and any other input first.
-        # A cancelled or failed optional assessment must not erase the event.
-        rejected = trace.get("affect_status") in ("review_rejected", "invalid_perspective", "missing_fields")
-        if decision.event in adjudication.SIGNIFICANT and (changed or rejected):
-            trace["affect_retry_reason"] = "reclassified" if changed else trace["affect_status"]
-            read = await self.reappraise(read, decision, verdict, trace, deadline, corroborated)
-            confirmed.retain(self.book, decision)
         gaps = ("unbound", "ambiguous", "unconfirmed")
         # The overall confidence covers the entire interpretation, including
         # ambiguous details. A fact-only read has its own confidence and a new
@@ -344,7 +374,10 @@ class InputLane:
             if source:
                 remaining = [part for part in source.disclosures if outside_event(part, event_quote)]
                 source = source.model_copy(update={"disclosures": remaining})
-        missing = self.missing(source, read)
+        text = self.reader["player"]
+        units = source_units(text)
+        accounted = _accounted(verdict, trace["claims"], decision.accepted, units)
+        missing = self.missing(source, read, accounted=accounted)
         if isinstance(verdict, version_review.ChangeAudit):
             # A named refusal cannot be overridden by a second extraction.
             # Only complete coverage and a successful version write close a gap.
@@ -352,15 +385,33 @@ class InputLane:
             retryable = False
             if decision.accepted and verdict.whole_source and verdict.coverage:
                 missing = False
-        if missing and len(decision.accepted) == 1 and len(source.disclosures) == 2:
-            # Coverage is measured against what survived authorization, not
-            # just the extractor's topic, which may itself span a boundary.
-            excerpt = decision.accepted[0].excerpt
-            if excerpt and all(part in excerpt for part in source.disclosures):
-                missing = False
         if missing:
             trace["source_gap"] = True
-        omitted = verdict.has_omission(self.reader["player"]) and outside_event(verdict.omission, event_quote)
+        omitted = verdict.has_omission(text) and outside_event(verdict.omission, event_quote)
+        if self.deferred and isinstance(verdict, input_wire.InventoryAudit):
+            # Never trade an independent observation for a narrower candidate.
+            # A disagreement goes through fresh extraction on the original words.
+            observed = {part for span in source.disclosures
+                        for part in source_units(span).values()} if source else set()
+            pending = [key for key, clause in units.items()
+                       if (key in verdict._gaps or clause in observed) and outside_event(clause, event_quote)]
+            if pending:
+                omitted, retryable = True, False
+                trace["incomplete_bindings"] = pending
+                if (not event_quote and not (source and source.continuations)
+                        and verdict._positions and not read.facts
+                        and tuple(pending) == verdict._gaps):
+                    trace["binding_candidates"] = verdict._positions
+        # Checkpoint binding restrictions before optional appraisal or speech
+        # can be interrupted. A restarted worker must still prove each owner.
+        confirmed.retain(self.book, decision)
+        # Establish the authority of this event and any other input first.
+        # A cancelled or failed optional assessment must not erase the event.
+        rejected = trace.get("affect_status") in ("review_rejected", "invalid_perspective", "missing_fields")
+        if decision.event in adjudication.SIGNIFICANT and (changed or rejected):
+            trace["affect_retry_reason"] = "reclassified" if changed else trace["affect_status"]
+            read = await self.reappraise(read, decision, verdict, trace, deadline, corroborated)
+            confirmed.retain(self.book, decision)
         incomplete = (missing or uncertain_facts or omitted or trace.get("invalid_claims")
                       or any(s in gaps for s in trace["claims"]))
         if incomplete and trace.get("report_binding") in ("rejected", "unavailable"):
@@ -559,8 +610,9 @@ class InputLane:
         trace["claim_scopes"] = details["claim_scopes"]
         if "claim_rejections" in details:
             trace["claim_rejections"] = details["claim_rejections"]
+        accounted = _accounted(checked, details["claims"], correction.accepted, packet["source_units"])
         if (any(item not in ("confirmed", "relationship", "merged") for item in details["claims"])
-                or source and source.missing(revised.facts)):
+                or source and source.missing(revised.facts, accounted=accounted)):
             trace.update(coverage_failure="partial", incomplete_input=True)
             return
         trace["coverage_recovered"] = True

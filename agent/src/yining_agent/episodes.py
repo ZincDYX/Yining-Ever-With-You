@@ -731,7 +731,9 @@ def authorize(req, read, verdict, book, trace, consent, now, *, event_corroborat
         trace["claim_scopes"] = [f.operation for f in kept]
     # A rejected event must not change trust or create a plan through the
     # appraisal that was conditioned on it. Keep independent facts and actions.
-    if not sensor and read.event in SIGNIFICANT and not decision.event:
+    if not sensor and not decision.event and (read.event in SIGNIFICANT or (
+            verdict.event in SIGNIFICANT and verdict.agent == "player"
+            and verdict.recipient == "yining" and locate(verdict.quote, text))):
         decision.mind = None
         trace["assessment"] = "unconfirmed_event"
     if decision.event == "betrayal" and decision.mind:

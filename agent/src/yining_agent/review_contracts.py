@@ -110,6 +110,7 @@ questions 每項為物件，使用 kind（類別）、span（分句編號或原�
 period 指屬性版本：目前 current、平常 usual、最早 first、前一版 former、新舊合問 history。分題各填其版本。domain、window 按 event_domain、event_window 的定義逐題填，不明用 any。
 continuations 每項為物件，lead 和 detail 分別填主句和補充分句的編號，subject 填「我」。
 event_domain 與 event_window 各只填一個分類，不填記憶編號。
+最後核對 questions：只收錄玩家真的要求以寧回答的問題，不能把新告知的資訊當成要回憶的問題。玩家陳述現在或過去的事、改變資料、坦白或道歉，本身都填 []。若同時提問，只取詢問部分，不重複計相同片段。
 """
 
 

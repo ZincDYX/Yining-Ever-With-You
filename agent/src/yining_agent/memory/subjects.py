@@ -50,7 +50,7 @@ def bound_to(owner, clause):
     end = start + len(owner)
     if owner == "我" and (possessive(clause) or re.match(r"(?:跟|和|與|与).{1,12}(?:都|一起)", clause[end:])):
         return None
-    if owner != "我" and (owner in ("他", "她", "別人", "對方", "我們", "我们")
+    if owner != "我" and (owner in ("你", "妳", "他", "她", "別人", "對方", "我們", "我们")
                           or re.match(r"(?:說|说|覺得|觉得|以為|以为)我", clause[end:])):
         return None
     return start, end
