@@ -336,14 +336,17 @@ def test_partial_votes_cannot_discard_unexamined_clauses_or_replay_siblings(tmp_
         assert journal.pending(db, "player", "one") is partial
         if partial:
             assert db.execute("SELECT text FROM mem_input_journal").fetchone()[0] == text
+            assert json.loads(db.execute("SELECT remaining FROM mem_input_journal").fetchone()[0]) == ["u2"]
+    # A missing answer can be reviewed again, a negative vote cannot. Even
+    # if the extractor keeps returning the first event, it is never re-voted.
     stamp[0] += timedelta(hours=23)
-    assert not asyncio.run(deferred.recover_one(core))
+    assert asyncio.run(deferred.recover_one(core)) is partial
     stamp[0] += timedelta(hours=1)
     assert not asyncio.run(deferred.recover_one(core))
     with core.store.transaction() as db:
         assert not journal.pending(db, "player", "one")
         assert len(core.store.list(db, "player")) == 1
-    assert len(calls) == 2
+    assert len(calls) == 2 + int(partial)
 
 
 @pytest.mark.parametrize(("text", "owner"), [

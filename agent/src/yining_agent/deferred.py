@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from typing import Literal, NamedTuple
 
 import httpx
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, ValidationError
 
 from . import acting, episodes, semantic, timing
 from .contracts import Data, RULES
@@ -88,7 +88,8 @@ class Item(Data):
 
 
 class Extraction(Data):
-    items: list[Item] = Field(max_length=6)
+    # Decode the envelope first. Candidate validation is local to each item.
+    items: list[object] = Field(max_length=6)
 
 
 class Vote(Data):
@@ -101,7 +102,25 @@ class Vote(Data):
 
 
 class Review(Data):
-    votes: dict[str, Vote] = Field(max_length=6)
+    votes: dict[str, object] = Field(max_length=6)
+
+
+def remember_veto(trace, text, read, verdict):
+    """Carry the foreground reader's refusal across jobs, never its claims."""
+    if not read.facts:
+        return
+    bound = verdict.bind_claims(read.facts, text)
+    units = source_units(text)
+    excluded = set(trace.get("rejected_units", ()))
+    for index, claim in enumerate(read.facts):
+        if index in bound.approved:
+            continue
+        # Repeated values may have several plausible owners. A dropped or
+        # paraphrased literal cannot identify even one permitted subrange.
+        matches = {u for u, part in units.items() if locate(claim.value, part)}
+        excluded.update(matches or units)
+    if excluded:
+        trace["rejected_units"] = [u for u in units if u in excluded]
 
 
 def needs_review(trace, decision):
@@ -124,29 +143,61 @@ def needs_review(trace, decision):
     return any(c in ("unbound", "unconfirmed", "ambiguous", "confidence") for c in trace.get("claims", ()))
 
 
-def independent_items(votes):
-    """No array order may break a tie between conflicting attributions."""
-    candidates = [(item, fact) for item, fact, accepted in votes if accepted]
+def _slot(fact):
+    return (owner_key(fact.subject), fact.excerpt or fact.category or fact.note_domain
+            or folded(normalize(fact.attribute)))
+
+
+def _judge(indexed, votes):
+    """Resolve independent grants. Absence is never approval or a reason to reroll a veto."""
+    candidates = []
+    settled = set()
+    denied = set()
     slots = set()
     owners = {}
     collisions = set()
-    for item, fact in candidates:
-        subject = owner_key(fact.subject)
-        slot = (subject, fact.excerpt or fact.category or fact.note_domain or folded(normalize(fact.attribute)))
+    aligned = votes.keys() <= indexed.keys()
+    for key, (item, fact) in indexed.items():
+        raw = votes.get(key)
+        try:
+            vote = Vote.model_validate(raw)
+        except ValidationError:
+            vote = None
+        # A malformed grant never counts. A categorical refusal still
+        # blocks this unit if the judge added a field or omitted a flag.
+        veto = isinstance(raw, dict) and (raw.get("supported") is False
+                                          or raw.get("kind") in ("relationship", "revision", "other"))
+        if veto or vote is not None and not vote.permits(item):
+            settled.update(item.units)
+            denied.update(item.units)
+            continue
+        if not aligned:
+            # An unknown ID could indicate a shifted index convention.
+            # Never silently attach those approvals to different people.
+            continue
+        if vote is not None:
+            settled.update(item.units)
+        # Count unresolved alternatives too. A missing vote must not break a
+        # tie between conflicting owners or values in the current batch.
+        candidates.append((item, fact, vote))
+        slot = _slot(fact)
         if slot in slots:
             collisions.add(slot)
         slots.add(slot)
         for unit in item.units:
-            owners.setdefault(unit, set()).add(subject)
-    return [fact for item, fact in candidates
-            if not any(len(owners[u]) > 1 for u in item.units)
-            and (owner_key(fact.subject), fact.excerpt or fact.category or fact.note_domain
-                 or folded(normalize(fact.attribute))) not in collisions]
+            owners.setdefault(unit, set()).add(slot[0])
+    facts = []
+    for item, fact, vote in candidates:
+        if _slot(fact) in collisions or any(u in denied or len(owners[u]) > 1 for u in item.units):
+            settled.update(item.units)
+        elif vote is not None:
+            facts.append(fact)
+    return tuple(facts), settled
 
 
 class Findings(NamedTuple):
     facts: tuple[ledger.Assertion, ...] = ()
-    unreviewed: int = 0
+    remaining: tuple[str, ...] = ()
 
 
 class ForegroundBusy(Exception):
@@ -172,7 +223,17 @@ async def verify(core, job, busy) -> Findings:
     if not any(c.isalnum() for c in _QUESTION.sub("", text)):
         return Findings()
     units = source_units(text)
-    view = dict(player=text, source_units=units)
+    if job.remaining is not None and (not job.remaining or not set(job.remaining).issubset(units)):
+        raise ValueError("invalid_review_scope")
+    # Keep the whole input for context: removing a negation or an attribution
+    # can change the meaning. Expose only unresolved IDs as citation targets.
+    questions = _QUESTION.findall(text)
+    eligible = {u: part for u, part in units.items()
+                if (job.remaining is None or u in job.remaining)
+                and not (text.count(part) == 1 and any(part in q for q in questions))}
+    if not eligible:
+        return Findings()
+    view = dict(player=text, source_units=eligible)
     model = core.provider
     judge = model.reviewer or model
     # Exactly one attempt per stage. Retry transport via the durable lease,
@@ -180,13 +241,20 @@ async def verify(core, job, busy) -> Findings:
     raw = await request(model, episodes.BOUNDARY + EXTRACT, view, 460,
                         stage="fact_repair", window=RequestBudget(model, attempts=1))
     items = Extraction.model_validate_json(raw).items
-    if not items:
+    if not items and job.remaining is None:
         return Findings()
-    # A bad span is not a transport failure. It neither blocks siblings nor
-    # triggers repeated attempts until a model happens to approve it.
-    proposed = [(item, bound) for item in items if (bound := item.bind(text, units))]
+    proposed = []
+    for candidate in items:
+        try:
+            item = Item.model_validate(candidate)
+        except ValidationError:
+            continue
+        # Bind against the original positions so a skipped or rejected unit
+        # can never be spliced into an apparently contiguous quotation.
+        if set(item.units) <= eligible.keys() and (bound := item.bind(text, units)):
+            proposed.append((item, bound))
     if not proposed:
-        raise ValueError("invalid_source_coordinates")
+        return Findings(remaining=tuple(eligible))
     await _wait_for_idle(busy)
     with core.store.transaction() as db:
         if not core.review_enabled or not journal.current(db, job, core.store.now()):
@@ -199,16 +267,8 @@ async def verify(core, job, busy) -> Findings:
     raw = await request(judge, episodes.BOUNDARY + CHECK, dict(view, items=candidates),
                         340, stage="binding_review", window=RequestBudget(judge, attempts=1))
     votes = Review.model_validate_json(raw).votes
-    if votes.keys() != indexed.keys():
-        raise ValueError("incomplete_vote")
-    facts = independent_items((item, fact, votes[k].permits(item)) for k, (item, fact) in indexed.items())
-    # A negative vote resolves a candidate. An omitted clause received no
-    # vote at all. Neither case licenses an assertion about its content.
-    reviewed = {u for item, _ in proposed for u in item.units}
-    questions = _QUESTION.findall(text)
-    gaps = sum(1 for u, part in units.items() if u not in reviewed
-               and not (text.count(part) == 1 and any(part in q for q in questions)))
-    return Findings(tuple(facts), gaps)
+    facts, settled = _judge(indexed, votes)
+    return Findings(facts, tuple(u for u in eligible if u not in settled))
 
 
 def _record(db, job, status, metrics, *, returned=False):
@@ -228,16 +288,16 @@ def apply(core, job, findings: Findings, metrics):
             journal.purge(db)
             return
         now = core.store.now()
-        if findings.unreviewed:
-            # Quarantine the original until its existing expiry. Do not
-            # reroll approvals or replay siblings already written here.
-            if not journal.retry(db, job, now, suspend=True):
+        if findings.remaining:
+            # Shrink the lease scope in the same transaction as its writes.
+            # Transport failures on later attempts must preserve this scope.
+            if not journal.retry(db, job, now, suspend=job.attempts >= 3, remaining=findings.remaining):
                 return
         elif not journal.consume(db, job, now):
             return
         codes = [ledger.apply_deferred(core.store, db, job, fact) for fact in findings.facts]
-        status = "partial" if findings.unreviewed else "checked"
-        _record(db, job, status, dict(metrics, writes=codes, unreviewed_units=findings.unreviewed))
+        status = "partial" if findings.remaining else "checked"
+        _record(db, job, status, dict(metrics, writes=codes, unreviewed_units=len(findings.remaining)))
 
 
 def _pause(provider, exc):
@@ -290,7 +350,7 @@ async def recover_one(core, *, busy=None):
         apply(core, job, findings, metrics)
     except (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError, asyncio.CancelledError, ForegroundBusy) as exc:
         # Stop billing for permanent authorization failures, repeatedly
-        # malformed responses and evidence that cannot be bound. The raw
+        # malformed responses and invalid checkpoints. The raw
         # input remains quarantined until expiry or an explicit purge.
         with store.transaction() as db:
             pause = _pause(core.provider, exc)
@@ -299,7 +359,7 @@ async def recover_one(core, *, busy=None):
                 if journal.postpone(db, job, store.now(), seconds=seconds):
                     _record(db, job, reason, metrics, returned=True)
             else:
-                suspend = (job.attempts >= 3 or str(exc) == "invalid_source_coordinates"
+                suspend = (job.attempts >= 3 or str(exc) == "invalid_review_scope"
                            or isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403))
                 if journal.retry(db, job, store.now(), suspend=suspend):
                     _record(db, job, "suspended" if suspend else "retry", metrics)

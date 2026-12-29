@@ -7,6 +7,7 @@ changes in one transaction. A rollback leaves the lease recoverable.
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import json
 from sqlite3 import Connection
 from uuid import uuid4
 
@@ -28,6 +29,7 @@ class Job:
     created_at: datetime
     attempts: int
     token: str = field(repr=False)
+    remaining: tuple[str, ...] | None = None
 
 
 def purge(db: Connection, profile: str | None = None, *, keep: str = "") -> None:
@@ -81,6 +83,48 @@ def discard(db: Connection, req) -> bool:
                            (req.profile_id, req.session_id, req.turn_id, req.date_number)).rowcount)
 
 
+def _unmapped_veto(trace):
+    return any("unconfirmed" in (trace.get(key) or ())
+               for key in ("claims", "initial_claims", "supplement_status"))
+
+
+def restrict_pending(db: Connection, req, trace) -> bool:
+    """Narrow recovery rights before closing the turn in this transaction."""
+    from .proofs import source_units
+
+    rejected = trace.get("rejected_units")
+    if not rejected:
+        return not _unmapped_veto(trace)
+    units = source_units(req.input.text)
+    if not set(rejected).issubset(units):
+        return False
+    keep = [u for u in units if u not in rejected]
+    if not keep:
+        return False
+    return bool(db.execute("""UPDATE mem_input_journal SET remaining=?
+                              WHERE profile_id=? AND session_id=? AND turn_id=? AND date_number=?
+                              AND attempts=0 AND token IS NULL AND remaining IS NULL""",
+                           (json.dumps(keep), req.profile_id, req.session_id, req.turn_id, req.date_number)).rowcount)
+
+
+def _remaining(value, trace):
+    """A corrupt or empty checkpoint must not reopen already adjudicated clauses."""
+    try:
+        if value is None:
+            # Old versions did not distinguish vetoed facts from missing
+            # facts. Without coordinates, no part can be reopened safely.
+            legacy = json.loads(trace) if trace else {}
+            if not isinstance(legacy, dict) or _unmapped_veto(legacy) or legacy.get("rejected_units"):
+                return ()
+            return None
+        items = json.loads(value)
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(items, list) or not all(isinstance(u, str) for u in items):
+        return ()
+    return tuple(items)
+
+
 def claim(db: Connection, now: datetime, *, profile: str | None = None, turn_id: str | None = None,
           lease_seconds: float = 60) -> Job | None:
     """An expired lease is available again even after an abrupt process exit."""
@@ -97,7 +141,7 @@ def claim(db: Connection, now: datetime, *, profile: str | None = None, turn_id:
         args.append(turn_id)
     # Store transactions use BEGIN IMMEDIATE. The selection and lease update
     # are one writer section, with no model calls or awaits inside it.
-    row = db.execute("""SELECT j.* FROM mem_input_journal j JOIN turns t
+    row = db.execute("""SELECT j.*,t.trace FROM mem_input_journal j JOIN turns t
           ON t.profile=j.profile_id AND t.turn=j.turn_id AND t.session=j.session_id
           AND t.date_number=j.date_number
           WHERE t.status IN ('done','closed','cancelled','timed_out') AND j.available<=?"""
@@ -110,7 +154,7 @@ def claim(db: Connection, now: datetime, *, profile: str | None = None, turn_id:
                (token, now.timestamp() + lease_seconds, row["profile_id"], row["turn_id"]))
     return Job(row["profile_id"], row["session_id"], row["turn_id"], row["date_number"],
                row["text"], row["source"], datetime.fromtimestamp(row["created"], timezone.utc),
-               row["attempts"] + 1, token)
+               row["attempts"] + 1, token, _remaining(row["remaining"], row["trace"]))
 
 
 def _lease(job, now):
@@ -129,12 +173,21 @@ def current(db: Connection, job: Job, now: datetime) -> bool:
                         AND token=? AND available>? AND created>?""", _lease(job, now)).fetchone() is not None
 
 
-def retry(db: Connection, job: Job, now: datetime, *, suspend=False) -> bool:
+def retry(db: Connection, job: Job, now: datetime, *, suspend=False, remaining=None) -> bool:
     """Back off transient failures without discarding the sole source on attempt exhaustion."""
     delay = MAX_AGE_SECONDS if suspend else min(3600, 2 ** min(12, job.attempts))
-    return bool(db.execute("""UPDATE mem_input_journal SET token=NULL, available=?
+    checkpoint = None
+    if remaining is not None:
+        from .proofs import source_units
+
+        allowed = job.remaining if job.remaining is not None else source_units(job.text)
+        if not remaining or len(set(remaining)) != len(remaining) or not set(remaining).issubset(allowed):
+            raise ValueError("invalid_review_scope")
+        checkpoint = json.dumps(remaining)
+    return bool(db.execute("""UPDATE mem_input_journal SET token=NULL, available=?,
+                              remaining=coalesce(?,remaining)
                               WHERE profile_id=? AND turn_id=? AND token=? AND available>? AND created>?""",
-                           (now.timestamp() + delay, *_lease(job, now))).rowcount)
+                           (now.timestamp() + delay, checkpoint, *_lease(job, now))).rowcount)
 
 
 def postpone(db: Connection, job: Job, now: datetime, *, seconds: float) -> bool:

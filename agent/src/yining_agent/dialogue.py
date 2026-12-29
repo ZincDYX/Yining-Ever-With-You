@@ -404,7 +404,7 @@ class Dialogue:
                                 f" / {len(plan.memory_refs)} refs / {trace['elapsed_ms']} ms")
             if staged:
                 from .deferred import needs_review
-                if needs_review(trace, decision):
+                if needs_review(trace, decision) and journal.restrict_pending(db, req, trace):
                     trace["input_pending"] = True
                 else:
                     journal.discard(db, req)

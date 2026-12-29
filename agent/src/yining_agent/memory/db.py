@@ -65,6 +65,11 @@ _MIGRATIONS = (
         "CREATE INDEX mem_input_due ON mem_input_journal(available)",
         "CREATE INDEX mem_input_age ON mem_input_journal(created)",
     ),
+    (
+        # NULL retains the original whole-input scope, including pending v4
+        # leases. A partial review stores only source clause IDs, never text.
+        "ALTER TABLE mem_input_journal ADD COLUMN remaining TEXT",
+    ),
 )
 
 
