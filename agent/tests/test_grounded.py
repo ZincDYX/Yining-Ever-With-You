@@ -47,7 +47,8 @@ def runtime(monkeypatch):
 
 
 TEXT = "我的專長是手風琴。"
-FACT = dict(subject="我", attribute="專長", quote=TEXT, value="手風琴")
+FACT = dict(subject="我", attribute="專長", quote="u0", value="手風琴", domain="attribute",
+            operation="add", previous="", antecedent="")
 
 
 def test_reopen_and_recall(tmp_path):
@@ -63,6 +64,7 @@ def test_reopen_and_recall(tmp_path):
         logs = script(m, [turn("手風琴呀，我還想聽。", kind="memory", refs=["e0"])], ["ok"])
         tr, frames, _ = ask(c, m, "我上次跟你說我擅長什麼？", day=2)
         assert not tr["error"] and len(tr["retrieved"]) == 1
+        assert tr["approved_kind"] == "memory" and tr["approved_citations"] == 1
         assert logs[0][1]["memory"]["e0"] == logs[1][1]["evidence"]["e0"]
         assert frames[-1]["memory_refs"] == tr["retrieved"]
 
@@ -109,7 +111,7 @@ def test_only_a_supported_replacement_may_retire_the_original(tmp_path, vote, up
         command(c, 1, "end")
     with app(path, day=2) as (c, m):
         word = "我剛才說錯了，我的專長是中提琴。"
-        new = dict(FACT, operation="correct", previous="e0", value="中提琴", quote="我的專長是中提琴")
+        new = dict(FACT, operation="correct", previous="e0", value="中提琴", quote="u1")
         logs = script(m, [turn("好想聽你演奏。", facts=[new])], ["ok"])
         check = m._complete
 
@@ -164,3 +166,75 @@ def test_facts_keep_original_indices_if_one_quote_has_no_support():
         tr, _, _ = ask(c, m, TEXT)
         assert tr["claims"] == ["unbound", "confirmed"]
         assert tr["input_receipt"]["written"] == 1
+
+
+@pytest.mark.parametrize("bad", ["e0", "u42", "u001", "player", "我", None, 0, [], {}])
+def test_source_handles_cannot_refer_to_another_namespace_or_raw_text(bad):
+    data = turn("好。", facts=[dict(FACT, quote=bad), FACT], affect={"quote": bad})
+    output = grounded.resolve_quotes(data, TEXT)
+    assert output["facts"][0] is None
+    assert output["facts"][1]["quote"] == TEXT[:-1]
+    assert output["affect"]["quote"] == (TEXT if bad == "player" else None)
+    assert data["facts"][1]["quote"] == "u0"
+
+
+def test_schema_defaults_or_bad_antecedent_cannot_turn_into_a_new_attribute():
+    partial = dict(FACT)
+    del partial["operation"]
+    output = grounded.resolve_quotes(turn("好。", facts=[partial, dict(FACT, antecedent="u1")]), TEXT)
+    assert output["facts"] == [None, None]
+
+
+def test_cited_claims_reuse_original_spelling_and_isolate_multiple_owners():
+    text = "我姐姐擅长黑管。她最喜欢紫色。我擅长手风琴。"
+    facts = [dict(FACT, subject="我姐姐", attribute="喜欢的颜色", quote="u1", value="紫色", antecedent="u0"),
+             dict(FACT, quote="u2", value="手风琴")]
+    output = grounded.resolve_quotes(turn("好。", facts=facts, affect={"quote": "u2"}), text)
+    assert output["facts"][0]["antecedent"] == "我姐姐擅长黑管"
+    assert output["facts"][0]["quote"] == "她最喜欢紫色"
+    assert output["facts"][1]["quote"] == output["affect"]["quote"] == "我擅长手风琴"
+
+
+def test_same_typed_evidence_reaches_speaker_and_review(tmp_path):
+    path = tmp_path / "view.db"
+    with app(path) as (c, m):
+        favorite = dict(FACT, value="綠茶", attribute="飲品偏好", domain="drink")
+        script(m, [turn("下次一起喝。", facts=[favorite])], ["ok"])
+        tr, _, _ = ask(c, m, "我最喜歡綠茶。")
+        assert tr["input_receipt"]["written"] == 1
+        command(c, 1, "end")
+    with app(path, day=2) as (c, m):
+        logs = script(m, [turn("你最愛綠茶。", kind="memory", refs=["e0"])], ["ok"])
+        tr, _, _ = ask(c, m, "我平時喜歡哪種飲料？", day=2)
+        assert not tr["error"]
+        assert logs[0][1]["memory"]["e0"]["domain"] == "drink"
+        assert logs[0][1]["memory"]["e0"] == logs[1][1]["evidence"]["e0"]
+
+
+def test_named_ratings_do_not_depend_on_wire_key_order_or_assign_defaults():
+    mood = dict(relief=2, anxiety=4, persistence=None, anger=3, sadness=1, calmness=-1, joy=-3, closeness=-2)
+    impact = dict(agency=5, relevance=7, reserve=1, certainty=9, valence=-5, coping=2, threat=0, intensity=4)
+    raw = dict(scope="direct", event="none", quote="player", confidence=.94, appraisal=impact,
+               feeling=mood, reliability=-3)
+    answer = turn("嗯。", affect=raw)
+    decision = grounded.decode_affect(grounded.resolve_quotes(answer, TEXT)["affect"], {})
+    assert decision.appraisal == (7, -5, 9, 5, 2, 4, 0, 1)
+    assert decision.feeling == (-3, 3, 1, 4, -1, None, -2, 2)
+    del mood["anger"]
+    trace = {}
+    assert grounded.decode_affect(grounded.resolve_quotes(answer, TEXT)["affect"], trace) is None
+    assert trace["affect_status"] == "invalid"
+
+
+@pytest.mark.parametrize("score", [0, 6])
+def test_a_zero_vector_is_observable_without_program_supplied_emotion(score):
+    feelings = dict.fromkeys(grounded.FeelingFields.model_fields, 0)
+    appraisal = dict.fromkeys(grounded.AppraisalFields.model_fields, 0)
+    feelings["joy"] = score
+    appraisal["relevance"] = score
+    affect = dict(scope="direct", event="none", quote="u0", confidence=.96, appraisal=appraisal,
+                  feeling=feelings, reliability=0, link="", target="", same_day=False)
+    with app() as (c, m):
+        script(m, [turn("好呀。", affect=affect)], ["ok"])
+        tr, _, _ = ask(c, m, "我們下午一起曬太陽吧。")
+        assert tr["nonzero_assessment"] is bool(score)

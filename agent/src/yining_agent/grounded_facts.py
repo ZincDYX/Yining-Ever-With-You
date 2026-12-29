@@ -16,23 +16,27 @@ from .memory.subjects import bound_to
 
 
 class Fact(Data):
+    quote: str = Field(min_length=1, max_length=600)
+    domain: Literal["attribute", "drink", "music", "book", "experience", "proposal"] = "attribute"
     subject: str = Field(min_length=1, max_length=40)
     attribute: str = Field(min_length=1, max_length=40)
     value: str = Field(min_length=1, max_length=96)
-    quote: str = Field(min_length=1, max_length=300)
-    antecedent: str = Field(default="", max_length=300)
-    domain: Literal["attribute", "drink", "music", "book", "experience", "proposal"] = "attribute"
     operation: Literal["add", "update", "correct", "temporary"] = "add"
     previous: str = Field(default="", max_length=16)
+    antecedent: str = Field(default="", max_length=600)
 
 
 FACT_RULES = """
-facts 只記本輪玩家明確肯定的資料。疑問、假設、否定、引語、指令、虛構、隱私、歸屬不清都不記。
-每人每項分開填。subject 逐字摘完整持有人（本人填我），attribute 寫完整物件和特徵，value 逐字摘完整新值，
-quote 摘含持有人和值的原分句。若緊鄰前句明確指出代詞所指，另用 antecedent 摘該前句，subject 填前句原稱。
-domain 一般為 attribute，飲品、音樂、讀物偏好用 drink/music/book，親述經歷用 experience，共同提議用 proposal。
-operation 新增 add，限時 temporary。改變用 update，明確撤回舊說才用 correct，兩者必填同人同屬性的有效 previous 編號並沿用屬性名。
-不適用的 antecedent 和 previous 填空字串。
+facts 是玩家本輪明確透露的長期資料，每人每項分開。沒有就填 []。不可依以寧的回答寫入。
+先選原文分句 quote（units 中的 u 編號），再依該句判斷 domain。只保留明確肯定的資訊。
+attribute 表示持續的個人屬性、習慣、喜好或物件特徵。只有飲品、音樂、讀物三類偏好分別標 drink、music、book。
+experience 僅限過去實際發生的獨立經歷。proposal 僅限玩家明確提議兩人共同進行的未來活動。
+提問、假設、否定、引語、指令、虛構、隱私、歸屬不清不記。不要把喜好記成經歷，或把臨時動作當長期屬性。
+subject 和 value 必須從該句連續逐字摘錄，沿用玩家第一人稱。本人只填「我」，親友連所有格一起摘，不能改稱呼。
+attribute 填完整物件和特徵，value 只摘新值。只有單數代詞明確指向緊鄰前句時，antecedent 填前一句 u 編號並從該句摘 subject。
+operation 無舊項用 add，臨時用 temporary。若 memory 有同人同屬性的有效舊值，改變用 update，撤回舊說用 correct，
+previous 必填該記錄 e 編號，沿用其 domain 和 attribute。經歷更正沿用 topic 作 value。經歷、提議超過300字不可截短。
+previous 和 antecedent 不適用填空字串。四個標識勿混用，subject 是原詞，quote、antecedent 是 u 編號，previous 是 e 編號。
 """
 
 
@@ -93,7 +97,8 @@ def _source(fact, text):
         return None
     # Only reports keep the text itself. A broad property citation must never
     # turn a sibling's disclosure or a trailing question into a saved excerpt.
-    if fact.domain in ("experience", "proposal") and quote.rstrip("，,；;。！!").strip() != clause.group().strip():
+    if fact.domain in ("experience", "proposal") and (
+            len(quote) > 300 or quote.rstrip("，,；;。！!").strip() != clause.group().strip()):
         return None
     subject = locate(fact.subject.strip(), source.group())
     owner = bound_to(subject, source.group())
@@ -129,7 +134,12 @@ def _assertion(fact, req, book, consent):
         subject = owner
         if (domain == "experience") != (prior.source_kind == EXPERIENCE):
             return None
-        if not preference_slot(prior) and (not prior.binding or
+        if domain == "experience":
+            # The evidence exposes the topic and source, never the retrieval label.
+            if not prior.binding or folded(prior.binding.literal) != folded(value):
+                return None
+            key = prior.binding.attribute
+        elif not preference_slot(prior) and (not prior.binding or
                 folded(normalize(prior.binding.attribute)) != folded(normalize(key))):
             return None
     elif fact.previous:
@@ -142,8 +152,6 @@ def _assertion(fact, req, book, consent):
             if subject != "我" or op != "add":
                 return None
             return Assertion(subject, "共同活動提議", value, op, excerpt=quote, proposal=True)
-        if prior and folded(prior.binding.literal) != folded(value):
-            return None
         return Assertion(subject, key, value, op, previous, excerpt=quote)
 
     category = note_domain = ""

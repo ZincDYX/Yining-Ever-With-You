@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from yining_agent.grounded_facts import Fact, accepted_facts, fact_results
 from yining_agent.memory import MemoryStore, ledger
-from yining_agent.memory.facts import EXPERIENCE, OPEN_PREFERENCE, PROPOSAL
+from yining_agent.memory.facts import EXPERIENCE, OPEN_PREFERENCE, PROPOSAL, property_of
 
 
 def request(text, day=1, source="text", confidence=None):
@@ -201,3 +201,54 @@ def test_completed_report_and_invitation_retain_their_own_quotes_only():
             assert ledger.apply(store, db, req, row, True) == "ADD"
         rows = store.properties(db, "case")
         assert {(r.source_kind, r.content) for r in rows} == {(EXPERIENCE, report.quote), (PROPOSAL, invitation.quote)}
+
+
+def test_experience_correction_uses_the_visible_topic_and_keeps_the_original_index():
+    first = Fact(subject="我", attribute="周末活动", value="陶艺课", quote="我周六参加了陶艺课", domain="experience")
+    with closing(MemoryStore(":memory:")) as store, store.transaction() as db:
+        assert write(store, db, 1, first) == "ADD"
+        old, = store.properties(db, "case")
+        visible = property_of(old)
+        assert "attribute" not in visible
+        change = Fact(subject=visible["subject"], attribute="课程", value=visible["topic"], domain="experience",
+                      operation="correct", previous="e0", quote="我说错了实际是周日参加了陶艺课")
+        for fields in ({"subject": "小荷", "quote": "小荷周日参加了陶艺课"},
+                       {"value": "绘画课", "quote": "我周日参加了绘画课"},
+                       {"operation": "update"}, {"domain": "attribute"}, {"previous": ""}):
+            bad = change.model_copy(update=fields)
+            assert not accepted_facts(request(bad.quote, 2), [bad], book([old]), True)
+        assert not accepted_facts(request(change.quote, 2), [change], book([old]), False)
+        assert write(store, db, 2, change) == "CORRECT"
+        new, retired = store.properties(db, "case")
+        assert retired.status == "corrected" and new.supersedes_id == retired.id
+        assert new.binding.attribute == first.attribute and new.binding.slot == old.binding.slot
+        assert new.content == change.quote
+
+
+def test_full_length_attribute_evidence_is_verified_without_storing_the_quote():
+    text = "我" + "一直" * 297 + "最喜欢红茶"
+    assert len(text) == 600
+    with closing(MemoryStore(":memory:")) as store, store.transaction() as db:
+        assert write(store, db, 1, drink(text)) == "ADD"
+        first, = store.properties(db, "case")
+        assert first.value == "紅茶" and first.content != text
+        antecedent = "小荷" + "练习" * 150 + "编织"
+        fact = Fact(subject="小荷", attribute="毛线颜色", value="银色", quote="她的毛线是银色", antecedent=antecedent)
+        req = request(antecedent + "。" + fact.quote, 2)
+        row, = accepted_facts(req, [fact], book([first]), True)
+        assert ledger.apply(store, db, req, row, True) == "ADD"
+        assert store.properties(db, "case")[0].content == "小荷 · 毛线颜色 · 银色"
+
+
+@pytest.mark.parametrize("domain", ["experience", "proposal"])
+def test_report_must_fit_storage_without_truncation(domain):
+    quote = "我" + "认真" * 148 + "做花瓶"
+    assert len(quote) == 300
+    with closing(MemoryStore(":memory:")) as store, store.transaction() as db:
+        fact = Fact(subject="我", attribute="手工", value="做花瓶", quote=quote, domain=domain)
+        assert write(store, db, 1, fact) == "ADD"
+        old, = store.properties(db, "case")
+        assert old.content == quote
+        req = request(quote + "了", 2)
+        over = fact.model_copy(update={"quote": req.input.text})
+        assert fact_results(req, [over, fact], book([old]), True) == (None, None)

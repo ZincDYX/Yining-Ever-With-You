@@ -31,13 +31,51 @@ class Affect(Data):
     reliability: Shift | None = None
 
 
+class AppraisalFields(Data):
+    relevance: Rating
+    valence: Shift
+    certainty: Rating
+    agency: Rating
+    coping: Rating
+    intensity: Rating
+    threat: Rating
+    reserve: Rating
+
+
+class FeelingFields(Data):
+    joy: Shift
+    anger: Shift
+    sadness: Shift
+    anxiety: Shift
+    calmness: Shift
+    persistence: Rating | None
+    closeness: Shift
+    relief: Shift
+
+
+class CitedAffect(Affect):
+    quote: str = Field(pattern=r"^(player|u[0-9]{1,3})$")
+    appraisal: AppraisalFields | None
+    feeling: FeelingFields | None
+
+
+def ratings(raw, model):
+    """Map named wire scores by key, not by the provider's output order."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.keys() != model.model_fields.keys():
+        return {}  # Fail existing score validation without fabricating a neutral vector.
+    return tuple(raw[key] for key in model.model_fields)
+
+
 AFFECT_GUIDE = """
-無新感受或事件填 affect=null。只評玩家此刻直接對以寧說的話（scope=direct，quote 逐字摘完整原句，confidence 0..1）。
+無新感受或事件填 affect=null。只評玩家此刻直接對以寧說的話（scope=direct，quote 填該事件的 u 編號，涉及多個分句時填 player 表示本輪整段，confidence 0..1）。
 轉述、假設、回顧、提問、歸屬不清填 null，否定不算承認。只有感受用 event=none。
 betrayal 限本人承認戀愛不忠，attraction 限對第三人心動，向伴侶示愛用 care。recall/forgot/mistake 限已聽過的物件故事。
-為舊事致歉用 apology，link 填該事 unresolved 編號。fulfillment 限已履行的外部約定，與已知失約 breach 都連 open。
+為舊事致歉用 apology，link 填該事 unresolved 編號。fulfillment 限已履行的外部約定，並連 open。玩家承認自己未遵守約定用 breach，若有對應的 open 才填 link，首次得知失約時 link 留空。
 target 填 attraction 的第三人原詞或故事、承諾的物件 id。其餘 link、target 留空。same_day 僅承諾本次內履行時為 true。
-appraisal 依序為相關、利弊、確定、責任、應對、強度、新增第三者威脅、掩飾（整數 0..9，利弊可負）。
+appraisal 按以寧如何理解這件事評估關係相關性、利弊、確定性、責任、應對、影響強度、新增第三者威脅、掩飾。整數 0..9，valence 利弊可負。
+根據 state 和過去的關係評估這件事帶來的改變。零表示對該方面沒有影響。不能評估時填 null，勿用全零佔位。
 feeling 為喜、怒、悲、焦慮、平靜、持續程度、親近、釋然。除持續程度 0..9 外填整數變化 -9..9，增強為正。
 reliability 為可靠性判斷變化 -9..9，無新證據填 0。無法評估的分數組填 null。
 """
