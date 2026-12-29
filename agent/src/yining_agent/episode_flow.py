@@ -16,6 +16,7 @@ from .dialogue import check_pending, elapsed
 from .memory.context import Directory, directory
 from .memory.continuations import (REPORT_SCOPE, confirm_report, corroborate, extend_report,
                                    pending_report, reconcile_reports, report_properties)
+from .memory.subjects import OWNER_SCOPE
 from .memory.proofs import keep_confirmed, needs_sentence_proof, outside_event, source_units, split_claims
 from .planning import validate
 from .providers import ChatProvider, layers
@@ -455,6 +456,8 @@ def input_check(judge, packet, trace, overlap=None):
                             "玩家直接陳述本人資料才列入 direct。替別人做的事或歧義一律不收。")
         elif packet.get("citation_errors"):
             instruction += "\n上回的證據範圍無法定位。重新獨立判定；只有原文同時支持歸屬、值和屬性時才核准，核准時優先選 source_units 裡的完整子句編號，禁止截去值。"
+        if candidate.get("facts"):
+            instruction += OWNER_SCOPE
         return audit(judge, instruction, view, schema, trace, "input_review_ms")
     return ReviewStream(perspective.INPUT_FIELDS, check, aliases={"new_facts": "facts"},
                         observe=overlap.observe_reading if overlap else None)
@@ -588,6 +591,20 @@ async def reconcile(judge, reader, read, verdict, trace):
     return read, verdict, corroborated
 
 
+def _missing_occurrence_vote(result, read, source, units):
+    """A positive, grounded pair still needs a second independent vote."""
+    return (result.occurrence == "player_report" and result.approved == result.direct == [0, 1]
+            and list(units) == [result.lead, result.detail] and result.event == read.event == "none"
+            and read.who == "self" and not read.recall and read.action == "none"
+            and len(read.facts) == 2 and all(f.operation == "add" and not f.previous and f.subject == "我"
+                                             and f.domain == "experience" for f in read.facts)
+            and source is not None and source.owner in ("unclear", "player")
+            and source.presentation == "unspecified" and source.question == "other"
+            and not (source.questions or source.premise or source.continuations or source._report)
+            and source.owner_words in ("", "我") and all(s == "我" for s in source.subjects)
+            and all(s in units.values() for s in source.disclosures))
+
+
 @dataclass(frozen=True)
 class InputLane:
     model: ChatProvider
@@ -652,7 +669,12 @@ class InputLane:
         result = verdict if report else corroborate(verdict, source)
         if isinstance(result, occurrence_review.OccurrenceAudit):
             if not result._report or not result.approved:
-                trace["report_binding"] = "rejected"
+                if (not report and not trace.get("rejected_units")
+                        and _missing_occurrence_vote(result, read, source, units)):
+                    trace.update(report_binding="unavailable", occurrence_gap=True,
+                                 incomplete_bindings=list(units))
+                else:
+                    trace["report_binding"] = "rejected"
                 return result.model_copy(update={"approved": [], "direct": []})
             trace["report_binding"] = "confirmed"
         return result
@@ -719,7 +741,8 @@ class InputLane:
             trace["revision_context"] = True
         decision = self.authorize(read, verdict, trace, corroborated=corroborated)
         from . import deferred
-        deferred.remember_veto(trace, self.reader["player"], read, verdict)
+        if not trace.get("occurrence_gap"):
+            deferred.remember_veto(trace, self.reader["player"], read, verdict)
         if passive:
             # Authoritative capability boundary. Even a name shared with a
             # prop cannot create an observation on this read-only path.

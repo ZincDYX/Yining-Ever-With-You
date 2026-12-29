@@ -144,10 +144,11 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
             if watch:
                 return await _progressive(review, pieces, window.seconds)
             return await review.consume(pieces)
-        if os.getenv("YINING_STREAM_REVIEWS", "0") == "1" and stage in {
+        stream_check = stage in {
             "speech_review", "source", "input_review", "stance_review", "coverage_review",
             "binding_review", "fact_repair", "part_repair", "relation_review", "feeling_review", "parent_review",
-        }:
+        } or (stage == "response" and schema is not None)
+        if os.getenv("YINING_STREAM_REVIEWS", "0") == "1" and stream_check:
             # Keep the exact same job, schema, deadline and attempt budget.
             # events() validates the end marker and reports first content.
             # A valid-looking JSON prefix is never a completed verdict.

@@ -16,7 +16,7 @@ from .memory.anchors import PREFERENCE_LABELS, folded, locate, open_preference, 
 from .memory.continuations import coalesced_report
 from .memory.proofs import direct_player_claim, experience_excerpt, outside_event, source_units, support
 from .memory.models import Feeling, Perspective
-from .memory.subjects import possessive
+from .memory.subjects import OWNER_SCOPE, possessive
 from .psychology.exposure import bind_exposure
 from .story import norm
 
@@ -170,7 +170,7 @@ EXPOSURE = """
 threat 只評這輪新確認的第三人戀愛介入風險。伴侶承認有另一段關係或不忠行為時，按情境評估 1..9，對其他人心動的自述可為 0..9。其餘情況填 0。重提舊事可以難過，但不重複計入風險。是否生氣、難過或隱藏反應在 feeling 和 reserve 分別判斷。
 """
 
-READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE + """
+READ = BOUNDARY + RELATIONSHIP_SCOPE + FOCUS_SCOPE + EXPOSURE + OWNER_SCOPE + """
 先從第三人稱分析 player 最後這次輸入。player 中每個第一人稱代詞都是玩家，不是以寧。情緒只評估以寧。
 依實際情境判斷，數值僅示意。按末尾唯一的輸出格式填必填欄，省略無關的選填值。
 選填：有事件提供 affection_target,target_span,link。涉及承諾提供 promise_window,promise_target,outcome。指定約會才填 day。選證據前先填 period，若有任一屬性需同時回答新舊兩版，整輪用 history，其他屬性只選提問所需版本。

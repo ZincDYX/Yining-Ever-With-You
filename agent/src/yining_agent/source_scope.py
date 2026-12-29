@@ -10,11 +10,12 @@ from .event_scope import EVENT_INSTRUCTION, EventDomain, EventWindow
 from .memory.anchors import folded, locate
 from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence, original_pair
 from .memory.facts import family_role, owner_key, property_of, recall_owner
+from .memory.subjects import OWNER_SCOPE
 from .memory.proofs import source_units
 from .review_contracts import QuestionTarget
 
 
-PROMPT = """
+PROMPT = OWNER_SCOPE + """
 你正在讀玩家對沈以寧說的一句話，這是一對一的對話，第二人稱通常指沈以寧本人，引述時才按引述裡的角色判斷。只判斷 player，不猜答案。只輸出下列 JSON。
 topic 如有只用於理解追問在談哪個話題。延續當下關係或感受的追問屬 other，不是個人傳記。topic 絕不可用於填入引文、歸屬、授權、問題的前提或新事實，全部只從 player 取。
 {"owner":"unclear","owner_words":"","subjects":[],"presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":"","questions":[],"event_domain":"any","event_window":"any"}

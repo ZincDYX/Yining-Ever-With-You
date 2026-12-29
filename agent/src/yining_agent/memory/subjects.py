@@ -4,6 +4,13 @@ import re
 from .statements import normalize
 
 
+OWNER_SCOPE = """
+歸屬規則：先找持有人，再區分他的物件與物件的屬性。若資料屬於某人的物件，主人欄只填那個人，物件類別及要描述的特徵放在屬性欄。若同一人有多件同類物品，保留區別，無法區分時不要合併。
+玩家本人一律摘「我」。親友使用原句中連續、能識別的完整稱謂，所有格一起保留；不可把相隔的字拼在一起。引用資料的主體與回話者無關。
+更新同一物件的屬性只保留新值，原值或改變這件事本身不能充當新值。引用必須落在有新值的分句，省略主詞另標先行詞。
+"""
+
+
 # In 我室友, 我 is a possessive, not the subject of the following predicate.
 # Veto only. Which claim to propose is always a model decision.
 _POSSESSIVE = re.compile(

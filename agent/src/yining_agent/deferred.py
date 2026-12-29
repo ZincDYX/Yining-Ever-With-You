@@ -1,5 +1,6 @@
 """Recover omitted disclosures without reopening a turn or repeating its effects."""
 import asyncio
+from collections import Counter
 from contextlib import asynccontextmanager
 import json
 import logging
@@ -19,7 +20,7 @@ from .memory.anchors import folded, locate
 from .memory.facts import Claim, owner_key
 from .memory.proofs import source_units
 from .memory.statements import normalize
-from .memory.subjects import bound_to
+from .memory.subjects import OWNER_SCOPE, bound_to
 from .model_request import RateLimited, RequestBudget, _retry_delay, rate_limited, request
 
 log = logging.getLogger(__name__)
@@ -170,7 +171,7 @@ def _slot(fact):
             or folded(normalize(fact.attribute)))
 
 
-def _judge(indexed, votes, extensions, *, require_owner=False):
+def _judge(indexed, votes, extensions, *, require_owner=False, reasons=None):
     """Resolve independent grants. Absence is never approval or a reason to reroll a veto."""
     candidates = []
     settled = set()
@@ -179,6 +180,7 @@ def _judge(indexed, votes, extensions, *, require_owner=False):
     owners = {}
     collisions = set()
     aligned = votes.keys() <= indexed.keys()
+    reasons = Counter() if reasons is None else reasons
     for key, (item, fact) in indexed.items():
         raw = votes.get(key)
         try:
@@ -190,17 +192,31 @@ def _judge(indexed, votes, extensions, *, require_owner=False):
         veto = isinstance(raw, dict) and (raw.get("supported") is False
                                           or raw.get("kind") in ("relationship", "revision", "other"))
         anchor = extensions.get(key)
-        if veto or vote is not None and (
-                not vote.permits(item) or vote.subject and vote.subject != fact.subject
-                or vote.lead and (not anchor or vote.lead != anchor.lead)):
+        reason = ""
+        if veto:
+            reason = "denied"
+        elif vote and not vote.permits(item):
+            reason = "domain"
+        elif vote and vote.subject and locate(vote.subject, fact.subject) != fact.subject:
+            # Compare the complete original subject. A substring, nickname or
+            # possessive with its prefix removed is never an alternate spelling.
+            reason = "owner"
+        elif vote and vote.lead and (not anchor or vote.lead != anchor.lead):
+            reason = "lead"
+        if reason:
+            reasons[reason] += 1
             settled.update(item.units)
             denied.update(item.units)
             continue
         if not aligned:
+            reasons["vote_range"] += 1
             # An unknown ID could indicate a shifted index convention.
             # Never silently attach those approvals to different people.
             continue
-        if vote and ((anchor and not vote.lead) or ((anchor or require_owner) and not vote.subject)):
+        if vote is None:
+            reasons["vote_missing" if raw is None else "vote_invalid"] += 1
+        elif (anchor and not vote.lead) or ((anchor or require_owner) and not vote.subject):
+            reasons["incomplete_binding"] += 1
             vote = None
         if vote is not None:
             settled.update(item.units)
@@ -216,6 +232,7 @@ def _judge(indexed, votes, extensions, *, require_owner=False):
     facts = []
     for item, fact, vote, anchor in candidates:
         if _slot(fact) in collisions or any(u in denied or len(owners[u]) > 1 for u in item.units):
+            reasons["conflict"] += 1
             settled.update(item.units)
         elif vote is not None:
             facts.append((fact, (anchor.detail,) if anchor else tuple(item.units), anchor))
@@ -227,6 +244,7 @@ class Findings(NamedTuple):
     remaining: tuple[str, ...] = ()
     citations: tuple[tuple[str, ...], ...] = ()
     anchors: tuple[recovery.Anchor | None, ...] = ()
+    reasons: tuple[tuple[str, int], ...] = ()
 
 
 class ForegroundBusy(Exception):
@@ -265,6 +283,12 @@ async def verify(core, job, busy) -> Findings:
             return Findings()
         rows = core.store.turn_records(db, job.profile_id, job.session_id, job.turn_id)
         eligible, anchors = recovery.partition(rows, job, units, eligible)
+        pair = db.execute("""SELECT json_extract(trace,'$.occurrence_gap') FROM turns
+                            WHERE profile=? AND session=? AND turn=?""",
+                          (job.profile_id, job.session_id, job.turn_id)).fetchone()[0] == 1
+        if pair and (not job.require_owner or len(units) != 2 or units != eligible or rows and any(
+                r.kind in ("note", "preference", "relationship") for r in rows)):
+            raise ValueError("invalid_review_scope")
     if not eligible:
         return Findings()
     view = dict(player=text, source_units=eligible)
@@ -274,32 +298,42 @@ async def verify(core, job, busy) -> Findings:
     judge = model.reviewer or model
     # Exactly one attempt per stage. Retry transport via the durable lease,
     # never a cascading retry of the dialogue or its consequences.
-    raw = await request(model, episodes.BOUNDARY + EXTRACT, view, 460,
+    raw = await request(model, episodes.BOUNDARY + EXTRACT + OWNER_SCOPE, view, 460,
                         stage="fact_repair", window=RequestBudget(model, attempts=1))
     items = Extraction.model_validate_json(raw).items
-    if not items and job.remaining is None and not rows:
-        return Findings()
+    reasons = Counter()
+    if not items:
+        reasons["empty_extraction"] += 1
+        if job.remaining is None and not rows:
+            return Findings(reasons=tuple(reasons.items()))
     proposed = []
     extensions = {}
     for candidate in items:
         try:
             item = Item.model_validate(candidate)
         except ValidationError:
+            reasons["invalid_item"] += 1
+            continue
+        if pair and (item.domain != "experience" or item.subject != "我" or item.units != list(units)):
+            reasons["incomplete_pair"] += 1
             continue
         # Bind against the original positions so a skipped or rejected unit
         # can never be spliced into an apparently contiguous quotation.
         anchor = recovery.extension(item, anchors)
         if not anchor and not set(item.units) <= eligible.keys():
+            reasons["outside_scope"] += 1
             continue
         if not (bound := item.bind(text, units)):
+            reasons["unbound"] += 1
             continue
         if anchor:
             if bound.literal not in eligible[anchor.detail] or bound.literal in anchor.excerpt:
+                reasons["detail"] += 1
                 continue
             extensions[f"f{len(proposed)}"] = anchor
         proposed.append((item, bound))
     if not proposed:
-        return Findings(remaining=tuple(eligible))
+        return Findings(remaining=tuple(eligible), reasons=tuple(reasons.items()))
     await _wait_for_idle(busy)
     with core.store.transaction() as db:
         if not core.review_enabled or not journal.current(db, job, core.store.now()):
@@ -309,21 +343,30 @@ async def verify(core, job, busy) -> Findings:
     # giving the background writer authority to make an ordinary note.
     indexed = {f"f{i}": pair for i, pair in enumerate(proposed)}
     candidates = {k: item.model_dump(exclude={"domain"}) for k, (item, _) in indexed.items()}
-    raw = await request(judge, episodes.BOUNDARY + CHECK, dict(view, items=candidates),
+    raw = await request(judge, episodes.BOUNDARY + CHECK + OWNER_SCOPE, dict(view, items=candidates),
                         340, stage="binding_review", window=RequestBudget(judge, attempts=1))
     votes = Review.model_validate_json(raw).votes
-    grants, settled = _judge(indexed, votes, extensions, require_owner=job.require_owner)
+    grants, settled = _judge(indexed, votes, extensions, require_owner=job.require_owner, reasons=reasons)
     return Findings(tuple(f for f, _, _ in grants), tuple(u for u in eligible if u not in settled),
-                    tuple(c for _, c, _ in grants), tuple(a for _, _, a in grants))
+                    tuple(c for _, c, _ in grants), tuple(a for _, _, a in grants), tuple(reasons.items()))
 
 
 def _record(db, job, status, metrics, *, returned=False):
     # Keep only counters. Never copy either model's raw response into trace.
     calls = sum(r["calls"] for r in metrics.get("model_calls", {}).values())
+    prior = db.execute("""SELECT json_extract(trace,'$.background_totals') FROM turns
+                         WHERE profile=? AND turn=? AND session=?""",
+                       (job.profile_id, job.turn_id, job.session_id)).fetchone()[0]
+    totals = json.loads(prior) if prior else {}
+    for key, counts in (("writes", Counter(c for c in metrics.get("writes", ()) if c in ("ADD", "EXTEND"))),
+                        ("reasons", Counter(metrics.get("reasons", {})))):
+        totals[key] = dict(Counter(totals.get(key, {})) + counts)
     db.execute("""UPDATE turns SET trace=json_set(trace,'$.input_pending',json(?),
                   '$.background_calls',coalesce(json_extract(trace,'$.background_calls'),0)+?,
+                  '$.background_totals',json(?),
                   '$.background_review',json(?)) WHERE profile=? AND turn=? AND session=? AND trace IS NOT NULL""",
                ("false" if status in ("checked", "blocked") else "true", calls,
+                json.dumps(totals),
                 json.dumps(dict(status=status, attempts=job.attempts - int(returned), **metrics)),
                 job.profile_id, job.turn_id, job.session_id))
 
@@ -338,28 +381,34 @@ def apply(core, job, findings: Findings, metrics):
             return
         pending = set(findings.remaining)
         codes = []
+        reasons = Counter(dict(findings.reasons))
         for i, fact in enumerate(findings.facts):
             anchor = findings.anchors[i] if findings.anchors else None
             if anchor and not anchor.current(core.store.turn_records(db, job.profile_id, job.session_id, job.turn_id)):
                 codes.append("STALE")
+                reasons["stale"] += 1
                 continue
             code = ledger.apply_deferred(core.store, db, job, fact)
             codes.append(code)
-            if code == "CLARIFY" and findings.citations and not (fact.category or fact.note_domain):
-                # An ambiguous owner or open attribute was not written. Never
-                # retry a canonical slot conflict as an unrelated property.
-                pending.update(findings.citations[i])
+            if code == "CLARIFY":
+                # Never let a second extraction rename a conflicting slot.
+                reasons["ledger_conflict"] += 1
+                if not findings.remaining and findings.citations and not (fact.category or fact.note_domain):
+                    pending.update(findings.citations[i])
         # Preserve unresolved coordinates, including ledger refusals, in the
         # same write transaction. A failed lease transition rolls back writes.
         if pending:
             remaining = tuple(u for u in source_units(job.text) if u in pending)
-            committed = journal.retry(db, job, now, suspend=job.attempts >= 3, remaining=remaining)
+            quarantine = not findings.remaining and "CLARIFY" in codes
+            committed = journal.retry(db, job, now, suspend=quarantine or job.attempts >= 3,
+                                      remaining=remaining)
         else:
             committed = journal.consume(db, job, now)
         if not committed:
             raise RuntimeError("lost_review_lease")
         status = "partial" if pending else ("blocked" if {"CLARIFY", "STALE"}.intersection(codes) else "checked")
-        _record(db, job, status, dict(metrics, writes=codes, unreviewed_units=len(pending)))
+        _record(db, job, status, dict(metrics, writes=codes, unreviewed_units=len(pending),
+                                      reasons=dict(reasons)))
 
 
 def _pause(provider, exc):
