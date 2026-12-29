@@ -86,19 +86,38 @@ class SourceWire(Data):
         return data
 
 
+QUESTION_PAIRS = """
+questions 使用陣列，每項填 [類別, 分句編號或原文]，沒有口頭問題時填 []。
+"""
+
+_QUESTION_JSON = QUESTION_PAIRS + """
+只輸出 JSON 物件，欄位限 question、questions、event_domain、event_window。
+"""
+
+_SOURCE_JSON = QUESTION_PAIRS + """
+只輸出 JSON 物件，填 owner、owner_words、subjects、items、presentation、veto_words、disclosures、question、premise、questions、continuations、event_domain、event_window。
+subjects、items 填原文字串陣列，disclosures 填分句編號陣列。continuations 每項填 [主句編號, 補充分句編號, "我"]。無摘錄用空字串，無項目用 []。
+"""
+
 QUESTION_FORMAT = """
-按固定 JSON schema 填寫。每個 questions 元素使用 kind 和 span。無獨立提問時填 []。
-各 span 必須是不同的分句編號或逐字原文。若多個問題共用同一分句，各用一段能辨認的不同原文。
-省略的頂層類別填 other，不授權任何操作。
+依 JSON schema 輸出，每個 questions 物件只填 kind（類別）與 span（分句編號或原文）。沒有口頭問題時填 []。
 """
 
 SOURCE_FORMAT = """
-本端使用固定 JSON schema，語義和證據要求不變。無內容時字串填空字串，陣列填 []。
-questions 每項用 kind、span、owner、period、domain、window。owner 抄該題的資料所有者原文，第一人稱填我；共同事件、未明或非回憶填空。保留親屬稱呼，勿把所有格的我另算一人。
+依 JSON schema 輸出，無摘錄用空字串，無項目用 []。disclosures 只填分句編號。
+questions 每項為物件，使用 kind（類別）、span（分句編號或原文）、owner、period、domain、window。
+每項 owner 抄該題的資料所有者原文，第一人稱填我。共同事件、未明或非回憶填空。保留親屬稱呼，勿把所有格的我另算一人。
 period 指屬性版本：目前 current、平常 usual、最早 first、前一版 former、新舊合問 history。分題各填其版本。domain、window 按 event_domain、event_window 的定義逐題填，不明用 any。
-continuations 的每一項使用 {"lead":"u0","detail":"u1","subject":"我"}，沒有合法關係用 []。
+continuations 每項為物件，lead 和 detail 分別填主句和補充分句的編號，subject 填「我」。
 event_domain 與 event_window 各只填一個分類，不填記憶編號。
 """
+
+
+def source_contract(*, restricted: bool, strict: bool):
+    """Select both the parser and the matching instructions for this read."""
+    if restricted:
+        return (QuestionWire, QUESTION_FORMAT) if strict else (None, _QUESTION_JSON)
+    return (SourceWire, SOURCE_FORMAT) if strict else (None, _SOURCE_JSON)
 
 
 IMMEDIATE = """

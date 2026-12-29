@@ -69,7 +69,6 @@ class Coordinator:
         self.store, self.provider, self.mode, self.source = store, provider, mode, source
         self.psy = Psychology(store)
         self.pending = {}
-        self.spoken_inputs = {}
         self.dialogue = Dialogue(self)
         if not self.review_enabled:
             with store.transaction() as db:
@@ -259,33 +258,13 @@ class Coordinator:
         db.execute("UPDATE turns SET status=?,plan=?,trace=? WHERE profile=? AND turn=?",
                    ("acting" if plan.actions else "done", plan.model_dump_json(), json.dumps(trace), *key))
 
-    def _retain_spoken_input(self, db, profile, session, turn):
-        # Playback may have been interrupted while the optional affect pass
-        # was still running. Only retain independently admitted player input.
-        entry = self.spoken_inputs.get((profile, turn))
-        if not entry or self.mode != "FullSystem":
-            return
-        req, confirmed = entry
-        if (req.session_id != session or not confirmed.decision
-                or confirmed.decision.action or not self.provider.notes):
-            return
-        if req.date_number:
-            date = db.execute("SELECT day FROM dates WHERE profile=?", (profile,)).fetchone()
-            if not date or date[0] != req.date_number:
-                return
-        self.store.expire(db, profile)
-        expected = {m.id: m for m in confirmed.evidence}
-        if expected != {m.id: m for m in self.store.by_id(db, profile, expected)}:
-            return
-        self.evidence(db, req, decision=confirmed.decision)
-
     def cancel(self, profile, session, turn):
         with self.store.transaction() as db:
             row = db.execute("""UPDATE turns SET status='cancelled' WHERE profile=? AND session=?
                                 AND turn=? AND status IN ('pending','acting')""",
                              (profile, session, turn))
             if row.rowcount:
-                self._retain_spoken_input(db, profile, session, turn)
+                self.dialogue.interrupt(db, profile, session, turn)
                 task = self.pending.get((profile, turn))
                 if task:
                     task.cancel()

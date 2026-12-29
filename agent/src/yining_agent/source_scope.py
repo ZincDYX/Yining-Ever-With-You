@@ -8,21 +8,27 @@ from . import answer_parts
 from .contracts import Data
 from .event_scope import EVENT_INSTRUCTION, EventDomain, EventWindow
 from .memory.anchors import folded, locate
-from .memory.continuations import CONTINUATION_PROMPT, Continuations, ReportEvidence, original_pair
+from .memory.continuations import Continuations, ReportEvidence, original_pair
 from .memory.facts import family_role, owner_key, property_of, recall_owner
-from .memory.subjects import OWNER_SCOPE
 from .memory.proofs import source_units
+from .memory.subjects import OWNER_READING
 from .review_contracts import QuestionTarget
 
 
-PROMPT = OWNER_SCOPE + """
-你正在讀玩家對沈以寧說的一句話，這是一對一的對話，第二人稱通常指沈以寧本人，引述時才按引述裡的角色判斷。只判斷 player，不猜答案。只輸出下列 JSON。
-topic 如有只用於理解追問在談哪個話題。延續當下關係或感受的追問屬 other，不是個人傳記。topic 絕不可用於填入引文、歸屬、授權、問題的前提或新事實，全部只從 player 取。
-{"owner":"unclear","owner_words":"","subjects":[],"presentation":"unspecified","veto_words":"","disclosures":[],"question":"other","premise":"","questions":[],"event_domain":"any","event_window":"any"}
-question 與 owner 分開。若問以寧自己的過去、個人習慣或人物經歷（含問題中預設的經歷）填 biography；問眼前物件的來歷或準備經過填 prop。玩家自身、兩人互動、現在感受、想像及其他都填 other。
+# Keep the task independent of transport. The full reader and restricted
+# recovery agree on question boundaries but never share write permissions.
+_QUESTIONS = """
+只讀本輪 player 原話。說話的「我」是玩家，「你」通常是沈以寧，引述時按引述裡的角色判斷。
+topic 只幫助理解追問的話題，不能提供引文、歸屬、授權、問題前提或新事實。
+""" + answer_parts.QUESTION_SEMANTICS + """
+頂層 question 只標記是否涉及角色或房間設定，與 questions 中每個答案的類別分開判定。
+詢問以寧自己的過去、個人習慣或人物經歷（含預設經歷）填 biography，問眼前物件的來歷或準備經過填 prop。其餘填 other，包括記憶和心情問題，保留各項原有的 memory 或 feeling 分類。
+""" + EVENT_INSTRUCTION
+
+PROMPT = _QUESTIONS + OWNER_READING + """
 premise 僅用於 biography。若問法預先假設了以寧的某件往事，填這段前提的連續原文，否則留空。
-owner 只判斷被詢問或用來挑選物品的資料歸屬。owner_words 抄出所有者的最短原文，不是聽者或代為操作的人。
-當玩家詢問自己物件上的屬性時，另填 items 字串陣列，逐項摘出被問的無生命物件名詞原文，不含所有者與屬性。不要填人、代詞、稱謂、他人的物件或僅用於選物的候選物。其餘省略。
+頂層 owner 只判斷被詢問或用來挑選物品的資料歸屬。owner_words 抄出能辨認所有者的完整原文，不是聽者或代為操作的人。
+items 僅在詢問玩家自己物件的屬性時逐項摘出物件名詞原文，不填人、代詞、稱謂、他人的物件或僅用於選物的候選物。
 player = 說話的玩家本人，第一人稱所有物、第一人稱的偏好或經歷。character = 正在被問的沈以寧本人，包括她過去做過什麼，即使有不合理前提也不准代她否認。
 third_party = 必須有獨立的第三個人作為所有者，明確寫出此人的名字、稱謂或第三人稱代詞。mixed = 同時詢問多名所有者。其餘 unclear。只問此刻的心情用 unclear。不要把 question 的 other 填進 owner。
 若同時問多人的記憶，即使共用一個問句或同一屬性，也填 owner=mixed，owner_words 抄第一人的稱呼。subjects 字串陣列逐人從 memory 提問摘出被問者的完整原文稱呼，玩家本人填「我」，親屬稱呼保留所有格。所有格中的「我」不另算一人。旁人、轉述者、聽者不列入。其餘填 subjects=[]。
@@ -30,18 +36,15 @@ presentation 單獨判斷玩家是否授權當場操作。request_display 僅表
 單純邀請一起查看某件物品時，聽者不是資料所有者，owner 填 unclear，question 填 other。若另外詢問來歷或經歷，一定要在 questions 逐項列出口頭問題。
 explicit_veto 僅限明說不要動手、撤回、否定或只要口頭回答，必須在 veto_words 抄出拒絕或限制的原文。它優先於前文。其餘一律 unspecified 且 veto_words 留空。
 disclosures 列出直接陳述可持續保存的具體資料的分句編號，包括多人各自的生活經歷、已發生的進展、作品、習慣、物品或屬性與更正。雙方的關係事件另有紀錄，不把同一事件再拆成普通個人資料。
-只列實際含有屬性值或具體經歷的分句，不列鋪墊、條件、原因或補述。用 source_units 中的 u 編號字串，不輸出物件。假設、提問、命令、感受、關係事件、致歉都填 []。沒有要問的事必須填 questions=[]，不用 null。
-""" + CONTINUATION_PROMPT + answer_parts.EXTRACT + EVENT_INSTRUCTION + """
-先以 player 自己的視角確認所有者。第一人稱是玩家，topic 裡的以寧說話不改變本輪人稱。比較同一人的新舊資料屬 memory。
-格式檢查：頂層 question 僅 other、prop、biography。questions 各項第一欄僅 memory、feeling、setting、other。
-disclosures 是 source_units 的字串鍵陣列，沒有陳述就填 []。不要把 questions 的二元組放在 disclosures 裡。
+分句逐一判斷，只列實際含有屬性值或具體經歷的陳述。排除假設、提問及其前提、命令、感受、關係事件、致歉和鋪墊。提問伴隨的獨立陳述仍須分開處理。
+continuations 只標記同一件已發生的玩家本人生活經歷。主句明寫「我」，緊接逗號後省略同一主語，只補充同一件事的經過、結果或細節。兩句須可原樣保存，disclosures 只列主句。
+涉及第二人、其他主詞、獨立資訊、引語、關係事件、提議、疑問、條件或不確定時不建立這種關聯。
 """
 
 
 QUESTION_ONLY = """
-請獨立辨認本輪 player 的口頭問題。只輸出 JSON，必填 questions。每一項都要有原文依據。
-額外的 question 僅在問以寧的身分或個人經歷時填 biography，問物件來歷填 prop。其餘省略。沒有要拆的問題時 questions=[]。
-""" + answer_parts.EXTRACT + EVENT_INSTRUCTION
+請獨立辨認本輪 player 的口頭問題與時間範圍。不能裁決歸屬、寫入或授權操作。
+""" + _QUESTIONS
 
 
 def recall_subject(row):

@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 import pytest
 
-from yining_agent import adjudication, episode_flow, semantic
+from yining_agent import adjudication, semantic, turn_input
 from yining_agent.source_scope import SourceScope
 
 
@@ -53,7 +53,7 @@ def test_new_incident_requires_distinct_evidence_from_this_turn(proof, ok):
 
 
 @pytest.mark.parametrize("outcome", ["nothing", "new", "unavailable", "contradiction"])
-def test_repeat_needs_an_independent_full_input_read(monkeypatch, outcome):
+def test_repeat_needs_an_independent_full_input_read(outcome):
     text = "还想和你说说昨天又迟到的事。"
     read = Reading()
     initial = adjudication.InputAudit(event="breach", quote=text, agent="player", recipient="yining",
@@ -66,9 +66,8 @@ def test_repeat_needs_an_independent_full_input_read(monkeypatch, outcome):
         return adjudication.Observation(event="none" if outcome == "contradiction" else "breach",
                                         quote=text, agent="player", recipient="yining",
                                         new_evidence="昨天又迟到" if outcome == "new" else "")
-    monkeypatch.setattr(episode_flow, "audit", verify)
     trace = {}
-    _, approved, _ = asyncio.run(episode_flow.reconcile(None, reader, read, initial, trace))
+    _, approved, _ = asyncio.run(turn_input.reconcile(None, reader, read, initial, trace, audit=verify))
     assert trace["distinct_incident"] is (outcome == "new")
     assert approved.confirms(read, text) is (outcome == "new")
 
@@ -82,7 +81,7 @@ def test_repeat_needs_an_independent_full_input_read(monkeypatch, outcome):
     ("没去车站", "放你鸽子", False, "", False),
 ])
 def test_recover_parent_cannot_choose_by_recency_or_rewrite_a_conflicting_reference(
-        monkeypatch, earlier, now, unique, proposed, accepted):
+        earlier, now, unique, proposed, accepted):
     text = "对不起，那天在车站放你鸽子。"
     source = dict(e2=dict(event="breach", status="unresolved", source="我昨天没去车站接你。"),
                   e3=dict(event="breach", status="unresolved", source="今天聚餐又迟到了。"),
@@ -97,9 +96,9 @@ def test_recover_parent_cannot_choose_by_recency_or_rewrite_a_conflicting_refere
             return schema(event="apology", quote=text, parent="e2", agent="player", recipient="yining")
         return schema(unique=unique, parent="e2", current=now, original=earlier)
 
-    monkeypatch.setattr(episode_flow, "audit", verify)
     trace = {}
-    result, revised = asyncio.run(episode_flow.recover_parent(None, text, source, read, audit, trace))
+    result, revised = asyncio.run(turn_input.recover_parent(
+        None, text, source, read, audit, trace, audit=verify))
     assert (trace["parent_recovery"] == "verified") is accepted
     assert revised.parent == ("e2" if accepted else "")
     assert result.link == ("e2" if accepted else proposed)

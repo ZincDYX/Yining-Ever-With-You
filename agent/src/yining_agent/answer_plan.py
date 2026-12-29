@@ -98,7 +98,8 @@ class Audit(oral.Audit):
                 and set(self.answers) == set(line.refs))
 
     def records(self, line, book):
-        if not self._checked.whole or set(line.refs) != set(self.answers):
+        if (not self._checked.whole or set(line.refs) != set(self.answers)
+                or not set(line.refs) <= book.handles.keys()):
             return None
         records = [book.handles[h] for h in dict.fromkeys(line.refs)]
         if any(row.expires_at for row in records):

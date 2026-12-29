@@ -4,22 +4,24 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from .contracts import Data
-
 from .memory.anchors import folded, locate
 from .memory.proofs import source_units
+from .review_contracts import QUESTION_PAIRS
 
 
 Part = tuple[Literal["memory", "feeling", "setting", "other"], Annotated[str, Field(max_length=600)]]
 
-EXTRACT = """
-另做一次拆問：若 player 要求回答兩件以上的事，questions 依序逐項填 [類別,source_units中對應的u編號]，原句中同一分句有多個問題時才填各自最短且可辨認的連續提問原文，
-多個人、不同時間、回憶與現在的心情都要分開。共用一個問題的多人各用 memory 和自己的原文稱呼。最多六項。
-按需要幾個獨立答案拆分。只需選一項的選擇問句只有一個答案，保留整段連續原文，不把選項逐一列為問題。若要求分別評價各項，才逐項列出。
-不能把一個問題的時間、地點、關係、假設或從句另算一問。分句編號不足以表達完整問題時，抄錄含條件的整段提問原文。
-先分清玩家與以寧。玩家問自己或其他人的資料、物品、喜好、兩人共同經歷用 memory；問以寧當下想法與情緒用 feeling；問以寧本人的經歷、身分或房間物品設定才用 setting；其餘 other。
-只列需要口頭回答的事，不列寒暄、單純陳述、執行動作或重複問法。不要改寫原文。
-若要求實際操作物品並另外口頭回答一個問題，這個問題也要列入，即使只有一項。單一回憶問題也要列一項 memory。單問此刻情緒列一項 feeling 並填 question=other，沒有其他提問用 []。
+QUESTION_SEMANTICS = """
+先辨認本輪玩家要聽到哪些答案。questions 每個獨立答案列一項，單問也要列，依原話順序，最多六項。只有完全不需要口頭回答時才留空。
+按回答需要的資料逐項分類，不猜答案，也不看資料是否齊全。問玩家或他人的資料、物品、喜好、新舊版本、共同經歷用 memory，含省略問句或假設情境中仍需要這些資料的問題。
+問以寧當下的想法與情緒用 feeling，問以寧本人的身分、經歷或房間物品設定用 setting。只有其餘口頭問題才用 other。
+分別詢問多人、不同時段、回憶和當下感受都要分開。選擇問句只需一個答案，保留完整選項。重複問法、前提、條件和從句不單列。
+只陳述或要求操作不列入，但伴隨的口頭問題仍要列。每項使用 source_units 中對應的 u 編號，範圍不合時逐字摘出不同的連續原文。多人共用一個問題時分別摘取各人原稱。
 """
+
+# The compact speech reviewer reads the original array form. The separate
+# source reader selects its own encoding for the same question semantics.
+EXTRACT = QUESTION_SEMANTICS + QUESTION_PAIRS
 
 REVIEW = """
 依 question_ids 逐項審查。額外輸出 answer_map 物件，鍵用原本的 q 編號，值填 answer_units 中最直接回答該題的一個 a 編號。

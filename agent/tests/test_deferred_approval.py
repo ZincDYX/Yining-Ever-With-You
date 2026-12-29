@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from test_deferred_review import setup, fake
-from yining_agent import deferred, episode_flow
+from yining_agent import deferred, turn_input
 from yining_agent.memory import journal
 from yining_agent.memory.facts import Claim
 from yining_agent.source_scope import SourceScope
@@ -25,7 +25,7 @@ def test_missing_source_vote_does_not_override_conflicting_or_denied_review():
     vote = SimpleNamespace(occurrence="player_report", approved=[0, 1], direct=[0, 1],
                            event="none", lead="u0", detail="u1")
     def missing():
-        return episode_flow._missing_occurrence_vote(vote, read, source, deferred.source_units(TEXT))
+        return turn_input._missing_occurrence_vote(vote, read, source, deferred.source_units(TEXT))
     assert missing()
     source.owner = "other"
     assert not missing()

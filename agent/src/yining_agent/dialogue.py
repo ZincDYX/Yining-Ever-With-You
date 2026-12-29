@@ -1,5 +1,6 @@
 """Model-led dialogue with a reversible appraisal and an independent evidence review."""
 import asyncio
+import json
 from collections import OrderedDict
 from threading import Lock
 from time import perf_counter
@@ -78,6 +79,7 @@ class Dialogue:
         self.core = core
         self.working = WorkingSet()
         self.history = OrderedDict()
+        self._inputs = {}
         self.lock = Lock()
 
     def forget(self, profile):
@@ -292,6 +294,57 @@ class Dialogue:
             return episode_flow.turn_budget(self.core.provider)
         return self.core.provider.budget
 
+    def _current_evidence(self, db, profile, dependencies):
+        self.core.store.expire(db, profile)
+        expected = {m.id: m for m in dependencies}
+        return expected == {m.id: m for m in self.core.store.by_id(db, profile, expected)}
+
+    def _apply_input(self, db, req, decision, trace):
+        outcome = self.core.evidence(db, req, decision=decision)
+        if decision.episode:
+            trace.update(fact_results=list(decision.outcomes),
+                         confirmed_input=self.core.mode == "FullSystem" and bool(
+                             decision.event or decision.mind or decision.outcomes),
+                         linked_event=bool(decision.parent))
+        if trace.get("error") and "CORRECT" in decision.outcomes:
+            self.working.forget(req.profile_id)
+        return outcome
+
+    @staticmethod
+    def _settle_input(db, req, confirmed, decision, trace):
+        """Restrict or close the original input in the same transaction as its facts."""
+        from .deferred import needs_review
+        if needs_review(trace, decision, read_only=confirmed.read_only) and journal.restrict_pending(db, req, trace):
+            trace["input_pending"] = True
+        else:
+            journal.discard(db, req)
+
+    def interrupt(self, db, profile, session, turn):
+        """Settle an admitted input exactly once, without authorizing the interrupted output."""
+        entry = self._inputs.get((profile, turn))
+        if not entry or not self.core.review_enabled:
+            return
+        req, confirmed, progress = entry
+        if req.session_id != session:
+            return
+        if req.date_number:
+            date = db.execute("SELECT day FROM dates WHERE profile=?", (profile,)).fetchone()
+            if not date or date[0] != req.date_number:
+                return
+        trace = dict(progress, error="cancelled")
+        decision = confirmed.decision
+        if (decision and not decision.action and self._current_evidence(db, profile, confirmed.evidence)):
+            self._apply_input(db, req, decision, trace)
+        else:
+            decision = semantic.Decision()
+        self._settle_input(db, req, confirmed, decision, trace)
+        # No abandoned draft, partial model response or player text in this record.
+        markers = {k: trace[k] for k in ("error", "confirmed_input", "fact_results", "input_pending",
+                   "rejected_units", "incomplete_bindings", "occurrence_gap", "claims",
+                   "initial_claims", "supplement_status") if k in trace}
+        db.execute("""UPDATE turns SET trace=? WHERE profile=? AND session=? AND turn=?
+                      AND status='cancelled'""", (json.dumps(markers), profile, session, turn))
+
     async def turn(self, req):
         core = self.core
         key = req.profile_id, req.turn_id
@@ -305,9 +358,12 @@ class Dialogue:
         trace = dict(mode=core.mode, source=req.input.source, phase="start", error="", retrieval_ms=0)
         label = core.provider.name
         from . import episode_flow
-        confirmed = episode_flow.Confirmed()
+        from .turn_input import Confirmed
+        confirmed = Confirmed(text=req.input.text if staged else "")
         if staged:
             trace["input_staged"] = True
+            confirmed.checkpoint = lambda: journal.checkpoint(core.store, req, trace)
+            self._inputs[key] = req, confirmed, trace
         trace.update(flow="episodes" if use_episodes else "classic",
                      output=getattr(core.provider, "output", ""),
                      effort=getattr(core.provider, "effort", ""))
@@ -332,7 +388,7 @@ class Dialogue:
             candidates = []
         finally:
             core.pending.pop(key, None)
-            core.spoken_inputs.pop(key, None)
+            self._inputs.pop(key, None)
         updating = perf_counter()
         with core.store.transaction() as db:
             check_pending(db, req)
@@ -343,9 +399,7 @@ class Dialogue:
                 op, state, expression = "NO_OP", before, core.psy.express(before)
             else:
                 dependencies = confirmed.evidence or candidates
-                core.store.expire(db, req.profile_id)
-                current = {m.id: m for m in core.store.by_id(db, req.profile_id, (m.id for m in dependencies))}
-                if any(current.get(m.id) != m for m in dependencies):
+                if not self._current_evidence(db, req.profile_id, dependencies):
                     trace["error"] = "expired_evidence"
                     label = "fallback:expired_evidence"
                     proposal = say("記憶已變動，請重試。")
@@ -356,16 +410,8 @@ class Dialogue:
                     # commit transaction even if state review was unavailable.
                     op, state, expression = "NO_OP", before, core.psy.express(before)
                 else:
-                    op, state, expression = core.evidence(db, req, decision=decision)
+                    op, state, expression = self._apply_input(db, req, decision, trace)
                     trace["phase"] = "input_only" if trace["error"] else "done"
-                    if decision.episode:
-                        trace.update(fact_results=list(decision.outcomes),
-                                     confirmed_input=core.mode == "FullSystem" and bool(
-                                         decision.event or decision.mind or decision.outcomes),
-                                     linked_event=bool(decision.parent))
-            if trace["error"] and "CORRECT" in decision.outcomes:
-                # A rejected performance still commits independently verified input.
-                self.working.forget(req.profile_id)
             opening = reactions.published()
             plan = opening or present(req, proposal, expression, label)
             if opening:
@@ -407,11 +453,7 @@ class Dialogue:
             trace["summary"] = (f"{label} / {decision.event or '-'} / {op} / {expression.strategy}"
                                 f" / {len(plan.memory_refs)} refs / {trace['elapsed_ms']} ms")
             if staged:
-                from .deferred import needs_review
-                if needs_review(trace, decision) and journal.restrict_pending(db, req, trace):
-                    trace["input_pending"] = True
-                else:
-                    journal.discard(db, req)
+                self._settle_input(db, req, confirmed, decision, trace)
             playback = None
             if core.preview and not opening and not trace["error"] and not trace.get("receipt_only"):
                 from .live import preview_plan

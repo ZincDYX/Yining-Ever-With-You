@@ -296,7 +296,6 @@ class Opening:
         expression = self.core.psy.express(state).model_copy(update=self.direction())
         plan = planning.present(self.req, proposal, expression, self.core.provider.name)
         if reactions.publish(plan):
-            self.core.spoken_inputs[(self.req.profile_id, self.req.turn_id)] = (self.req, self.confirmed)
             self.core.preview.commit(self.ticket, plan)
             self.trace.update(oral_release_ms=self.elapsed(), calls_at_release=timing.request_count(),
                               presented="speak", movement="stay",

@@ -18,6 +18,20 @@ MAX_AGE_SECONDS = 24 * 60 * 60
 MAX_PENDING = 128
 
 
+def question_only(read, source, text: str) -> bool:
+    """Both readers must agree, including coverage of every original clause."""
+    from .proofs import source_units
+
+    if (not source or not source.questions or source.disclosures or source.continuations
+            or source._report or source._pending_report or source.premise
+            or source.presentation == "show" or read.who != "question"
+            or read.confidence < .88 or read.facts or read.event != "none" or read.link
+            or read.action != "none" or read.target or read.page != "none"
+            or read.plan[0] != "none" or read.plan_execution):
+        return False
+    return [span for _, span in source.questions] == list(source_units(text).values())
+
+
 @dataclass(frozen=True)
 class Job:
     profile_id: str
@@ -110,13 +124,39 @@ def restrict_pending(db: Connection, req, trace) -> bool:
     units = source_units(req.input.text)
     if not set(rejected).union(gaps).issubset(units):
         return False
-    keep = [u for u in units if u not in rejected]
+    key = (req.profile_id, req.session_id, req.turn_id, req.date_number)
+    row = db.execute("""SELECT remaining FROM mem_input_journal
+                        WHERE profile_id=? AND session_id=? AND turn_id=? AND date_number=?
+                        AND attempts=0 AND token IS NULL""", key).fetchone()
+    if not row:
+        return False
+    prior = _remaining(row[0], None)
+    keep = [u for u in units if u not in rejected and (prior is None or u in prior)]
     if not keep:
         return False
     return bool(db.execute("""UPDATE mem_input_journal SET remaining=?
                               WHERE profile_id=? AND session_id=? AND turn_id=? AND date_number=?
-                              AND attempts=0 AND token IS NULL AND remaining IS NULL""",
-                           (json.dumps(keep), req.profile_id, req.session_id, req.turn_id, req.date_number)).rowcount)
+                              AND attempts=0 AND token IS NULL""", (json.dumps(keep), *key)).rowcount)
+
+
+def checkpoint(store, req, trace):
+    """Persist restrictions before optional work can be interrupted, never an approval."""
+    limits = {key: trace[key] for key in (
+        "rejected_units", "incomplete_bindings", "occurrence_gap", "report_binding", "version_review"
+    ) if key in trace}
+    if not limits and not (_unmapped_veto(trace) or _incomplete(trace)):
+        return
+    if _incomplete(trace) and not limits.get("incomplete_bindings"):
+        limits["claims"] = ["unbound"]
+    with store.transaction() as db:
+        current = db.execute("""UPDATE turns SET trace=? WHERE profile=? AND session=? AND turn=?
+                                AND date_number=? AND request=? AND status='pending'""",
+                             (json.dumps(limits), req.profile_id, req.session_id, req.turn_id,
+                              req.date_number, req.request_id))
+        if current.rowcount and (limits.get("report_binding") == "rejected"
+                                 or limits.get("version_review") is False
+                                 or not restrict_pending(db, req, trace)):
+            discard(db, req)
 
 
 def _remaining(value, trace):

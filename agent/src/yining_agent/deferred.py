@@ -146,7 +146,7 @@ def remember_veto(trace, text, read, verdict):
         trace["incomplete_bindings"] = [u for u in units if u in incomplete and u not in excluded]
 
 
-def needs_review(trace, decision):
+def needs_review(trace, decision, *, read_only=False):
     """A declined performance alone is not a reason to repeat a valid input."""
     if (trace.get("isolated") or decision.action or trace.get("report_binding") == "rejected"
             or decision.replaces or trace.get("version_review") is False):
@@ -157,13 +157,21 @@ def needs_review(trace, decision):
         # Version changes require an explicit predecessor. A delayed job is
         # incapable of changing the already confirmed version.
         return False
-    if trace.get("state_error") or trace.get("error") and not trace.get("confirmed_input"):
-        return True
-    if trace.get("input_deferred") or trace.get("incomplete_input") or trace.get("coverage_failure"):
+    if trace.get("incomplete_input") or trace.get("coverage_failure"):
         return True
     if trace.get("source_gap") and not trace.get("supplement_status"):
         return True
-    return any(c in ("unbound", "unconfirmed", "ambiguous", "confidence") for c in trace.get("claims", ()))
+    if any(c in ("unbound", "unconfirmed", "ambiguous", "confidence") for c in trace.get("claims", ())):
+        return True
+    # A missing reply or state vote does not turn a fully accounted
+    # question into a disclosure. Unavailable or damaged reads remain pending.
+    if (read_only and not decision.accepted and not decision.event
+            and not any(trace.get(k) for k in ("source_unavailable", "coverage_unverified",
+                        "invalid_claims", "reading_retry_field", "fact_list_recovered",
+                        "initial_claims", "supplement_status", "claims", "incomplete_bindings"))):
+        return False
+    return bool(trace.get("input_deferred") or (trace.get("state_error") or trace.get("error"))
+                and not trace.get("confirmed_input"))
 
 
 def _slot(fact):

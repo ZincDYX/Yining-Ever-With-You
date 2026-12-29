@@ -213,7 +213,7 @@ def test_interrupted_playback_retains_only_confirmed_input_once(tmp_path, monkey
             ask(client, model, "我家小狗的名字是芝麻。", spoken=speech,
                 facts=[("我", "寵物名", "芝麻", "add", "")], update=plain(speech))
         assert interrupted == [True, False], str(error.value)
-        assert not core.spoken_inputs
+        assert not core.dialogue._inputs
         command(client, 1, "end")
     with app(store, day=2) as (client, _):
         assert sum("芝麻" in item["value"] for item in memories(client)) == 1
