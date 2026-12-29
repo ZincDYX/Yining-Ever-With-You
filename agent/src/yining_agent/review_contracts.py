@@ -28,6 +28,20 @@ class SourceLink(Data):
     subject: str
 
 
+class QuestionWire(Data):
+    """The restricted retry cannot carry subjects, disclosures or action permission."""
+
+    question: Literal["other", "biography", "prop"]
+    questions: list[SourceQuestion] = Field(max_length=6)
+    event_domain: EventDomain = "any"
+    event_window: EventWindow = "any"
+
+    def project(self):
+        data = self.model_dump()
+        data["questions"] = [[part.kind, part.span] for part in self.questions]
+        return data
+
+
 class SourceWire(Data):
     """Closed form for constrained decoders that cannot express heterogeneous tuples."""
 
@@ -51,6 +65,12 @@ class SourceWire(Data):
         data["continuations"] = [[pair.lead, pair.detail, pair.subject] for pair in self.continuations]
         return data
 
+
+QUESTION_FORMAT = """
+按固定 JSON schema 填寫。每個 questions 元素使用 kind 和 span。無獨立提問時填 []。
+各 span 必須是不同的分句編號或逐字原文。若多個問題共用同一分句，各用一段能辨認的不同原文。
+省略的頂層類別填 other，不授權任何操作。
+"""
 
 SOURCE_FORMAT = """
 本端使用固定 JSON schema，語義和證據要求不變。無內容時字串填空字串，陣列填 []。

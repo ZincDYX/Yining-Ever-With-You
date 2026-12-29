@@ -20,7 +20,7 @@ from .memory.proofs import keep_confirmed, needs_sentence_proof, outside_event, 
 from .planning import validate
 from .providers import ChatProvider, layers
 from .model_request import RequestBudget, request
-from .review_contracts import SOURCE_FORMAT, SourceWire
+from .review_contracts import QUESTION_FORMAT, SOURCE_FORMAT, QuestionWire, SourceWire
 from .structured_output import live_format
 from .review_stream import ReviewStream, finish
 from .story import ACTIVE, norm
@@ -341,9 +341,10 @@ async def audit(judge, message, view, schema, trace, timer):
     # Source recovery already has a separate, less privileged question-only pass.
     # Do not multiply that fallback by transport and schema retries.
     source_check = schema in (source_scope.SourceScope, source_scope.QuestionScope)
-    constrained = schema is source_scope.SourceScope and live_format(getattr(judge, "live_format", None)) == "json_schema"
-    if constrained:
-        system += SOURCE_FORMAT
+    wire = None
+    if source_check and live_format(getattr(judge, "live_format", None)) == "json_schema":
+        wire = SourceWire if schema is source_scope.SourceScope else QuestionWire
+        system += SOURCE_FORMAT if wire is SourceWire else QUESTION_FORMAT
     window = RequestBudget(judge, attempts=1 if source_check else 2)
     try:
         for attempt in range(2):
@@ -352,9 +353,9 @@ async def audit(judge, message, view, schema, trace, timer):
                 raw = await request(judge, system, view, 420,
                                     retry_trace=trace if critical and not attempt else None,
                                     stage=timer.removesuffix("_ms"), window=window,
-                                    schema=SourceWire if constrained else None)
-                if constrained:
-                    projected = SourceWire.model_validate_json(raw).project()
+                                    schema=wire)
+                if wire:
+                    projected = wire.model_validate_json(raw).project()
                     return schema.model_validate(projected, context=view)
                 return schema.model_validate_json(raw, context=view)
             except ValueError as exc:
@@ -367,7 +368,7 @@ async def audit(judge, message, view, schema, trace, timer):
                     # authorize anything. Preserve independently grounded
                     # questions instead of reading the identical text again.
                     try:
-                        payload = projected if constrained else json.loads(raw)
+                        payload = projected if wire else json.loads(raw)
                     except ValueError:
                         payload = None
                     if (isinstance(payload, dict) and payload.get("questions") and "question" in payload
@@ -1464,6 +1465,11 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
             # reading of the player. Both draft checks share the same source.
             independent = opening is not None and not passive
             scope = await asyncio.shield(observer)
+            if trace.get("coverage_unverified"):
+                # No speech review can restore a missing question boundary.
+                # Preserve the independent input vote and skip the doomed RPC.
+                trace["skipped_unusable_review"] = True
+                return None
             if independent and (combined := first.reuse(view)):
                 return combined
             view = perspective.review_sources(view, scope)
@@ -1635,6 +1641,9 @@ async def decide_turn(core, judge, req, reader, book, packet, base, now, trace, 
                 opening.check_authority(decision)
             if opening and reactions.published():
                 return opening.result(input_only(decision))
+            if joint and trace.get("coverage_unverified"):
+                trace["phase"] = "deliver"
+                raise ValueError("review_missing")
             base["decision"] = bound.view()
             if handoff:
                 base["initiative"] = dict(received=packet["scene"]["handoff"])
