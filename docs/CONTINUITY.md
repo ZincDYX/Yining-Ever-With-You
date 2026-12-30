@@ -40,6 +40,8 @@
 
 同一轮里，玩家若在引文中或紧接的分句里明确撤回、纠正归属或否认对同一人的感受，系统会拒绝对应的关系记录和心理评估。检查只覆盖可识别的说法与相邻语境，不追溯修改旧存档。无关否定不应抹掉另一件事。已回应或关闭的事件仍可用于回答问题，最近一次实际提及的日期会继续参与排序，不会恢复主动续谈意愿。
 
+对于首次提及的失约，读取器选择的动作分句可能省略了约定的内容。连续模式先用玩家本轮原文中唯一对应的完整句子做独立核验。无法确认哪一句时放弃。双方共同约定不能单独证明是谁做的。若玩家明确自述、授权摘录、独立核验通过，且评分超过 0.5 但低于 0.94，只允许在说话人和语境检查通过后保留原话。不会因此创建违约事实或扣减信任。已有关联承诺时沿用原有的关联核验。相同分句不再另外写入一条脱离上下文的个人经历。
+
 ## 对照验证
 
 以下离线测试使用临时 SQLite、真实 API、模拟模型和无声语音替身。它们能检查数据、时序和回执，不能判断台词是否动人。
@@ -49,6 +51,7 @@
 .venv/Scripts/python.exe -m pytest -q agent/tests/test_continuity_brief.py agent/tests/test_continuity_care_source.py agent/tests/test_continuity_listening.py agent/tests/test_continuity_suggestions.py agent/tests/test_viewpoint.py agent/tests/test_continuity_retractions.py
 .venv/Scripts/python.exe -m pytest -q -s agent/tests/test_continuity_runtime.py -k one_worker_queue
 .venv/Scripts/python.exe -m pytest -q evaluation/scripts/test_continuity_report.py
+.venv/Scripts/python.exe -m pytest -q agent/tests/test_continuity_agreement_source.py
 ```
 
 真实交互对照使用[双轨输入与评阅规则](../evaluation/scripts/continuity_pairs.json)。需先准备 Windows 播放器和已配置的测试模型，模型调用可能计费。脚本用虚构玩家、独立数据库和字幕，开启测试档的摘录授权。输出包含对话和诊断，只放在仓库外。以下示例在新的 PowerShell 窗口中运行，模型连接由进程环境提供。

@@ -338,6 +338,16 @@ async def corroborate(model, player, affect, trace, memory=None):
             return None
         return dict(affect, quote=sentence)
     if kind in ("promise", "breach"):
+        if kind == "breach" and continuity.enabled():
+            # A preceding topic can identify the act and constrain its time.
+            # Give the independent reader the unabridged assertion or abstain.
+            proposed = affect.get("quote")
+            whole = [s for s in statements(player).values()
+                     if linked_statement(player, proposed, s)]
+            if len(whole) != 1:
+                trace.update(agreement_review=False, event_check="ambiguous_agreement")
+                return None
+            affect = dict(affect, quote=whole[0])
         view = dict(player=player, event=affect["event"], quote=affect.get("quote"))
         try:
             text = await request(model, CHECK_AGREEMENT, view, 70, schema=CommitmentEvidence,
@@ -405,7 +415,11 @@ async def corroborate(model, player, affect, trace, memory=None):
 
 def reserve_incident(player, reported, observed, facts, trace):
     """One piece of testimony has one primary use, including for delayed extraction."""
-    if not isinstance(reported, dict) or reported.get("event") != "disclosure":
+    if not isinstance(reported, dict):
+        return facts
+    agreement = (continuity.enabled() and reported.get("event") == "breach"
+                 and not reported.get("link") and "agreement_review" in trace)
+    if not agreement and reported.get("event") != "disclosure":
         return facts
     units = source_units(player)
     span = observed.get("quote") if observed else ""

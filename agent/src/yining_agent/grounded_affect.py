@@ -8,7 +8,7 @@ from . import agenda, continuity, dates, semantic
 from .acting import safe_text
 from .contracts import Data, TurnRequest
 from .grounded_facts import _asserted_span
-from .grounded_moments import action_parts, disclosure_source
+from .grounded_moments import action_parts, disclosure_source, statements
 from .memory.anchors import folded, locate
 from .memory.models import Feeling, Perspective
 from .memory.proofs import source_units
@@ -198,6 +198,19 @@ def _self_report(text, quote, target):
             and _speaker(folded(semantic.norm(candidates[0])), target))
 
 
+def _personal_admission(text, quote):
+    """A shared agreement does not by itself name the person who acted."""
+    if quote not in statements(text).values() or not _asserted_quote(text, quote):
+        return False
+    units = [folded(semantic.norm(s)) for s in source_units(quote).values()]
+    # Collective subjects can provide the background only. Do not assign
+    # a relative's or someone else's subsequent action to the speaker.
+    personal = [part for part in units if "我" in part and not part.startswith("我们")]
+    return (bool(personal) and personal[-1] == units[-1] and all(map(_speaker, personal))
+            and not any(re.search(r"^(?:但|后来|结果|其实|可是)?[他她你妳]", part) for part in units)
+            and not _UNCONFIRMED_DEED.search(personal[-1]))
+
+
 def _care_speaker(quote):
     """Veto a conflicting actor in one independently reviewed statement.
 
@@ -292,8 +305,10 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     # does not establish the effect on the relationship, or even that a
     # deed took place when the reader heard a present expression of care.
     assess = affect.confidence >= threshold or (corroborated and kind != "care")
+    admission = (kind == "breach" and not affect.link and continuity.enabled()
+                 and trace.get("agreement_review") is True)
     self_report = continuity.enabled() and (
-        kind in HYPOTHESES or (kind == "care" and corroborated and not assess))
+        kind in HYPOTHESES or (not assess and (admission or kind == "care" and corroborated)))
     # A score below the inference threshold can still nominate words to
     # verify. This grants neither a psychological assessment nor an event.
     if affect.scope != "direct" or not (assess or self_report and consent and affect.confidence > .5):
@@ -304,6 +319,8 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     target = locate(affect.target, quote) if kind == "attraction" else ""
     if kind != "none" and _withdrawn(player.text, quote, target):
         return reject("ambiguous_context")
+    if admission and (decision.contested or not _personal_admission(player.text, quote)):
+        return reject("unverified_speaker")
     if kind == "care" and continuity.enabled():
         # Both scores use the same source check. A direct expression can
         # omit the speaker, but a completed deed needs an explicit actor.
@@ -335,7 +352,7 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     if kind == "attraction" and not any(c.isalnum() for c in target):
         return reject("unverified_affection_target")
     if self_report:
-        if decision.contested or (kind != "care" and not _self_report(player.text, quote, target)):
+        if decision.contested or (kind in HYPOTHESES and not _self_report(player.text, quote, target)):
             return reject("unverified_speaker")
         if consent and len(quote) <= 96:
             decision.testimony = quote
