@@ -351,8 +351,14 @@ class WorkingSet:
             in_recent = True
             for row in reversed(rows):
                 if not row["player"] and not row["said"] and not row.get("outcomes"):
-                    continue
+                    # An unsolicited line may be interrupted before a single
+                    # character is confirmed. Keep its boundary so an older
+                    # exchange cannot become the most recent one by mistake.
+                    if turns or not (row["pending"] or row["cut"]):
+                        continue
                 item = dict(player=row["player"], yining=row["said"], cut=row["cut"])
+                if row["pending"]:
+                    item["pending"] = True
                 size = len(row["player"]) + len(row["said"]) + 32
                 if row.get("outcomes"):
                     item["outcomes"] = list(row["outcomes"])

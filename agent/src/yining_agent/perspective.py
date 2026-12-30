@@ -76,11 +76,31 @@ def speaker_frame(evidence):
     return frame
 
 
+def last_delivery(recent):
+    """Describe only the last row of WorkingSet.view, never a proposed reply.
+
+    A receipt confirms a prefix in Unicode code points, not the listener's
+    attention or the reason for stopping. The prefix itself stays in dialogue.
+    A silent turn has no delivery status and cannot inherit an older one.
+    """
+    if not recent:
+        return None
+    last = recent[-1]
+    if last.get("pending"):
+        return dict(status="pending", characters=0)
+    said = last.get("yining") or ""
+    if last.get("cut"):
+        return dict(status="interrupted", characters=len(said))
+    if said and last.get("cut") is False:
+        return dict(status="delivered", characters=len(said))
+    return None
+
+
 def dialogue(turns):
     result = []
     for t in turns:
         for speaker, key in (("玩家", "player"), ("以寧", "yining")):
-            if t.get(key):
+            if t.get(key) and not (key == "yining" and t.get("pending")):
                 result.append([speaker, t[key]])
         if t.get("outcomes"):
             result.append(["場景回執", t["outcomes"]])

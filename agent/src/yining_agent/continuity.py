@@ -114,6 +114,16 @@ def associations(evidence, eligible, text, previous, objects):
     return [ref for _, ref in ranked[:3]]
 
 
+def _salience(mind, age):
+    """Attention only. A day passing never edits an appraisal or an incident."""
+    if not mind or not mind.feeling:
+        return 0.
+    # A strong, enduring experience loses priority more slowly. Use the
+    # original assessment, not how often some retrieval task inspected it.
+    half_life = 1 + (mind.feeling.persistence or 0) / 3
+    return mind.intensity * mind.relevance * 2 ** (-age / half_life)
+
+
 def concerns(book, eligible, mentioned, related):
     """Link current choices to live accounts and the then-felt impulse.
 
@@ -132,20 +142,28 @@ def concerns(book, eligible, mentioned, related):
     for ref, item in events.items():
         record = eligible[ref]
         mind = impressions.get((record.session_id, record.turn_id))
+        if mind and mind.date != item["day"]:
+            mind = None
         pending = item["status"] in ("unresolved", "open")
         linked = [k for k in item.get("parents", ()) if k in events]
-        if not (pending or linked or ref in related or item["day"] >= book.day - 1):
+        age = book.day - item["day"]
+        impact = _salience(mind, age)
+        # One point on the original nine-point scale is the floor for an
+        # older, otherwise unrelated experience. Do not revive closed matters.
+        enduring = impact >= 1/9 and item["status"] not in ("closed", "acknowledged")
+        if not (pending or linked or ref in related or age <= 1 or enduring):
             continue
         concern = dict(ref=ref, status=item["status"])
         if linked:
             concern["responds_to"] = linked
         if ref in mentioned:
             concern["last_said"] = mentioned[ref]
-        impact = 0.
-        if mind and mind.date == item["day"]:
-            impact = mind.intensity * mind.relevance
+        if mind:
             concern.update(then_closeness=mind.feeling.closeness, reserve=round(mind.reserve, 2))
-        rank = (ref in related, pending, bool(linked), item["day"], impact, item.get("order", 0))
+        # Do not let an often repeated subject crowd out every quieter one.
+        # A direct cue or an open obligation retains its priority.
+        rank = (ref in related, pending, bool(linked), mentioned.get(ref) != book.day,
+                impact, item["day"], item.get("order", 0))
         ranked.append((rank, concern))
     ranked.sort(key=lambda pair: pair[0], reverse=True)
     return [concern for _, concern in ranked[:3]]
@@ -179,7 +197,7 @@ def project(book, threads, carry, scene, text, recent, mentioned):
 STANCE = """
 stance.concerns 用 ref 指向心裡掛著的原話。then_closeness 正負是當時想靠近或退開，reserve 越高越藏著。
 responds_to 連回原事，last_said 是你最近提過的日子。提過不等於解決，沒評分就別猜當時的反應。
-若眼前的選擇和它有關，讓現在的你決定願意到哪一步，留意對方這次做法有沒有變。能用選擇表達就不必重述。
+若眼前的選擇和它有關，讓現在的你決定願意到哪一步，留意對方這次做法有沒有變。可以提出一個你真正在意的條件，也可以直接答應或拒絕。能用選擇表達就不必重述。
 提議、徵詢、猶豫都還沒做。被問到意願要有自己的答覆。回想對方說的話時，依原意轉述，保留人物和程度，別拿問題裡的選項或自己的回應補出記憶。
 """
 
@@ -201,4 +219,5 @@ INITIATIVE = """
 continuity.threads 記著自己曾想接續的事。curious 想知道後續、share 想分享、reconnect 想再靠近。
 看現在的機會、關係、對方是否接話，再決定值不值得提。能等，能做自己的事。ref 只指向 evidence，
 statement 只證明玩家當時說過。心願不能證明事情發生、對方同意或授權行動。提了往事要列出對應 refs。
+若 stance.concerns 有和今天相見有關的心事，優先考慮還沒說過的。last_said 是已經親口提到的日子，不必反覆追問。對方想安靜就給空間。
 """

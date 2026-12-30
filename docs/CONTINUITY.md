@@ -30,12 +30,21 @@
 
 玩家没开口时，原有主动决策器可以等待、看向某处、邀请或搭话。经确认的安静请求仍然有效、上一次主动发言还在播放，或玩家没有接话且感知没有变化时，系统直接等待，不再请求模型。实际递物仍交给场景处理。感知改变只允许重新考虑是否行动。
 
+### 关系事件的排序与打断
+
+参考 [Generative Agents 的检索排序](https://github.com/joonspk-research/generative_agents/blob/main/reverie/backend_server/persona/cognitive_modules/retrieve.py#L160-L245)，以宁在话题相关性和未决事项之外，还考虑经历的重要性与时间。单次评估的重要程度取强度与相关度的乘积，随游戏日按半衰期衰减。半衰期取 1 到 4 天，依据当时的情绪持续评分。隔日以后、没有其他关联的经历要达到 1/9 才能继续参与主动排序。同一天已经听完的话题适当靠后。这些数值是角色设计参数，排序不会修改事实、重置存续时间或自动消除关系问题。
+
+[Open-LLM-VTuber 的打断处理](https://github.com/Open-LLM-VTuber/Open-LLM-VTuber/blob/main/src/open_llm_vtuber/conversations/conversation_handler.py#L103-L131)把已听到的部分交给角色记忆。[AIRI 的语音控制器](https://github.com/moeru-ai/airi/blob/main/packages/core-agent/src/voice/controller.ts)区分播放控制与后续通知。以宁使用已有的客户端回执，将上次回复的待确认、中断和完整播放状态同时交给生成与核验。中断后只使用已确认的前缀。未收到回执不预设玩家听到过内容，也不会把早一轮对话误当成刚刚说完的话。是否真正听清仍要靠玩家反馈。
+
+[人称标注](../agent/src/yining_agent/viewpoint.py)只用于帮助模型理解当前说话视角。原文仍然保留，发言者不一定是行为人。引用、转述和角色切换等歧义会抑制标注。标注不能作为新事实写回。
+
 ## 对照验证
 
 以下离线测试使用临时 SQLite、真实 API、模拟模型和无声语音替身。它们能检查数据、时序和回执，不能判断台词是否动人。
 
 ```powershell
 .venv/Scripts/python.exe -m pytest -q agent/tests/test_continuity_runtime.py agent/tests/test_continuity_statements.py agent/tests/test_continuity_recall.py agent/tests/test_continuity_choices.py agent/tests/test_continuity_delivery.py agent/tests/test_continuity_ellipsis.py agent/tests/test_continuity_uncited.py agent/tests/test_grounded_scope.py
+.venv/Scripts/python.exe -m pytest -q agent/tests/test_continuity_brief.py agent/tests/test_continuity_care_source.py agent/tests/test_continuity_listening.py agent/tests/test_continuity_suggestions.py agent/tests/test_viewpoint.py
 .venv/Scripts/python.exe -m pytest -q -s agent/tests/test_continuity_runtime.py -k one_worker_queue
 .venv/Scripts/python.exe -m pytest -q evaluation/scripts/test_continuity_report.py
 ```
@@ -67,6 +76,8 @@ foreach ($arm in "print-A","print-B","permission-A","permission-B") {
 地点问题有时在问句末尾就说出了活动，回答只需说出地点。此时允许把独一的口述地点和问题中的谓语按原顺序拼回同一条资料，仍需核验主体及限定条件。多人偏好同时出现时，只有问题明确点名且能唯一确定的亲属才允许以代词送交逐项核验。不能借另一条资料补全一个人的答案。
 
 普通口语核验用一个判定字段同时表示是否放行和证据类型。涉及归属、补引用、时态和省略时保留详细核验。若需要唯一一次重拟，新的台词字段结束后即可并行核验与预合成。原票不能沿用，只有内容和语音参数都一致时才能复用合成。尾部格式错误、字段前后不一致或证据失效时不放行。
+
+完整回答之外，模型可以同时给出独立成立的短答 `brief`。首稿未通过且允许重拟时，短答必须更短，沿用同一组引用，先过本地检查再重新核验。若没有合适的短答，才请求另一次生成。两者共享同一次修正机会。`second_delivery` 记录采用了 `brief` 还是 `rewrite`，不保存未播放的备选台词。首稿通过时不会接着播放短答。场景操作与安全否决不走这个路径。
 
 服务端的 `oral_draft_ms`、`voice_requested_ms`、`oral_review_ms`、`oral_release_ms` 从对话生成开始计时，分别表示首稿、请求预合成、完成核验、放行。重拟另记 `repair_first_content_ms`、`repair_draft_ms`、`repair_envelope_ms`，此时首稿到最终核验之间还包含重拟耗时。整轮 `elapsed_ms` 还包括检索和状态提交。放行时间和播放器启动时间都不能证明有声音。
 

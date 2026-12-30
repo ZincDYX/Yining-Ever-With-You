@@ -54,6 +54,6 @@ def last_exchange(turns):
     if not turns:
         return None
     last = turns[-1]
-    if last.get("cut") or not last.get("player") or not last.get("yining"):
+    if last.get("pending") or last.get("cut") or not last.get("player") or not last.get("yining"):
         return None
     return dict(player=last["player"], yining=last["yining"])

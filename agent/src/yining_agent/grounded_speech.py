@@ -12,6 +12,9 @@ _TITLE = (r"[表堂][兄哥姐弟妹]|[大小长二三四五六七八九十][哥
           r"哥哥|姐姐|弟弟|妹妹|爸爸|妈妈|室友|舍友|同学|同事|朋友|老师|邻居|队友|[男女]朋?友")
 _REPORT = re.compile(r"我(?:还)?(?:记得|记着|印象中|印象里|没记错|知道|想想|觉得)|"
                      r"你(?:之前|曾经)?(?:告诉过?我|(?:跟我|对我)?(?:说过|提过))")
+_CHOICE = re.compile(r"我(?:(?:会|想|就|更|比较|还是|打算|建议|来){0,3}(?:挑选?|选用?|推荐|建议)"
+                     r"|(?:会|想|打算|建议|来){1,2}(?:配|搭|用|留|送|放))$")
+_TOPIC = re.compile(r"(?:的|[这那]一?[边份件个段款杯张本首套]|的话|呢|嘛)?$")
 
 
 def _owner(name):
@@ -70,17 +73,47 @@ def _counterpart(expected, holders, question):
         return ("他" if name[0] in "爸哥弟" else "她"), name
 
 
-def _covered(speech, expected, holders, values, counterpart=None):
+def _recipient(holders, topic, before, after, counterpart):
+    """Identify a candidate recipient separately from the speaker choosing for them."""
+    choice = _CHOICE.search(before)
+    if not choice:
+        return None
+    left = before[:choice.start()]
+    right = re.match(r"(?:送给|留给|给|推荐给|更?适合)(.+)", after)
+    previous = holders.match(topic)
+    if right and (left or previous and _TOPIC.fullmatch(topic[previous.end():])):
+        return None  # Two potential targets.
+    phrase = right[1] if right else left or topic
+    phrase = re.sub(r"^(?:给|帮|替|为|至于)", "", phrase.replace("妳", "你").replace("姊", "姐"))
+    name = holders.match(phrase)
+    if name and _TOPIC.fullmatch(phrase[name.end():]):
+        if counterpart and name["other"] == counterpart[0]:
+            return counterpart[1]
+        return _spoken_owner(name)
+
+
+def _covered(speech, expected, holders, values, *, counterpart=None, advice=False):
     """A single owner may be implicit. Multiple owners each require a local mention."""
     multiple = len({owner for _, owner in expected}) > 1
     found = set()
     unresolved = False
-    for clause in re.split(r"[，,。！？!?；;]", speech):
+    parts = re.split(r"([，,。！？!?；;])", speech)
+    for index in range(0, len(parts), 2):
+        clause = parts[index]
+        topic = parts[index - 2] if index and parts[index - 1] in ("，", ",") else ""
         start = 0
         for match in values.finditer(clause):
             before = clause[start:match.start()]
+            recipient = (_recipient(holders, "" if start else topic, before, clause[match.end():], counterpart)
+                         if advice else None)
             start = match.end()
             value = match.group()
+            if recipient:
+                # The local check may veto a contradiction, but only a vote
+                # on the whole answer can confirm this syntactic reading.
+                found.add((value, recipient))
+                unresolved = True
+                continue
             for owner in _owners(holders, before, clause[start:]):
                 if owner == "@other" and not multiple and (value, "我") not in expected:
                     continue
@@ -94,7 +127,7 @@ def _covered(speech, expected, holders, values, counterpart=None):
                 found.add((value, owner))
     if not found <= expected:
         raise ValueError("wrong_owner")
-    return not multiple or (not unresolved and found == expected)
+    return not unresolved and (not multiple or found == expected)
 
 
 def _prefix(text, items, evidence, *, trim, defer, question):
@@ -117,7 +150,12 @@ def _prefix(text, items, evidence, *, trim, defer, question):
             return lead, ()
     words = folded(text)
     counterpart = _counterpart(expected, holders, question) if defer else None
-    if _covered(words, expected, holders, values, counterpart):
+    contextual = bool(defer and question)
+    covered = _covered(words, expected, holders, values, counterpart=counterpart, advice=contextual)
+    # Even when only one person's value was elided, review the complete
+    # alignment. Never infer the other recipient from the citation order.
+    distinct = len(literals) == len(items) and len({owner for _, owner in expected}) > 1
+    if covered and not (contextual and distinct):
         return text, ()
     # Explicit contradictions already failed in _covered. A missing grammatical
     # subject may be recoverable from the question, but only for distinct values.
@@ -149,15 +187,56 @@ class LocationAnswer(ContextValue):
         return self.spoken + self.supplied
 
 
-def _unique_answer(ref, answer, speech, evidence):
+@dataclass(frozen=True)
+class ParticleValue(ContextValue):
+    """A single proposed 的 alternation, with no content borrowed from the question."""
+    particle_at: int
+
+    @property
+    def reconstructed(self):
+        left, right = self.spoken[:self.particle_at], self.spoken[self.particle_at:]
+        return left + (right[1:] if right.startswith("的") else "的" + right)
+
+
+def _unique_answer(ref, answer, speech, evidence, *, compact=False):
     if answer not in speech or speech.find(answer) != speech.rfind(answer):
         return False
     for key, other in evidence.items():
         if key != ref and other.get("attribute") and other.get("value"):
             literal = folded(other["value"])
-            if answer in literal or literal in answer:
+            if compact:
+                literal = literal.replace("的", "")
+            if literal and (answer in literal or literal in answer):
                 return False
     return True
+
+
+def _particle_value(ref, item, speech, evidence):
+    """Offer only a descriptive preference to the independent semantics check."""
+    attribute = folded(item["attribute"])
+    raw = item["value"]
+    value = folded(raw)
+    if (not re.search(r"喜欢|喜爱|偏好|偏爱|最爱|爱好", attribute)
+            or re.search(r"名|称呼|地址|地点|位置|城市|景点|国家|作品|书目|曲目", attribute)
+            or item.get("domain", "attribute") != "attribute"
+            or not re.fullmatch(r"[一-鿿]+", value) or value.count("的") > 1
+            or any(c.isnumeric() or c in "两半每年月日周时分秒" for c in value)
+            or re.search(r"[《》「」『』“”]", speech)):
+        return None
+    compact = value.replace("的", "")
+    if not _unique_answer(ref, compact, speech.replace("的", ""), evidence, compact=True):
+        return None
+    positions = [value.index("的")] if "的" in value else range(2, len(value) - 1)
+    for i in positions:
+        if min(i, len(compact) - i) < 2:
+            continue
+        expanded = compact[:i] + "的" + compact[i:]
+        if re.search(r"[目标射]的|的[确士哥姐卢]", expanded):
+            continue
+        spoken = raw[:i] + (raw[i + 1:] if "的" in value else "的" + raw[i:])
+        if folded(spoken) in speech and _unique_answer(ref, folded(spoken), speech, evidence):
+            return ParticleValue(ref, "", spoken, i)
+    return None
 
 
 def _context_value(ref, item, question, speech, evidence):
@@ -171,6 +250,8 @@ def _context_value(ref, item, question, speech, evidence):
     if value in speech or item.get("experience") or item.get("proposal"):
         return None
     if len(value) == len(raw):
+        if particle := _particle_value(ref, item, speech, evidence):
+            return particle
         # Prefer the longest actual answer. Never remove a trailing qualifier,
         # glue disjoint fragments together, or reduce an answer to one glyph.
         for cut in range(1, len(value) - 1):
