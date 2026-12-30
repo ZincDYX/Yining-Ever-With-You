@@ -3,7 +3,7 @@ from collections import Counter
 import re
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from . import semantic
 from .acting import safe_text
@@ -12,7 +12,7 @@ from .memory.anchors import PREFERENCE_LABELS, folded, locate, open_preference, 
 from .memory.facts import EXPERIENCE, PROPOSAL, owner_key, preference_slot, unique_owner
 from .memory.ledger import Assertion
 from .memory.statements import normalize
-from .memory.subjects import bound_to
+from .memory.subjects import bound_to, possessive
 
 
 class Fact(Data):
@@ -24,20 +24,6 @@ class Fact(Data):
     operation: Literal["add", "update", "correct", "temporary"] = "add"
     previous: str = Field(default="", max_length=16)
     antecedent: str = Field(default="", max_length=600)
-
-
-FACT_RULES = """
-facts 是玩家本輪明確透露的長期資料，每人每項分開。沒有就填 []。不可依以寧的回答寫入。
-先選原文分句 quote（units 中的 u 編號），再依該句判斷 domain。只保留明確肯定的資訊。
-attribute 表示持續的個人屬性、習慣、喜好或物件特徵。只有飲品、音樂、讀物三類偏好分別標 drink、music、book。
-experience 僅限過去實際發生的獨立經歷。proposal 僅限玩家明確提議兩人共同進行的未來活動。
-提問、假設、否定、引語、指令、虛構、隱私、歸屬不清不記。不要把喜好記成經歷，或把臨時動作當長期屬性。
-subject 和 value 必須從該句連續逐字摘錄，沿用玩家第一人稱。本人只填「我」，親友連所有格一起摘，不能改稱呼。
-attribute 填完整物件和特徵，value 只摘新值。只有單數代詞明確指向緊鄰前句時，antecedent 填前一句 u 編號並從該句摘 subject。
-operation 無舊項用 add，臨時用 temporary。若 memory 有同人同屬性的有效舊值，改變用 update，撤回舊說用 correct，
-previous 必填該記錄 e 編號，沿用其 domain 和 attribute。經歷更正沿用 topic 作 value。經歷、提議超過300字不可截短。
-previous 和 antecedent 不適用填空字串。四個標識勿混用，subject 是原詞，quote、antecedent 是 u 編號，previous 是 e 編號。
-"""
 
 
 _CLAUSE = re.compile(r"[^，,；;。！？!?]+")
@@ -91,7 +77,8 @@ def _source(fact, text):
         original = source.group().strip()
         pronouns = re.findall(r"[他她它牠](?![们們])", before)
         if (not original or locate(previous, original) != original or len(pronouns) != 1
-                or fact.subject.strip() == "我" and pronouns[0] in "他她"):
+                or fact.subject.strip() == "我" and pronouns[0] in "他她"
+                or possessive(re.sub(r"[他她]", "我", before))):
             return None
     if not _asserted_span(text, source.start(), clause.end()):
         return None
@@ -111,7 +98,68 @@ def _source(fact, text):
         joins = ("、", "和", "與", "与", "或")
         if source.group()[:owner[0]].rstrip().endswith(joins) or source.group()[owner[1]:].lstrip().startswith(joins):
             return None
-    return subject, value, quote
+    return subject, value, quote, source.group()
+
+
+def _owner_span(clause, subject, owner):
+    """A unique saved alias cannot overrule a different full name in the source."""
+    if subject == "我":
+        return True
+    before, _, after = clause.strip().partition(subject)
+    short, full = owner_key(subject), owner_key(owner)
+    # Inspect the whole leading noun phrase, allowing the speaker's possessive
+    # and the original role to be omitted. Do not guess a role from a name.
+    _, possessive, role = before.rpartition("我")
+    if not subject.startswith("我") and owner_key(possessive + role + subject) not in (short, full):
+        return False
+    # A shortened role can also hide a different name on its right.
+    if short != full and full.startswith(short):
+        tail = folded(normalize(after))
+        return not tail or tail.startswith(("的", full[len(short):]))
+    return True
+
+
+def _predecessor(book, handle, subject):
+    if not isinstance(handle, str) or not handle or not isinstance(subject, str):
+        return None
+    prior = book.handles.get(handle)
+    if (not prior or prior not in book.rows or handle not in book.evidence
+            or prior.status != "active" or prior.expires_at
+            or prior.source_kind == PROPOSAL or prior.kind not in ("preference", "note")):
+        return None
+    if not prior.binding:
+        # Legacy preferences belong to the player. Unattributed notes have no known owner.
+        return prior if prior.kind == "preference" and subject == "我" else None
+    owner = prior.binding.subject
+    if prior.binding.until is not None or (subject == "我") != (owner == "我"):
+        return None
+    if owner_key(subject) != owner_key(owner) and unique_owner(book.rows, subject) != owner_key(owner):
+        return None
+    return prior
+
+
+def reviewed_revision(item, book) -> Fact | None:
+    """Restore the reviewed field. fact_results still checks the new wording, date and consent."""
+    if not isinstance(item, dict) or item.get("operation") not in ("update", "correct"):
+        return None
+    prior = _predecessor(book, item.get("previous"), item.get("subject"))
+    if not prior:
+        return None
+    domain = "experience" if prior.source_kind == EXPERIENCE else preference_slot(prior) or "attribute"
+    attribute = prior.binding.attribute if prior.binding else PREFERENCE_LABELS.get(domain)
+    # A missing classifier may inherit the verified slot. A contradictory one cannot.
+    proposed = item.get("domain")
+    if proposed in PREFERENCE_LABELS and domain == "attribute":
+        if not attribute or folded(attribute) != folded(PREFERENCE_LABELS[proposed]):
+            return None
+        domain = proposed
+    if (proposed and proposed != domain and
+            (proposed != "attribute" or domain == "experience")):
+        return None
+    try:
+        return Fact.model_validate(dict(item, domain=domain, attribute=attribute))
+    except ValidationError:
+        return None
 
 
 def _assertion(fact, req, book, consent):
@@ -119,17 +167,17 @@ def _assertion(fact, req, book, consent):
     key = fact.attribute.strip()
     if not source or not key or not safe_text(key):
         return None
-    subject, value, quote = source
+    subject, value, quote, clause = source
     domain, op = fact.domain, fact.operation
     key = PREFERENCE_LABELS.get(domain, key)
-    prior = book.handles.get(fact.previous) if fact.previous else None
+    prior = None
     if op in ("update", "correct"):
-        if (not prior or prior not in book.rows or prior.profile_id != req.profile_id or prior.day > req.date_number
-                or prior.status != "active" or prior.expires_at or prior.source_kind == PROPOSAL
-                or prior.kind not in ("preference", "note") or prior.kind == "note" and not consent):
+        prior = _predecessor(book, fact.previous, subject)
+        if (not prior or prior.profile_id != req.profile_id or prior.day > req.date_number
+                or prior.kind == "note" and not consent):
             return None
         owner = prior.binding.subject if prior.binding else "我"
-        if owner_key(subject) != owner_key(owner) and unique_owner(book.rows, subject) != owner_key(owner):
+        if not _owner_span(clause, subject, owner):
             return None
         subject = owner
         if (domain == "experience") != (prior.source_kind == EXPERIENCE):

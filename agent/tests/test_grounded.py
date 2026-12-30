@@ -33,7 +33,16 @@ def script(model, answers, checks):
         logs.append((name, json.loads(job["messages"][-1]["content"])))
         if name == "Observations":
             assert "character" not in logs[-1][1] and "line" not in logs[-1][1]
-            return json.dumps({"facts": pending["facts"], "affect": pending["affect"]})
+            return json.dumps({"affect": pending["affect"]})
+        if name == "PersonalRecords":
+            assert set(logs[-1][1]) == {"player", "units", "memory"}
+            rows = []
+            for fact in pending["facts"]:
+                row = dict(fact)
+                domain = row.pop("domain")
+                row["kind"] = {"experience": "past_occurrence", "proposal": "shared_proposal"}.get(domain, "property")
+                rows.append(row)
+            return json.dumps({"facts": rows})
         if name == "Line":
             return json.dumps(answers.pop(0)["line"])
         assert name == "Review"
@@ -62,7 +71,8 @@ def test_reopen_and_recall(tmp_path):
         tr, frames, _ = ask(c, m, TEXT)
         assert not tr["error"] and tr["input_receipt"]["written"] == 1
         assert sum(kind == "Observations" for kind, _ in logs) == 1
-        assert [kind for kind, _ in logs if kind != "Observations"] == ["Turn", "Review"]
+        assert sum(kind == "PersonalRecords" for kind, _ in logs) == 1
+        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Review"]
         assert frames[-1]["speech_before"] == "欸，好想聽你彈一首。"
         command(c, 1, "end")
     with app(path, day=2) as (c, m):
@@ -81,7 +91,8 @@ def test_veto_does_not_erase_input_or_grant_replacement_write():
         tr, _, _ = ask(c, m, TEXT)
         assert tr["error"] and tr["input_receipt"]["written"] == 1
         assert sum(kind == "Observations" for kind, _ in logs) == 1
-        assert [kind for kind, _ in logs if kind != "Observations"] == ["Turn", "Review", "Line", "Review"]
+        assert sum(kind == "PersonalRecords" for kind, _ in logs) == 1
+        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Review", "Line", "Review"]
         assert len([r for r in memories(c) if r["kind"] == "note"]) == 1
 
 
@@ -92,7 +103,8 @@ def test_no_recall_without_an_existing_ledger_entry():
         tr, frames, _ = ask(c, m, "你記得我最喜歡什麼色彩嗎？")
         assert frames[-1]["speech_before"] == "你能再告訴我嗎？"
         assert sum(kind == "Observations" for kind, _ in logs) == 1
-        assert [kind for kind, _ in logs if kind != "Observations"] == ["Turn", "Line", "Review"]
+        assert sum(kind == "PersonalRecords" for kind, _ in logs) == 1
+        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Line", "Review"]
         assert tr["repairs"] == 1 and not tr["retrieved"]
 
 
@@ -134,7 +146,8 @@ def test_only_a_supported_replacement_may_retire_the_original(tmp_path, vote, up
         assert not tr["error"] and tr["revision_votes"] == [updated]
         assert tr["input_receipt"]["written"] == int(updated)
         assert sum(kind == "Observations" for kind, _ in logs) == 1
-        assert [kind for kind, _ in logs if kind != "Observations"] == ["Turn", "Review"]
+        assert sum(kind == "PersonalRecords" for kind, _ in logs) == 1
+        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Review"]
         assert not tr.get("input_pending")
 
 
@@ -248,6 +261,7 @@ def test_a_zero_vector_is_observable_without_program_supplied_emotion(score):
         tr, _, _ = ask(c, m, "我們下午一起曬太陽吧。")
         assert tr["nonzero_assessment"] is bool(score)
 
+
 def test_invalid_observer_cannot_rewrite_reviewed_line():
     with app() as (c, m):
         script(m, [turn("好呀。", facts=[FACT])], ["ok"])
@@ -262,7 +276,7 @@ def test_invalid_observer_cannot_rewrite_reviewed_line():
         tr, frames, _ = ask(c, m, TEXT)
         assert tr["observer_unavailable"] and tr["incomplete_input"]
         assert frames[-1]["speech_before"] == "好呀。"
-        assert tr["input_receipt"]["written"] == 0
+        assert tr["input_receipt"]["written"] == 1  # independently bound personal fact
 
 
 def test_only_same_turn_visible_relationship_assessments_are_attached():
@@ -313,6 +327,6 @@ def test_only_eligible_relationships_are_decodable(links):
     fields = dict(scope="direct", quote="u0", event="none", link="", confidence=.95, target="",
                   same_day=False, appraisal=None, feeling=None, reliability=None)
     for key in links:
-        assert schema.model_validate(dict(facts=[], affect=dict(fields, link=key))).affect.link == key
+        assert schema.model_validate(dict(affect=dict(fields, link=key))).affect.link == key
     with pytest.raises(ValidationError):
-        schema.model_validate(dict(facts=[], affect=dict(fields, link="e7")))
+        schema.model_validate(dict(affect=dict(fields, link="e7")))

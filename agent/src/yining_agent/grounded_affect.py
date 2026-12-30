@@ -7,8 +7,10 @@ from pydantic import Field, StrictBool, StrictFloat, StrictInt, ValidationError
 from . import agenda, dates, semantic
 from .acting import safe_text
 from .contracts import Data, TurnRequest
+from .grounded_moments import disclosure_source
 from .memory.anchors import locate
 from .memory.models import Feeling, Perspective
+from .memory.proofs import source_units
 from .psychology.service import relationship_statuses
 
 
@@ -18,7 +20,7 @@ Shift = Annotated[StrictInt, Field(ge=-9, le=9)]
 
 class Affect(Data):
     scope: Literal["direct", "other", "reported", "question", "hypothetical", "recall", "unclear"]
-    event: Literal["none", "care", "dismissal", "surprise", "promise", "fulfillment", "breach",
+    event: Literal["none", "care", "dismissal", "surprise", "promise", "fulfillment", "breach", "disclosure",
                    "apology", "betrayal", "breakup", "attraction", "uncertainty", "denial",
                    "clarification", "recall", "forgot", "mistake"]
     quote: str = Field(max_length=600)
@@ -72,8 +74,11 @@ AFFECT_GUIDE = """
 無新感受或事件填 affect=null。只評玩家此刻直接對以寧說的話（scope=direct，quote 填該事件的 u 編號，涉及多個分句時填 player 表示本輪整段，confidence 0..1）。
 轉述、假設、回顧、提問、歸屬不清填 null，否定不算承認。只有感受用 event=none。
 betrayal 限本人承認戀愛不忠，attraction 限對第三人心動，向伴侶示愛用 care。recall/forgot/mistake 限已聽過的物件故事。
+disclosure 僅限玩家明確坦白自己已做了影響雙方、需要面對的事，且不屬於上述事件或失約。不得推定不忠、違約或第三者威脅。
+須同時確認玩家本人是行為人、事情確已發生、對兩人關係有影響。普通近況、意願、承諾、計畫、假設、否認、轉述都不算。
+disclosure 的 quote 選含「我」和完整行為的原文分句，跨分句才選 player。target 從其中一個分句逐字摘錄已做的具體動作短語，保留原詞，不填摘要或事件名。
 為舊事致歉用 apology，link 填該事 unresolved 編號。fulfillment 限已履行的外部約定，並連 open。玩家承認自己未遵守約定用 breach，若有對應的 open 才填 link，首次得知失約時 link 留空。
-target 填 attraction 的第三人原詞或故事、承諾的物件 id。其餘 link、target 留空。same_day 僅承諾本次內履行時為 true。
+除 disclosure 外，target 填 attraction 的第三人原詞或故事、承諾的物件 id。其餘 link、target 留空。same_day 僅承諾本次內履行時為 true。
 appraisal 按以寧如何理解這件事評估關係相關性、利弊、確定性、責任、應對、影響強度、新增第三者威脅、掩飾。整數 0..9，valence 利弊可負。
 根據 state 和過去的關係評估這件事帶來的改變。零表示對該方面沒有影響。不能評估時填 null，勿用全零佔位。
 feeling 為喜、怒、悲、焦慮、平靜、持續程度、親近、釋然。除持續程度 0..9 外填整數變化 -9..9，增強為正。
@@ -114,7 +119,7 @@ def _quotation(text, proposed):
     return quote
 
 
-def _disputed_context(text, quote, kind):
+def _disputed_context(text, quote, kind, action=''):
     """Only veto a proposed event. Include the framing clauses on both sides."""
     left, _, right = text.partition(quote)
     end = r"[。.!！?？]"
@@ -124,7 +129,14 @@ def _disputed_context(text, quote, kind):
     if semantic.AMBIGUOUS.search(sentence) or re.search(
             r"假定|假想|假裝|假装|倘使|即使|哪怕|聽說|據說|据說|說過|說[,:：]|[『』‘’]", sentence):
         return True
-    if kind in ("betrayal", "breach", "breakup", "attraction", "fulfillment"):
+    if kind in ("betrayal", "breach", "breakup", "attraction", "fulfillment", "disclosure"):
+        # An independently confirmed disclosure may contain clauses of opposite polarity.
+        # Keep vetoes on the actual conduct and keep hypothetical / quoted framing above.
+        if kind == "disclosure" and action:
+            unit = next((s for s in source_units(quote).values() if locate(action, s)), None)
+            if not unit:
+                return True
+            sentence = semantic.norm(unit)
         return bool(re.search(r"沒有|[我從]沒|[並并從]未|未曾|[並并]非|[我並并從]不|不曾|不是|不想|不會|"
                               r"不打算|否認|可能|也許|也许|好像", sentence))
     return False
@@ -158,9 +170,12 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     quote = _quotation(player.text, affect.quote)
     if not quote:
         return reject("missing_quote")
-    if (kind in (*semantic.RISK, "breakup", "apology", "promise", "fulfillment")
-            and _disputed_context(player.text, quote, kind)):
+    conduct = affect.target if trace.get("incident_review") else ""
+    if (kind in (*semantic.RISK, "breakup", "apology", "promise", "fulfillment", "disclosure")
+            and _disputed_context(player.text, quote, kind, conduct)):
         return reject("ambiguous_context")
+    if kind == "disclosure" and not disclosure_source(player.text, quote, affect.target):
+        return reject("unverified_disclosure")
 
     parent = None
     if affect.link or kind in ("apology", "fulfillment"):

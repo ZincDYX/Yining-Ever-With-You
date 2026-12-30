@@ -125,7 +125,7 @@ def relationship_statuses(records):
     for m in verified_records(issues, timeline):
         if m.value == "promise":
             statuses[m.id] = "closed" if m.id in closed else "open"
-        elif m.value in ("breach", "betrayal", "breakup", "mistake"):
+        elif m.value in ("breach", "betrayal", "breakup", "mistake", "disclosure"):
             statuses[m.id] = "acknowledged" if m.id in addressed else "unresolved"
         else:
             statuses[m.id] = "observed"
