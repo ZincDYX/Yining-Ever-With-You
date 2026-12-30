@@ -140,6 +140,8 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
     async def stream():
         nonlocal content_started
         async for piece in model.events(job):
+            if on_content and not content_started and not (piece and piece.strip()):
+                continue
             if on_content and piece and piece.strip():
                 on_content()
             if not content_started and piece and piece.strip():

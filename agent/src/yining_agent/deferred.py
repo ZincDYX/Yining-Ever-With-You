@@ -16,6 +16,7 @@ from pydantic import Field, StrictBool, ValidationError, create_model
 
 from . import acting, episodes, semantic, timing
 from .contracts import Data, RULES
+from .grounded_facts import Fact, continuation
 from .memory import coordinates, journal, ledger, recovery
 from .memory.anchors import folded, locate
 from .memory.facts import Claim, owner_key
@@ -36,6 +37,7 @@ EXTRACT = """
 subject 必須是主語原文，value 是原文中的簡短連續主題（2..24字），不可刪字或概括。attribute 是穩定的屬性名。
 逐一檢查分句編號，同一屬性出現在不同人物身上也要分開列項，不可只保留第一人。
 source_units 是尚未處理的分句。player 中的其餘內容僅用作上下文，禁止重提已處理的人或值。
+若有 property_leads，僅在同句省略主語時可從前句摘錄同一個人。units 只填未處理分句，另列具體屬性，值必須出自後句。
 若有 event_leads，鍵為尚未處理的後句，值為已確認的前句編號。只有後句確實省略了同一主語、
 是同一已發生事件的細節時才可列 units=[前句編號,後句編號]，value 必須摘自後句。不可跨事件或另加屬性。
 每項保留完整主語（含所屬關係）與值。domain 只用 experience/attribute/drink/music/book。
@@ -51,6 +53,8 @@ revision（更正、變更或短期選擇）、experience（與雙方關係無�
 attribute（首次告知的穩定屬性或偏好）、other（其餘或有疑義）。先檢查前兩類。
 請從 player 原話獨立摘出每項主語 subject，保留人物的完整稱呼。若引用 event_leads，必須確認是同一主語
 同一已發生事件的補充細節，另以 lead 回覆前句編號。換人、換事件或獨立資訊一律拒絕。
+若 property_leads 中的前句可確定後句省略的主語，請獨立核對原文中的人、屬性和值，並用 lead 回覆前句編號。
+只有確認同一人、同句、明確肯定的新屬性才能通過。不可借用前句的值或通過另一人的資訊。
 用 items 裡的原編號逐項回 JSON {"votes":{"f0":{"kind":"attribute","supported":true,"subject":"主人原文"}}}。
 無法核實用 {"kind":"other","supported":false}。不輸出解釋。
 """
@@ -312,6 +316,23 @@ def _pending_candidates(job, eligible, positions, pending):
     return []
 
 
+def _property_detail(item, job, units, leads):
+    """Prepare, never grant. _judge requires both independent owner and lead."""
+    if item.domain != "attribute" or len(item.units) != 1 or not leads or not acting.safe_text(item.attribute):
+        return None, None
+    detail, = item.units
+    if len(units[detail]) > 600:
+        return None, None
+    fact = Fact(quote=units[detail], subject=item.subject, value=item.value, attribute=item.attribute)
+    head = continuation(fact, job.text)
+    for lead, row in leads.items():
+        if (head and units[lead] == head and row.binding.subject == item.subject
+                and item.value in units[detail] and item.value not in head):
+            link = recovery.Anchor(row.id, lead, detail, item.subject, head, row.binding.literal)
+            return ledger.Assertion(item.subject, item.attribute, item.value, "add"), link
+    return None, None
+
+
 async def verify(core, job, busy) -> Findings:
     text = job.text
     if not acting.safe_text(text) or semantic.AMBIGUOUS.search(text.replace("?", "").replace("？", "")):
@@ -345,6 +366,9 @@ async def verify(core, job, busy) -> Findings:
     if not eligible:
         return Findings()
     view = dict(player=text, source_units=eligible)
+    leads = recovery.property_leads(rows, job, units) if job.require_owner else {}
+    if leads:
+        view["property_leads"] = {k: units[k] for k in leads}
     if anchors:
         view["event_leads"] = {u: a.lead for u, a in anchors.items()}
     model = core.provider
@@ -384,7 +408,10 @@ async def verify(core, job, busy) -> Findings:
         if not anchor and not set(item.units) <= eligible.keys():
             reasons["outside_scope"] += 1
             continue
-        if not (bound := item.bind(text, units)):
+        bound = item.bind(text, units)
+        if not bound and not anchor:
+            bound, anchor = _property_detail(item, job, units, leads)
+        if not bound:
             reasons["unbound"] += 1
             continue
         if anchor:
@@ -404,6 +431,9 @@ async def verify(core, job, busy) -> Findings:
     # giving the background writer authority to make an ordinary note.
     indexed = {f"f{i}": pair for i, pair in enumerate(proposed)}
     candidates = {k: item.model_dump(exclude={"domain"}) for k, (item, _) in indexed.items()}
+    for key, link in extensions.items():
+        if link.literal:
+            candidates[key].pop("subject")
     raw = await request(judge, episodes.BOUNDARY + CHECK + OWNER_SCOPE, dict(view, items=candidates),
                         340, stage="binding_review", schema=_vote_shape(len(indexed)),
                         window=RequestBudget(judge, attempts=1))

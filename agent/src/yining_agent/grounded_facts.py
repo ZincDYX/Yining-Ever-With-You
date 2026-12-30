@@ -49,19 +49,57 @@ def _asserted_span(text, start, end):
 def assertion_key(fact):
     # A proof is specific to the person, exact source and selected revision.
     field = ("revision", fact.previous) if fact.previous else (fact.domain, fact.attribute)
-    return fact.quote, fact.subject, fact.value, fact.operation, field
+    return fact.quote, fact.antecedent, fact.subject, fact.value, fact.operation, field
+
+
+def continuation(fact, text):
+    """Locate a possible zero subject inside one assertion. No ownership grant here."""
+    value = locate(fact.value.strip(), fact.quote)
+    if (fact.operation != "add" or fact.previous or fact.domain in ("proposal", "experience")
+            or not value or text.count(fact.quote) != 1 or fact.quote.count(value) != 1
+            or fact.subject in fact.quote or not fact.subject.isalnum()):
+        return ""
+    if _NEGATED.search(folded(normalize(fact.quote.partition(value)[0]))):
+        return ""
+    start = text.index(fact.quote)
+    end = start + len(fact.quote)
+    if not _asserted_span(text, start, end):
+        return ""
+    # Require an exact clause, and a single leading owner in this sentence.
+    # A change of subject, quotation, sentence boundary or explicit pronoun
+    # must not acquire a zero-subject reading by accident.
+    sentence = _END.split(text[:start])[-1]
+    if not sentence.rstrip().endswith(("，", ",")) or len(sentence) > 200:
+        return ""
+    if end < len(text) and _CLAUSE.fullmatch(text[end]):
+        return ""
+    parts = [p.strip() for p in re.split("[，,]", sentence.rstrip()[:-1])]
+    if not 1 <= len(parts) <= 3:
+        return ""
+    head = parts[0]
+    if (not head.startswith(fact.subject) or not bound_to(fact.subject, head)
+            or fact.antecedent and fact.antecedent != head):
+        return ""
+    rest = sentence.strip()[len(fact.subject):] + fact.quote
+    if (re.search(r'[我你妳他她它牠您咱们們、；;「」『』“”"說说]', rest)
+            or re.match(r"^(和|跟|與|与|或|及)", rest) or fact.subject in rest):
+        return ""
+    return head
 
 
 def questionable_tail(text, quote):
-    """Separate a trailing question from a possible premise, without deciding its truth."""
+    """Only a separately verified assertion may survive a later uncertain clause."""
     if not quote or text.count(quote) != 1:
         return False
     start = text.index(quote)
     end = start + len(quote)
     tail = text[end:]
     stop = _END.search(tail)
-    return bool(stop and stop[0] in "?？" and re.match(r"[,，;；]\s*\S", tail)
-                and not _asserted_span(text, start, end))
+    if not re.match(r"[,，;；]\s*\S", tail) or _asserted_span(text, start, end):
+        return False
+    remainder = tail[1:stop.start() if stop else None].lstrip()
+    return bool((stop and stop[0] in "?？" or semantic.AMBIGUOUS.match(semantic.norm(remainder)))
+                and _asserted_span(text[:end], start, end))
 
 
 def personal_account(fact, text):
@@ -101,6 +139,10 @@ def _source(fact, text, grants):
     if _NEGATED.search(folded(normalize(before))):
         return None
     source = clause
+    if fact.antecedent and assertion_key(fact) in grants and continuation(fact, text) == fact.antecedent:
+        # The independent reader attested both the owner and this exact
+        # predicate. Store the property, never the whole surrounding sentence.
+        return fact.subject, value, quote, fact.antecedent
     if fact.antecedent:
         # A link must point to the actual preceding clause. Never guess a
         # referent from the nearest saved name or an earlier dialogue turn.

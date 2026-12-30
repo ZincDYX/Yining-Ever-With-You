@@ -60,6 +60,8 @@ def summarize(trace):
         ("output", ("live", "json_object", "json_schema", "text")),
         ("effort", ("disabled", "none")), ("audit_mode", ("passive", "independent")),
         ("review_rescue", ("idle", "transport")), ("review_transport", ("original", "buffered")),
+        ("generation_rescue", ("idle", "transport")), ("generation_transport", ("original", "spare")),
+        ("binding_rescue", ("idle", "transport")), ("binding_transport", ("original", "buffered")),
     ):
         if trace.get(key) in choices:
             result[key] = trace[key]
@@ -95,7 +97,8 @@ def _saved_turns(file):
     # Only fetch timing fields from traces. No prompts, profile, plan, transcript,
     # memory table, wall-clock time or turn identifier is included in a report.
     keys = (*STEPS, *FLAGS, "source", "flow", "output", "effort", "audit_mode", "error",
-            "review_rescue", "review_transport",
+            "review_rescue", "review_transport", "generation_rescue", "generation_transport",
+            "binding_rescue", "binding_transport",
             "consistency", "reading_retry_field", "model_calls", "client", "reference_issues", "review_attempts")
     fields = ",".join(f"json_extract(trace, '$.{key}')" for key in keys)
     with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=.25)) as db:

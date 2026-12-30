@@ -21,11 +21,33 @@ class Anchor:
     detail: str
     subject: str
     excerpt: str
+    # An ordinary detail is a separate field. Its lead only supplies the
+    # owner. It never extends or replaces the earlier record.
+    literal: str = ""
 
     def current(self, rows):
+        if self.literal:
+            return any(r.id == self.record_id and r.status == "active" and r.binding
+                       and r.binding.subject == self.subject and r.binding.literal == self.literal
+                       and r.source_kind not in (EXPERIENCE, PROPOSAL) for r in rows)
         return any(r.id == self.record_id and r.status == "active" and r.source_kind == EXPERIENCE
                    and r.binding and r.binding.subject == self.subject and r.content == self.excerpt
                    for r in rows)
+
+
+def property_leads(rows, job, units):
+    """Only a confirmed same-turn assertion may supply a missing subject."""
+    leads = {}
+    for r in rows:
+        b = r.binding
+        if (not b or r.status != "active" or r.expires_at or r.source_kind in (EXPERIENCE, PROPOSAL)
+                or r.kind not in ("note", "preference") or r.day != job.date_number
+                or (r.profile_id, r.session_id, r.turn_id) != (job.profile_id, job.session_id, job.turn_id)):
+            continue
+        refs = local_units(units, b.subject, b.literal)
+        if len(refs) == 1 and refs[0] not in job.rejected:
+            leads.setdefault(refs[0], []).append(r)
+    return {k: group[0] for k, group in leads.items() if len(group) == 1}
 
 
 def partition(rows, job, units, eligible):

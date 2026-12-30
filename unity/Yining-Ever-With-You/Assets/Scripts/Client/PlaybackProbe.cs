@@ -20,6 +20,20 @@ namespace Yining
         YiningClient client;
         bool done;
         float started;
+        bool silentOutput;
+        readonly float[] master = new float[1024];
+        int silentFrames;
+
+        // Silence the test process before any scene can start an introduction.
+        // The listener can also silence AudioSource.GetOutputData. For this
+        // mode use the streaming PCM clock, never infer lip motion from it.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        static void ConfigureProbeOutput()
+        {
+            var args = Environment.GetCommandLineArgs();
+            if (Array.IndexOf(args, "--yining-probe") >= 0 && Array.IndexOf(args, "--silent-probe") >= 0)
+                AudioListener.volume = 0f;
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Install()
@@ -28,6 +42,7 @@ namespace Yining
             int index = Array.IndexOf(args, "--yining-probe");
             if (index < 0 || index + 1 >= args.Length) return;
             var probe = new GameObject("Verification").AddComponent<PlaybackProbe>();
+            probe.silentOutput = Array.IndexOf(args, "--silent-probe") >= 0;
             probe.phase = args[index + 1];
             probe.started = Time.realtimeSinceStartup;
             Application.runInBackground = true;
@@ -40,12 +55,24 @@ namespace Yining
 
         void Update()
         {
+            if (silentOutput && !done)
+            {
+                AudioListener.GetOutputData(master, 0);
+                if (AudioListener.volume != 0f || YiningLipSyncController.Rms(master) > 0f)
+                {
+                    AudioListener.volume = 0f;
+                    Finish(2, "unexpected master output");
+                    return;
+                }
+                silentFrames++;
+            }
             if (!done && Time.realtimeSinceStartup - started > (phase == "course" ? 400 : FullVoice && (phase is "dates" or "slots" or "finale" or "desktop") ? 155 : 110)) Finish(3, "watchdog");
         }
 
         void Finish(int code, string result)
         {
             done = true;
+            if (silentOutput) Debug.Log($"SILENT_PROBE master=0 frames={silentFrames}");
             CharacterProbe.Capture = null;
             Debug.Log($"YINING_EXIT phase={phase} code={code} {result}");
             Application.Quit(code);
@@ -53,6 +80,21 @@ namespace Yining
 
         IEnumerator Start()
         {
+            if (silentOutput)
+            {
+                if (AudioListener.volume != 0f || Array.Exists(FindObjectsByType<AudioSource>(),
+                        source => source.ignoreListenerVolume))
+                {
+                    Finish(2, "silent output unavailable");
+                    yield break;
+                }
+                if (phase == "check-mute")
+                {
+                    yield return new WaitForSecondsRealtime(.35f);
+                    if (!done) Finish(silentFrames > 0 ? 0 : 2, "mute preflight");
+                    yield break;
+                }
+            }
             //手动展开嵌套协程，让每一个断言异常都能传播给批处理退出码。
             var frames = new Stack<IEnumerator>();
             frames.Push(Exercise());
@@ -862,6 +904,7 @@ namespace Yining
 
             IEnumerator Observe(CourseTurn info, double start, bool revoke)
             {
+                info.submittedMs = (long)(start * 1000);
                 bool quiet = info.source == "ambient";
                 int portraits = 0;
                 var head = actor ? actor.Head : null;
@@ -971,6 +1014,7 @@ namespace Yining
         sealed class CourseTurn
         {
             public int index, voicedFrames, expressiveFrames;
+            public long submittedMs;
             public float seconds, firstPlaybackSeconds = -1, firstSubtitleSeconds = -1, firstSignalSeconds = -1;
             public float firstAttentionSeconds = -1, firstReactionSeconds = -1, startedSeconds;
             public float firstHeadMotionSeconds = -1, firstFaceChangeSeconds = -1;

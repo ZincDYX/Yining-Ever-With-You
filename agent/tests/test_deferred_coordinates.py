@@ -27,6 +27,44 @@ def advance(core, clock):
     return core
 
 
+@pytest.mark.parametrize("owner", ["我", "我哥哥"])
+@pytest.mark.parametrize("vote,accepted", [
+    (dict(lead="u0"), True), (dict(lead="u1"), False),
+    (dict(lead="u0", subject="同事"), False), (dict(lead="u0", supported=False), False),
+    ({}, False),
+])
+def test_missing_property_survives_restart_only_with_two_matching_citations(tmp_path, owner, vote, accepted):
+    lead = owner + "在学吹笛子"
+    text = lead + "，最爱吹民谣。"
+    core, clock = setup(tmp_path, text)
+    req = request()
+    req.input.text = text
+    with core.store.transaction() as db:
+        first = ledger.Assertion(owner, "乐器", "笛子", "add")
+        assert ledger.apply(core.store, db, req, first, True) == "ADD"
+        db.execute("UPDATE turns SET trace=?", (json.dumps(dict(claims=["confirmed", "unbound"])),))
+        db.execute("UPDATE mem_input_journal SET remaining=?", (json.dumps(["u1"]),))
+    core = advance(core, clock)
+
+    async def reply(job):
+        packet = json.loads(job["messages"][-1]["content"])
+        assert packet["source_units"] == {"u1": "最爱吹民谣"}
+        assert packet["property_leads"] == {"u0": lead}
+        if "items" not in packet:
+            return json.dumps(dict(items=[dict(subject=owner, attribute="曲风", domain="attribute",
+                                               value="民谣", units=["u1"])]))
+        assert "subject" not in packet["items"]["f0"]
+        verdict = dict(kind="attribute", supported=True, subject=owner) | vote
+        return json.dumps(dict(votes={"f0": verdict}))
+
+    core.provider._complete = reply
+    assert asyncio.run(deferred.recover_one(core))
+    with core.store.transaction() as db:
+        rows = core.store.list(db, "player", history=True)
+        assert {r.binding.literal for r in rows} == ({"笛子", "民谣"} if accepted else {"笛子"})
+        assert all(r.binding.subject == owner for r in rows)
+
+
 @pytest.mark.parametrize("verdict,expected", [
     (dict(lead="u0", subject="我"), "extended"),
     (dict(lead="u1", subject="我"), "rejected"),

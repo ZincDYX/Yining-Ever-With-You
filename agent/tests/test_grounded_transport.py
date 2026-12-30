@@ -45,6 +45,47 @@ def wire(model, drafts, checks, stalled):
     return primary, spare, log
 
 
+@pytest.mark.parametrize("winner", ["first", "second", "partial"])
+def test_single_author_after_long_first_token(monkeypatch, winner):
+    monkeypatch.setattr(review_transport, "FIRST_TOKEN_SECONDS", .035)
+    monkeypatch.setenv("YINING_STREAM_REVIEWS", "0")
+    with app() as (client, model):
+        model.loopback = False
+        client.headers["X-Yining-Reaction"] = "1"
+        preview = client.app.state.core.preview = Preview()
+        script(model, [turn("好。")], ["ok"])
+        attempts, closed = [], []
+        both = asyncio.Event()
+
+        async def generate(job):
+            number = len(attempts)
+            attempts.append(job)
+            try:
+                if winner == "partial":
+                    yield '{"line":'
+                    await asyncio.sleep(.09)
+                    yield json.dumps(turn("一起走吧。")["line"]) + "}"
+                    return
+                if number:
+                    both.set()
+                await asyncio.wait_for(both.wait(), 2)
+                if (number == 1) != (winner == "second"):
+                    await asyncio.Event().wait()
+                yield json.dumps(dict(line=turn("一起走吧。")["line"]))
+            finally:
+                closed.append(number)
+
+        model.events = generate
+        trace, frames, _ = ask(client, model, "散散步？")
+        assert not trace["error"] and frames[-1]["speech_before"] == "一起走吧。"
+        assert len(preview.commits) == 1 and preview.started == ["一起走吧。"]
+        assert sorted(closed) == ([0] if winner == "partial" else [0, 1])
+        if winner != "partial":
+            assert attempts[0] == attempts[1] and trace["generation_rescue"] == "idle"
+        else:
+            assert "generation_rescue" not in trace
+
+
 @pytest.mark.parametrize("prefix", [False, True])
 def test_missing_end_marker_cannot_decide_or_repeat_speech(tmp_path, prefix):
     closed = []

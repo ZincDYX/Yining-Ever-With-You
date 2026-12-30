@@ -12,6 +12,34 @@ namespace Yining
         private int pendingLowByte = -1;
         private int outputSamples;
         private int lastAudioSample;
+        private int signalEnd = -1;
+        private readonly bool measureSignal;
+
+        public SpeechBuffer() { }
+        public SpeechBuffer(bool measureSignal) => this.measureSignal = measureSignal;
+
+        // Probe only. Count complete 10 ms windows at the clip's sample rate,
+        // including silence inserted when the network buffer runs dry.
+        private int measured;
+        private float energy;
+        internal int FirstSignalEnd { get { lock (gate) return signalEnd; } }
+
+        private void Measure(float[] data)
+        {
+            const int window = SampleRate / 100;
+            for (int i = 0; i < data.Length; i++)
+            {
+                energy += data[i] * data[i];
+                if (++measured < window) continue;
+                if (energy > .005f * .005f * window)
+                {
+                    signalEnd = outputSamples + i + 1;
+                    return;
+                }
+                energy = 0f;
+                measured = 0;
+            }
+        }
 
         // Read after the final network frame. Unity may already have pulled
         // ahead of playback, including silence inserted on an underrun.
@@ -69,8 +97,9 @@ namespace Yining
                 if (count > 0)
                     lastAudioSample = outputSamples + count;
 
-                outputSamples += output.Length;
                 Array.Clear(output, count, output.Length - count);
+                if (measureSignal && signalEnd < 0) Measure(output);
+                outputSamples += output.Length;
             }
         }
     }

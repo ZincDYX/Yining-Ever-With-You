@@ -14,7 +14,7 @@ from typing import Literal, get_args
 import httpx
 from pydantic import Field, StrictBool, ValidationError, create_model
 
-from . import acting, grounded_review, perspective, planning, portrayal, reactions, semantic, timing
+from . import acting, grounded_review, perspective, planning, portrayal, reactions, review_transport, semantic, timing
 from .contracts import Data
 from .dialogue import POST_SPEECH_SECONDS, check_pending, elapsed
 from .grounded_affect import (
@@ -315,6 +315,7 @@ relationship.shift 是當時的變化，state 是現在。未解的事會改變�
 不要把最近的角色台詞當成發生過的事。別杜撰約定、生活史或物件。計畫不代表完成。
 猜想用假設語氣，不宣稱自己知道答案。未交代性別就沿用對方的稱呼。
 無法確認是哪件往事時，不能自己編故事再反問。回答個人偏好時別補充資料未提供的外部細節。
+問某類事物裡具體是哪個，找同一人該類下面的具體屬性。若只知道大類就承認忘了細節，不能把類別名稱當成答案。
 部分有證據時只回答有把握的部分，再說缺什麼。資料全缺才用 uncertain、refs=[]。像跟熟人說話一樣坦白忘了哪一段，不說記錄、資料、不敢亂猜、好接話這類系統口吻，也不用故作冷淡。
 僅限請你實際操控眼前房間的物件或介紹指向的物品用 scene，speech 留空。討論房間外的事、給建議或口頭約定都屬於對話。不要用文字描述自己的表情或動作。
 speech 只有嘴裡說的話。把假想的照顧、收藏說成現在想做的事，不能說成以前的習慣。不能擅自收下對方僅提議給你的東西。
@@ -580,8 +581,8 @@ class Exchange:
         observation = asyncio.create_task(observe(self.core, self.packet, self.req, book, trace, self.start))
         try:
             try:
-                payload = await request(model, SPEAK, self.actor, 300, self, stage="response",
-                                        schema=Turn, window=RequestBudget(model, attempts=1))
+                payload = await review_transport.request(model, SPEAK, self.actor, 300, speaker=self,
+                                                         schema=Turn, trace=trace)
             except (ValueError, OSError, asyncio.TimeoutError, httpx.HTTPError):
                 # A broken actor stream has no playback authority. A completed,
                 # independent reading of the user can still survive that failure.

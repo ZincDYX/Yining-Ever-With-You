@@ -119,7 +119,7 @@ namespace Yining
                 {
                     if (response.Content.Headers.ContentType?.MediaType != "application/x-yining-pcm")
                         throw new AgentException("請更新本機語音服務。");
-                    buffer = new SpeechBuffer();
+                    buffer = new SpeechBuffer(probe);
                     download = ReceivePcmAsync(response, buffer, cts.Token);
 
                     // This is 200 ms of waveform, not a 200 ms sleep. If the
@@ -169,10 +169,20 @@ namespace Yining
                 if (lips) lips.SetAudioLength(clip, buffer == null ? clip.samples : 0);
                 Playback?.Invoke(new SpeechPlaybackEvent(request, "started", 0));
 
+                bool measure = probe && buffer != null;
                 while (voice && voice.isPlaying)
                 {
                     cts.Token.ThrowIfCancellationRequested();
                     seconds = (float)voice.timeSamples / clip.frequency;
+                    // Read-ahead is not playback. Only report a signal after
+                    // the clip clock has crossed the measured PCM window.
+                    int signalEnd = measure ? buffer.FirstSignalEnd : -1;
+                    if (signalEnd > 0 && voice.timeSamples >= signalEnd)
+                    {
+                        measure = false;
+                        long stamp = (long)(Time.realtimeSinceStartupAsDouble * 1000);
+                        Debug.Log($"COURSE_PCM turn={request.TurnId} timeMs={stamp} sample={signalEnd}");
+                    }
 
                     if (download != null && download.IsCompleted)
                     {
