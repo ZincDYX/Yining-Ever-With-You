@@ -174,25 +174,26 @@ def test_last_utterance_index_is_shared_without_becoming_authority(tmp_path):
         assert not any("history_index" in views[k] for k in ("Observations", "PersonalRecords"))
 
 
-def test_motif_is_a_delivered_style_not_a_fact_or_an_instruction(tmp_path):
+@pytest.mark.parametrize("motif", ["needed", "trace", "ritual"])
+def test_motif_is_a_delivered_style_not_a_fact_or_an_instruction(tmp_path, motif):
     from test_episodes import command
 
     path = tmp_path / "acting.db"
     with app(path) as (client, model):
         candidate = turn("我來吧。")
-        candidate["line"].update(motif="needed", aim="PRIVATE")
+        candidate["line"].update(motif=motif, aim="PRIVATE")
         script(model, [candidate], ["ok"])
         trace, frames, _ = ask(client, model, "想交給你。", receipt=True)
-        assert trace["acting_motif"] == "needed"
+        assert trace["acting_motif"] == motif
         assert "PRIVATE" not in repr((trace, frames))
         command(client, 1, "end")
     with app(path, day=2) as (client, model):
         calls = script(model, [turn("好啊。")], ["ok"])
         trace, _, _ = ask(client, model, "還想去散步嗎？", day=2)
         assert not trace["error"]
-        assert dict(calls)["Turn"]["portrayal"]["recent_motifs"] == ["needed"]
+        assert dict(calls)["Turn"]["portrayal"]["recent_motifs"] == [motif]
         assert not any("recent_motifs" in str(view) for kind, view in calls if kind != "Turn")
-        assert "needed" not in str(dict(calls)["Turn"]["memory"])
+        assert motif not in str(dict(calls)["Turn"]["memory"])
 
 
 @pytest.mark.parametrize("mode", ["NoMemory", "FullSystem"])
@@ -208,6 +209,31 @@ def test_no_motif_from_unheard_line(mode):
         calls = script(model, [turn("知道了。")], ["ok"])
         ask(client, model, "那我先走。")
         assert "recent_motifs" not in dict(calls)["Turn"]["portrayal"]
+        assert "last_exchange" not in dict(calls)["Turn"]
+
+
+def test_only_completed_position_is_shared_with_review():
+    with app() as (client, model):
+        candidate = turn("那我想留著。")
+        candidate["line"].update(aim="SECRET", motif="trace")
+        script(model, [candidate], ["ok"])
+        ask(client, model, "我做了一個小布袋。", receipt=True)
+        calls = script(model, [turn("還想把它帶出門。")], ["ok"])
+        ask(client, model, "然後呢？")
+        views = dict(calls)
+        assert views["Turn"]["last_exchange"] == views["ImmediateReview"]["last_exchange"] == {
+            "player": "我做了一個小布袋。", "yining": "那我想留著。"}
+        assert "SECRET" not in repr(calls)
+        assert not views["ImmediateReview"]["evidence"]
+        assert all("last_exchange" not in views[k] for k in ("Observations", "PersonalRecords"))
+
+
+def test_interrupted_line_does_not_imply_a_settled_position():
+    from yining_agent.portrayal import last_exchange
+
+    earlier = dict(player="要放哪裡？", yining="我想放在窗邊。", cut=False)
+    for last in (dict(earlier, cut=True), dict(earlier, player=""), dict(earlier, yining="")):
+        assert last_exchange([earlier, last]) is None
 
 
 def test_rejected_motif_cannot_replace_final_choice():

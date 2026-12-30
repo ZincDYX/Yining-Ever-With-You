@@ -124,7 +124,7 @@ _BROKEN = (BrokenPipeError, ConnectionResetError, httpx.NetworkError, httpx.Remo
 
 
 async def request(model, instruction, packet, limit, review=None, *, retry_trace=None, stage="", window=None,
-                  schema=None):
+                  schema=None, on_content=None, buffered_retry=False):
     job = live.payload(model, instruction, packet, limit)
     job["response_format"] = response_format(model, schema)
     # Relays may default to high sampling even for attribution votes. Keep some
@@ -140,6 +140,8 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
     async def stream():
         nonlocal content_started
         async for piece in model.events(job):
+            if on_content and piece and piece.strip():
+                on_content()
             if not content_started and piece and piece.strip():
                 content_started = True
                 admission.received()
@@ -155,7 +157,7 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
             "speech_review", "source", "input_review", "stance_review", "coverage_review",
             "binding_review", "fact_repair", "part_repair", "relation_review", "feeling_review", "parent_review",
         } or (stage == "response" and schema is not None)
-        if os.getenv("YINING_STREAM_REVIEWS", "0") == "1" and stream_check:
+        if not buffered_retry and os.getenv("YINING_STREAM_REVIEWS", "0") == "1" and stream_check:
             # Keep the exact same job, schema, deadline and attempt budget.
             # events() validates the end marker and reports first content.
             # A valid-looking JSON prefix is never a completed verdict.
@@ -216,5 +218,5 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
             retry_trace[stage + "_reconnect"] = True
             return await invoke()
 
-    with timing.stage(stage, retry=window.remaining < window.max_attempts):
+    with timing.stage(stage, retry=buffered_retry or window.remaining < window.max_attempts):
         return await asyncio.wait_for(bounded(), max(0., window.deadline - perf_counter()))

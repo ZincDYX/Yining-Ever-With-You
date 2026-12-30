@@ -57,6 +57,7 @@ def test_merge_only_five_recent_user_turns_without_identifiers_or_raw_fields(tmp
             for n in range(6):
                 value = 2 * n + i
                 trace = dict(source="asr" if n < 5 else "ambient", error=private, provider=private,
+                             review_rescue="idle" if i else private, review_transport="buffered" if i else private,
                              elapsed_ms=value, state_update_ms=private, output=private,
                              reference_issues=[{"issue": "time", "detail": private}, {"issue": private}],
                              model_calls={private: {"calls": 3}, "source": {"calls": 2, "failed": private}},
@@ -70,6 +71,9 @@ def test_merge_only_five_recent_user_turns_without_identifiers_or_raw_fields(tmp
     report = json.loads(raw)
     assert [t["timings"]["elapsed_ms"] for t in report["recent"]] == [9, 8, 7, 6, 5]
     assert report["recent"][0]["model_calls"] == {"source": {"calls": 2}}
+    assert report["recent"][0]["review_rescue"] == "idle"
+    assert report["recent"][0]["review_transport"] == "buffered"
+    assert "review_rescue" not in report["recent"][1] and "review_transport" not in report["recent"][1]
     assert "speech_review_timeout_retry" in report["recent"][0]["flags"]
     assert "review_time" in report["recent"][0]["flags"]
     assert report["unreadable_saves"] == 1

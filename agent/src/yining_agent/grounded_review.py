@@ -1,4 +1,4 @@
-"""Pure speech review. No synthesis, animation, database writes or retries."""
+"""Judge one complete vote. Only the transport can replace a stalled connection."""
 import json
 import re
 
@@ -12,7 +12,7 @@ from .grounded_records import unique
 from .grounded_speech import assess
 from .memory.anchors import folded
 from .memory.proofs import source_units
-from .model_request import RequestBudget, request
+from .review_transport import request
 
 
 class SceneRequest(Data):
@@ -42,6 +42,7 @@ CONVERSATION = """
 拒绝或迟疑可以很短，不要求说明心理活动。问她本人的意愿却只反问对方希望听什么，属于漏答。玩笑和明确的猜想不等于对往事作证。
 当下的愿望可以很奇怪，不要求符合普通恋人的反应。关心对方的话也可能隐含未经证实的共同生活习惯。把愿望、邀请说成惯例、已经交接或亲身做过，需要单独的证据。台词夹杂动作旁白不是口语，判 missing。
 谁向谁道歉、谁在考虑是否原谅，必须与原话一致。自己的愿望不等于对方已同意。含有未经证实的具体往事、人物、动作或指控，即使说成问句也要核查。
+last_exchange 仅用来核对双方上一轮说过的意愿，不证明事情已发生。对同一个对象无缘无故提出与自己刚才完全相反的要求，或擅自把话题中的设想当作在场实物，判 unsupported。对方改变主意、明确改口、换话题或只改变语气不算矛盾。
 """
 
 
@@ -154,8 +155,7 @@ def bind(line, book, req, *, review_tense=False):
 async def confirm_scene(judge, actor, trace):
     """An actor's routing guess alone cannot restart the turn in the action planner."""
     view = {k: actor.get(k) for k in ("player", "senses", "objects", "pointing")}
-    text = await request(judge, SCENE, view, 26, schema=SceneRequest,
-                         stage="speech_review", window=RequestBudget(judge, attempts=1))
+    text = await request(judge, SCENE, view, 26, schema=SceneRequest, trace=trace)
     scene = SceneRequest.model_validate(json.loads(text, object_pairs_hook=unique)).in_room
     trace["scene_requested"] = scene
     return "scene" if scene else "dialogue"
@@ -210,6 +210,8 @@ async def review(model, actor, candidate, req, book, trace):
             ("day", "relationship", "player", "recent", "character", "profile", "state", "senses", "roles")}
     if actor.get("history_index"):
         view["history_index"] = actor["history_index"]
+    if actor.get("last_exchange"):
+        view["last_exchange"] = actor["last_exchange"]
     memory = actor["memory"]
     view.update(available={k: row for k, row in memory.items() if k not in line.refs},
                 evidence={h: memory[h] for h in line.refs}, speech=line.speech)
@@ -232,8 +234,7 @@ async def review(model, actor, candidate, req, book, trace):
     first = re.match(r"[^。！？!?「」『』“”]+[。！？!?]+(?=.)", line.speech)
     if first and not chosen and line.kind == "now" and schema is not CurrentReport:
         view["first"] = first.group()
-    vote = await request(model, prompt, focus(view), budget, schema=schema, stage="speech_review",
-                         window=RequestBudget(model, attempts=1))
+    vote = await request(model, prompt, focus(view), budget, schema=schema, trace=trace)
     check = schema.model_validate(json.loads(vote, object_pairs_hook=unique))
     if isinstance(check, CurrentReport):
         supported = bool(view["units"].get(check.source) and check.direct_statement and check.all_claims_supported)
