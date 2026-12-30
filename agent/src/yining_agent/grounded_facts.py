@@ -46,7 +46,25 @@ def _asserted_span(text, start, end):
     return not semantic.AMBIGUOUS.search(semantic.norm(scope)) and not _UNASSERTED.search(folded(normalize(scope)))
 
 
-def _source(fact, text):
+def assertion_key(fact):
+    # A proof is specific to the person, exact source and selected revision.
+    field = ("revision", fact.previous) if fact.previous else (fact.domain, fact.attribute)
+    return fact.quote, fact.subject, fact.value, fact.operation, field
+
+
+def questionable_tail(text, quote):
+    """Separate a trailing question from a possible premise, without deciding its truth."""
+    if not quote or text.count(quote) != 1:
+        return False
+    start = text.index(quote)
+    end = start + len(quote)
+    tail = text[end:]
+    stop = _END.search(tail)
+    return bool(stop and stop[0] in "?？" and re.match(r"[,，;；]\s*\S", tail)
+                and not _asserted_span(text, start, end))
+
+
+def _source(fact, text, grants):
     """Check the clause containing the value, including context omitted by a short quote."""
     quote = locate(fact.quote.strip(), text)
     value = locate(fact.value.strip(), quote)
@@ -80,7 +98,13 @@ def _source(fact, text):
                 or fact.subject.strip() == "我" and pronouns[0] in "他她"
                 or possessive(re.sub(r"[他她]", "我", before))):
             return None
-    if not _asserted_span(text, source.start(), clause.end()):
+    boundary = text
+    if (not fact.antecedent and assertion_key(fact) in grants and questionable_tail(text, quote)
+            and clause.group().strip() == quote):
+        # A second reader isolated a declarative clause. Never trim the
+        # prefix, question inside the quote, original negation or owner.
+        boundary = text[:clause.end()]
+    if not _asserted_span(boundary, source.start(), clause.end()):
         return None
     # Only reports keep the text itself. A broad property citation must never
     # turn a sibling's disclosure or a trailing question into a saved excerpt.
@@ -162,8 +186,8 @@ def reviewed_revision(item, book) -> Fact | None:
         return None
 
 
-def _assertion(fact, req, book, consent):
-    source = _source(fact, req.input.text)
+def _assertion(fact, req, book, consent, grants):
+    source = _source(fact, req.input.text, grants)
     key = fact.attribute.strip()
     if not source or not key or not safe_text(key):
         return None
@@ -226,14 +250,14 @@ def _slot(fact):
             fact.operation == "temporary")
 
 
-def fact_results(req, facts, book, consent) -> tuple[Assertion | None, ...]:
+def fact_results(req, facts, book, consent, *, grants=frozenset()) -> tuple[Assertion | None, ...]:
     """Keep each source index, including invalid proposals and duplicate writes."""
     player = req.input
     if (not facts or player.source not in ("text", "asr")
             or player.confidence is not None and player.confidence < .7
             or not safe_text(player.text) or not safe_text(normalize(player.text))):
         return (None,) * len(facts)
-    rows = [_assertion(f, req, book, consent) if f is not None else None for f in facts]
+    rows = [_assertion(f, req, book, consent, grants) if f is not None else None for f in facts]
     distinct = set(rows) - {None}
     counts = Counter(map(_slot, distinct))
     for i, row in enumerate(rows):
