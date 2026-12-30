@@ -146,7 +146,7 @@ def test_first_sentence_needs_separate_approval_and_cannot_leak_an_anecdote():
         logs = script(model, [turn("好啊。上周你摔了一跤。")], ["first_only"])
         trace, frames, _ = ask(client, model, "一起散步吗？")
         assert trace["approved_first_only"] and not trace["repairs"]
-        assert dict(logs)["Review"]["first"] == frames[-1]["speech_before"] == "好啊。"
+        assert dict(logs)["ImmediateReview"]["first"] == frames[-1]["speech_before"] == "好啊。"
 
 
 def test_actor_alone_cannot_send_a_conversation_to_the_action_planner():
@@ -173,8 +173,8 @@ def test_replacement_and_review_keep_history_but_observers_see_only_player():
         trace, _, _ = ask(client, model, "那现在呢？")
         rows = dict(logs)
         assert trace["repairs"] == 1 and rows["Turn"]["recent"]
-        assert rows["Review"]["recent"] == rows["Line"]["recent"] == rows["Turn"]["recent"]
-        assert rows["Review"]["roles"] == rows["Line"]["roles"] == rows["Turn"]["roles"]
+        assert rows["ImmediateReview"]["recent"] == rows["Line"]["recent"] == rows["Turn"]["recent"]
+        assert rows["ImmediateReview"]["roles"] == rows["Line"]["roles"] == rows["Turn"]["roles"]
         assert "rejected_speech" not in rows["Line"]
         assert rows["PersonalRecords"]["recent_player"] == ["陪我到阳台坐坐？"]
         assert rows["Observations"]["recent_player"] == rows["PersonalRecords"]["recent_player"]

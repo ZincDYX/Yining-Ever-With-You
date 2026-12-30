@@ -55,7 +55,7 @@ def test_review_overlaps_gesture_but_invalid_tail_cannot_publish(damaged):
 
         async def review(job):
             raw = await complete(job)
-            if job["response_format"]["json_schema"]["name"] == "Review":
+            if job["response_format"]["json_schema"]["name"] == "ImmediateReview":
                 voted.set()
             return raw
 
@@ -198,3 +198,64 @@ def test_an_independent_verdict_cannot_move_a_property_between_people():
     draft = grounded.Line(**turn("你室友是设计师，你吹小号。")["line"])
     with pytest.raises(ValueError, match="wrong_owner"):
         guard.bind_sources(draft, ["e0", "e1"], properties(), SimpleNamespace(evidence=properties()), None)
+
+
+@pytest.mark.parametrize("sources", [["e0"], ["e1"]])
+def test_a_partial_vote_cannot_authorize_an_extra_spoken_value(sources):
+    from yining_agent import grounded_review as guard
+
+    raw = grounded.Line(**turn("你是设计师，你吹小号。")["line"])
+    with pytest.raises(ValueError, match="missing"):
+        guard.bind_sources(raw, sources, properties(), None, None)
+
+
+def test_coverage_is_by_longest_distinct_value_not_number_of_rows():
+    from yining_agent import grounded_review as guard
+
+    memory = {k: dict(subject=person, attribute="常去的城市", value=value)
+              for k, person, value in (("e0", "我", "东京"), ("e1", "我室友", "京"), ("e2", "我堂姐", "东京"))}
+    raw = grounded.Line(**turn("你常去东京。")["line"])
+    book = SimpleNamespace(evidence=memory, ambiguous=lambda *args: False,
+                           handles={k: SimpleNamespace(id=k) for k in memory})
+    req = SimpleNamespace(input=SimpleNamespace(text="我常去哪？"))
+    _, chosen = guard.bind_sources(raw, ["e0"], memory, book, req)
+    assert [m.id for m in chosen] == ["e0"]
+
+
+@pytest.mark.parametrize("failure", ["deadline", "transport", "valid_empty"])
+def test_missing_assessment_quarantines_experiences_but_keeps_distinct_properties(monkeypatch, failure):
+    async def run():
+        text = "我的专长是书法。我改了展览的日期。"
+        props = dict(subject="我", quote="u0", attribute="专长", value="书法", domain="attribute",
+                     operation="add", previous="", antecedent="")
+        event = dict(props, quote="u1", attribute="展览", value="日期", domain="experience")
+
+        async def records(*args):
+            return [props, event]
+
+        async def produce(*args, **kwargs):
+            if failure == "deadline":
+                await asyncio.sleep(60)
+            if failure == "transport":
+                raise asyncio.TimeoutError
+            return '{"affect":null}'
+
+        async def join(tasks, trace):
+            if failure == "deadline":
+                return await tasks[0], None
+            return await asyncio.gather(*tasks)
+
+        monkeypatch.setattr(grounded, "read_records", records)
+        monkeypatch.setattr(grounded, "request", produce)
+        monkeypatch.setattr(grounded, "completed_readings", join)
+        core = SimpleNamespace(mode="FullSystem", provider=SimpleNamespace(reviewer=None))
+        req = SimpleNamespace(input=SimpleNamespace(text=text))
+        packet = dict(player=text, day=1, units=grounded.source_units(text), memory={}, state={}, relationship=[])
+        trace = {}
+        result = await grounded.observe(core, packet, req, SimpleNamespace(evidence={}), trace,
+                                        grounded.perf_counter())
+        expected = ["attribute", "experience"] if failure == "valid_empty" else ["attribute"]
+        assert [item["domain"] for item in result["facts"]] == expected
+        assert bool(trace.get("relationship_unavailable")) == (failure != "valid_empty")
+
+    asyncio.run(run())

@@ -48,7 +48,7 @@ def script(model, answers, checks):
             return json.dumps({"facts": rows})
         if name == "Line":
             return json.dumps(answers.pop(0)["line"])
-        assert name == "Review"
+        assert name == ("Review" if logs[-1][1]["evidence"] else "ImmediateReview")
         return json.dumps(dict(basis="cited" if logs[-1][1]["evidence"] else "present", verdict=checks.pop(0)))
 
     model.events = stream
@@ -75,7 +75,7 @@ def test_reopen_and_recall(tmp_path):
         assert not tr["error"] and tr["input_receipt"]["written"] == 1
         assert sum(kind == "Observations" for kind, _ in logs) == 1
         assert sum(kind == "PersonalRecords" for kind, _ in logs) == 1
-        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Review"]
+        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "ImmediateReview"]
         assert frames[-1]["speech_before"] == "欸，好想聽你彈一首。"
         command(c, 1, "end")
     with app(path, day=2) as (c, m):
@@ -95,7 +95,7 @@ def test_veto_does_not_erase_input_or_grant_replacement_write():
         assert tr["error"] and tr["input_receipt"]["written"] == 1
         assert sum(kind == "Observations" for kind, _ in logs) == 1
         assert sum(kind == "PersonalRecords" for kind, _ in logs) == 1
-        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Review", "Line", "Review"]
+        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "ImmediateReview", "Line", "ImmediateReview"]
         assert len([r for r in memories(c) if r["kind"] == "note"]) == 1
 
 
@@ -107,7 +107,7 @@ def test_no_recall_without_an_existing_ledger_entry():
         assert frames[-1]["speech_before"] == "你能再告訴我嗎？"
         assert sum(kind == "Observations" for kind, _ in logs) == 1
         assert sum(kind == "PersonalRecords" for kind, _ in logs) == 1
-        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Line", "Review"]
+        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Line", "ImmediateReview"]
         assert tr["repairs"] == 1 and not tr["retrieved"]
 
 
@@ -150,7 +150,7 @@ def test_only_a_supported_replacement_may_retire_the_original(tmp_path, vote, up
         assert tr["input_receipt"]["written"] == int(updated)
         assert sum(kind == "Observations" for kind, _ in logs) == 1
         assert sum(kind == "PersonalRecords" for kind, _ in logs) == 1
-        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "Review"]
+        assert [kind for kind, _ in logs if kind not in {"Observations", "PersonalRecords"}] == ["Turn", "ImmediateReview"]
         assert not tr.get("input_pending")
 
 

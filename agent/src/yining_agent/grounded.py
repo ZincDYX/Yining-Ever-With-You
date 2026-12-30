@@ -199,10 +199,14 @@ async def observe(core, packet, req, book, trace, start):
         await finish(*tasks)
     facts, grants = facts or ([], frozenset())
     reported, affect = relation or (None, None)
-    if relation is None:
-        # Without an incident ruling only an independently approved revision
-        # can survive. Never downcast a contested event to a personal anecdote.
-        facts = [item for item in facts if item and item["operation"] in ("update", "correct")]
+    if relation is None or trace.get("observer_unavailable"):
+        # An internal failure and the outer deadline both mean "not assessed".
+        # Independent attributes remain usable. An occurrence might be the
+        # missing incident, so it cannot enter through the personal ledger.
+        trace["relationship_unavailable"] = True
+        facts = [item for item in facts if item and
+                 (item["domain"] not in ("experience", "proposal")
+                  or item["operation"] in ("update", "correct"))]
     if writable:
         facts = reserve_incident(req.input.text, reported, affect, facts, trace)
     result = dict(facts=facts, affect=affect)

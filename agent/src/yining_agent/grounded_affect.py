@@ -26,7 +26,9 @@ class Affect(Data):
     quote: str = Field(max_length=600)
     confidence: StrictFloat = Field(ge=0, le=1)
     link: str = Field(default="", max_length=32)
-    target: str = Field(default="", max_length=96)
+    # Disclosures carry an application-resolved input clause in memory.
+    # This is not the 96-character wire target or durable excerpt.
+    target: str = Field(default="", max_length=600)
     same_day: StrictBool = False
     appraisal: tuple[Rating, Shift, Rating, Rating, Rating, Rating, Rating, Rating] | None = None
     feeling: tuple[Shift, Shift, Shift, Shift, Shift, Rating | None, Shift, Shift] | None = None
@@ -56,6 +58,7 @@ class FeelingFields(Data):
 
 
 class CitedAffect(Affect):
+    target: str = Field(default="", max_length=96)
     quote: str = Field(pattern=r"^(player|u[0-9]{1,3})$")
     appraisal: AppraisalFields | None
     feeling: FeelingFields | None
@@ -90,6 +93,10 @@ reliability 為可靠性判斷變化 -9..9，無新證據填 0。無法評估的
 def decode_affect(raw, trace: dict) -> Affect | None:
     """Abstain from scoring only if every defect is a numeric rating outside its scale."""
     if raw is None:
+        return None
+    if (isinstance(raw, dict) and raw.get("event") != "disclosure"
+            and isinstance(raw.get("target"), str) and len(raw["target"]) > 96):
+        trace["affect_status"] = "invalid"
         return None
     try:
         return Affect.model_validate(raw)
@@ -211,6 +218,9 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
         decision.event = kind
         decision.parent = parent.id if parent else None
         decision.event_quote = quote if consent and len(quote) <= 96 else ""
+        if consent and not decision.event_quote:
+            # Never truncate a qualifier to make a future link appear valid.
+            trace["event_excerpt"] = "over_limit"
         trace["event_check"] = "verified"
     if affect.appraisal is None or affect.feeling is None or affect.reliability is None:
         trace.setdefault("affect_status", "missing_fields")

@@ -417,3 +417,28 @@ def test_disclosure_only_uses_the_selected_original_clause(monkeypatch, text, re
     decision = apply_affect(Affect.model_validate(reviewed) if reviewed else None, semantic.Decision(),
                             request(text), {}, [], consent=True, trace=trace, corroborated_event="disclosure")
     assert (decision.event_quote or "") == expected
+
+
+@pytest.mark.parametrize("length", [96, 97, 599, 600])
+def test_long_disclosure_can_be_assessed_without_retaining_a_partial_excerpt(length):
+    text = "我昨天" + "很" * (length - 10) + "早拿走你的画了"
+    assert len(text) == length
+    raw = dict(event="disclosure", quote="u0", target="", confidence=.95, scope="direct",
+               appraisal=None, feeling=None)
+    read = grounded.resolve_quotes(dict(affect=raw), text)["affect"]
+    trace = {}
+    affect = grounded.decode_affect(read, trace)
+    result = apply_affect(affect, semantic.Decision(), request(text), {}, [], consent=True,
+                          trace=trace, corroborated_event="disclosure")
+    assert result.event == "disclosure"
+    assert result.event_quote == (text if length <= 96 else "")
+    assert ("event_excerpt" in trace) == (length > 96)
+    assert not apply_affect(affect, semantic.Decision(), request(text), {}, [], consent=False,
+                            trace={}, corroborated_event="disclosure").event_quote
+
+
+@pytest.mark.parametrize("text", ["她拿走了我的车票。", "室友借了我自己的旧外套。"])
+def test_a_possessor_is_not_a_first_person_actor(text):
+    from yining_agent.grounded_moments import disclosure_source
+
+    assert not disclosure_source(text, text, text[:-1])

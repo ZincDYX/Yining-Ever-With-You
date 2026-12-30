@@ -76,7 +76,7 @@ def disclosure_source(text: str, quote: str, target: str) -> bool:
     # to the player's friend as the recipient need not disqualify them.
     actor = re.search(r"我[^我]*", sentence)
     if (not actor or actor.start() >= sentence.index(action) + len(action) or possessive(actor.group())
-            or "我" not in quote):
+            or re.match(r"我(?:自己)?的", actor.group()) or "我" not in quote):
         return False
     start = text.index(quote)
     # The next sentence cannot make this statement a question.
