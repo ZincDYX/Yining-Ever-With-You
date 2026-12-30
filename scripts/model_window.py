@@ -27,6 +27,17 @@ OUTPUT = {"流式对话 SSE": "live", "JSON 对象": "json_object", "严格 JSON
 DISPLAY = {"桌面": "", "PCVR": "--xr", "模拟射线": "--xr-sim"}
 
 
+def configure_runtime(argv):
+    """A process-local opt-in. Do not select a service, credentials or consent for the user."""
+    if "--grounded" in argv:
+        os.environ.update(YINING_AGENT_RUNTIME="grounded", YINING_LIVE_FORMAT="json_schema",
+                          YINING_STREAM_REVIEWS="1")
+
+
+def grounded_mode():
+    return os.getenv("YINING_AGENT_RUNTIME") == "grounded" and os.getenv("YINING_LIVE_FORMAT") == "json_schema"
+
+
 def game_flags(display, mic, voice, argv):
     mode = DISPLAY[display]
     flags = [mode] if mode else []
@@ -142,7 +153,8 @@ class Window:
     def _game_tab(self, tabs):
         self.form = tk.Frame(tabs, bg=PAPER, padx=12, pady=7)
         tabs.add(self.form, text="  开始游戏  ")
-        self.label("对话模型    ·    OpenAI 兼容接口", 10, INK, True)
+        self.label("对话模型    ·    证据核验模式（需要流式和严格结构化输出）" if grounded_mode()
+                   else "对话模型    ·    OpenAI 兼容接口", 10, INK, True)
         self.entry("Base URL", self.base)
         self.entry("模型 ID", self.model)
         self.entry("API Key", self.key, secret=True)
@@ -310,6 +322,9 @@ class Window:
     def configure(self, *, persist=True):
         cfg = dict(url=self.base.get().strip(), model=self.model.get().strip(), key=self.key.get().strip(),
                    output=OUTPUT[self.output.get()], legacy_limit=self.legacy.get(), effort=self.effort.get())
+        if grounded_mode() and cfg["output"] != "live":
+            self.status.set("证据核验模式需要选「流式对话 SSE」。如接口不支持，请用普通启动模式。")
+            return None
         try:
             provider = local.ChatProvider(**cfg, notes=self.notes.get())
         except ValueError:
@@ -553,6 +568,7 @@ class Window:
 
 
 if __name__ == "__main__":
+    configure_runtime(sys.argv[1:])
     root = tk.Tk()
     Window(root)
     root.mainloop()
