@@ -54,6 +54,9 @@ def fallback_label(error):
     return "fallback:" + busy.get(error, error)
 
 
+POST_SPEECH_SECONDS = 7.5
+
+
 async def await_decision(task, budget, trace):
     """Keep the original turn timeout and the Unity terminal-frame deadline."""
     signal = reactions.opening_signal()
@@ -67,7 +70,7 @@ async def await_decision(task, budget, trace):
         if not done:
             raise asyncio.TimeoutError
         # Unity waits up to ten seconds for the matching terminal frame.
-        left = min(7.5, budget - (perf_counter() - start))
+        left = min(POST_SPEECH_SECONDS, budget - (perf_counter() - start))
         trace["post_speech_budget_ms"] = round(max(0, left) * 1000)
         return await asyncio.wait_for(task, left)
     finally:

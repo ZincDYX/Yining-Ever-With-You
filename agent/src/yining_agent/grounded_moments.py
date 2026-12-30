@@ -1,11 +1,38 @@
-"""Bind a separately reviewed relationship disclosure to the player's words."""
+"""Bind independently reviewed relationship events to the player's words."""
 
+from collections import Counter
 import re
 
 from .grounded_facts import _asserted_span
 from .memory.anchors import folded, locate
 from .memory.proofs import source_units
 from .memory.subjects import possessive
+
+
+_SENTENCE = re.compile(r"[^。！？.!?\n]+[。！？.!?]?")
+
+
+def statements(text: str) -> dict[str, str]:
+    """Use whole statements for semantic decisions. Do not splice separate clauses."""
+    return {f"s{i}": m.group().strip() for i, m in enumerate(_SENTENCE.finditer(text))
+            if any(c.isalnum() for c in m.group())}
+
+
+def linked_statement(text: str, proposed: str, selected: str) -> str:
+    """The independent review names one complete assertion in the player's own words."""
+    if not isinstance(proposed, str) or not selected:
+        return ""
+    proposal = locate(proposed.strip(), text)
+    if proposal != text:
+        if proposal not in source_units(selected).values() or folded(text).count(folded(proposal)) != 1:
+            return ""
+    if (selected not in statements(text).values() or folded(text).count(folded(selected)) != 1
+            or not _asserted_span(selected, 0, len(selected))):
+        return ""
+    counts = Counter(map(folded, source_units(text).values()))
+    if any(counts[folded(unit)] != 1 for unit in source_units(selected).values()):
+        return ""
+    return selected
 
 
 def incident_scope(text: str, proposed: str, target: str) -> tuple[str, str]:
@@ -18,7 +45,7 @@ def incident_scope(text: str, proposed: str, target: str) -> tuple[str, str]:
             or (quote != text and quote not in source_units(text).values())
             or not any(action in unit for unit in source_units(text).values())):
         return "", ""
-    sentences = list(re.finditer(r"[^。！？.!?\n]+[。！？.!?]?", text))
+    sentences = list(_SENTENCE.finditer(text))
     for i, sentence in enumerate(sentences):
         if action not in sentence.group():
             continue
@@ -48,7 +75,7 @@ def disclosure_source(text: str, quote: str, target: str) -> bool:
     # A possessive like 我朋友 cannot supply an actor. A later reference
     # to the player's friend as the recipient need not disqualify them.
     actor = re.search(r"我[^我]*", sentence)
-    if (not actor or actor.start() > sentence.index(action) or possessive(actor.group())
+    if (not actor or actor.start() >= sentence.index(action) + len(action) or possessive(actor.group())
             or "我" not in quote):
         return False
     start = text.index(quote)

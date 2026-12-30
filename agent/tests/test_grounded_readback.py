@@ -238,3 +238,14 @@ def test_unknown_version_does_not_authorize_a_change_or_erase_an_unrelated_claim
     packet = dict(player=text, units=grounded.source_units(text), memory=prior)
     bad, good = asyncio.run(grounded_records.read_records(None, packet, {}))
     assert bad is None and good["operation"] == "add" and good["value"] == "七月"
+
+
+@pytest.mark.parametrize("key,value,expected", [
+    ("常坐的车次是夜班车", "夜班车", "常坐的车次"),
+    ("最喜欢的科目：地理", "地理", "最喜欢的科目"),
+    ("所在的城市", "北京", "所在的城市"),
+])
+def test_property_keys_do_not_embed_the_original_answer(key, value, expected):
+    row = grounded_records.Claim(subject="我", kind="property", quote="u0", antecedent="",
+                                 operation="add", attribute=key, value=value)
+    assert grounded_records.candidate(row)["attribute"] == expected

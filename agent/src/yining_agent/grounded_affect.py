@@ -76,8 +76,9 @@ AFFECT_GUIDE = """
 betrayal 限本人承認戀愛不忠，attraction 限對第三人心動，向伴侶示愛用 care。recall/forgot/mistake 限已聽過的物件故事。
 disclosure 僅限玩家明確坦白自己已做了影響雙方、需要面對的事，且不屬於上述事件或失約。不得推定不忠、違約或第三者威脅。
 須同時確認玩家本人是行為人、事情確已發生、對兩人關係有影響。普通近況、意願、承諾、計畫、假設、否認、轉述都不算。
-disclosure 的 quote 選含「我」和完整行為的原文分句，跨分句才選 player。target 從其中一個分句逐字摘錄已做的具體動作短語，保留原詞，不填摘要或事件名。
+disclosure 的 quote 必須選直接描述已經做了什麼的單個 u 編號，不能選 player。target 留空。程式會從該編號取回完整原話，包括同一句裡的主語和限定條件。
 為舊事致歉用 apology，在 event 冒號後選該事 unresolved 編號。fulfillment 限已履行的外部約定，並連 open。玩家承認自己未遵守約定用 breach，有對應的 open 才附上編號，首次得知失約時不填編號。
+關聯舊事時，quote 優先選直接表達歉意、履約或失約的 u 編號。依完整陳述判斷具體所指，分開判斷後續計畫或提問。承認錯誤並致歉不代表已完成補救，也不代表對方已原諒。
 除 disclosure 外，target 填 attraction 的第三人原詞或故事、承諾的物件 id。其餘 target 留空。same_day 僅承諾本次內履行時為 true。
 appraisal 按以寧如何理解這件事評估關係相關性、利弊、確定性、責任、應對、影響強度、新增第三者威脅、掩飾。整數 0..9，valence 利弊可負。
 根據 state 和過去的關係評估這件事帶來的改變。零表示對該方面沒有影響。不能評估時填 null，勿用全零佔位。
@@ -151,7 +152,7 @@ def _beside(req, records):
 
 
 def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRequest, handles, records,
-                 *, consent: bool, trace: dict) -> semantic.Decision:
+                 *, consent: bool, trace: dict, corroborated_event: str | None = None) -> semantic.Decision:
     """Only the caller's transaction can persist an event and its optional appraisal."""
     if affect is None:
         return decision
@@ -165,12 +166,18 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
             or player.confidence is not None and player.confidence < .7):
         return reject("unreliable_input")
     kind = affect.event
-    if affect.scope != "direct" or affect.confidence < (.94 if kind in semantic.RISK else .88):
+    # A model's self-rating is not a second witness. For an explicit statement
+    # with an independent proof, keep that proof separate from its subjective
+    # score. Never upgrade reported, hypothetical or disputed conduct.
+    trace.update(reading_scope=affect.scope, reading_confidence=affect.confidence)
+    corroborated = kind == corroborated_event and kind not in semantic.RISK and affect.confidence > .5
+    threshold = .94 if kind in semantic.RISK else .88
+    if affect.scope != "direct" or (affect.confidence < threshold and not corroborated):
         return reject("uncertain_or_reported")
     quote = _quotation(player.text, affect.quote)
     if not quote:
         return reject("missing_quote")
-    conduct = affect.target if trace.get("incident_review") else ""
+    conduct = affect.target if corroborated_event == "disclosure" else ""
     if (kind in (*semantic.RISK, "breakup", "apology", "promise", "fulfillment", "disclosure")
             and _disputed_context(player.text, quote, kind, conduct)):
         return reject("ambiguous_context")
@@ -214,6 +221,11 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     if kind == "betrayal" and (not relevance or not intensity and (valence < 0 or affect.reliability < 0)):
         trace.update(affect_status="inconsistent_weight", affect_unavailable=True)
         return decision
+    certainty_weight = certainty / 9
+    if affect.confidence < threshold:
+        # Agreement can establish the event, not raise a hesitant assessment.
+        trace["corroborated_reading"] = True
+        certainty_weight = min(affect.confidence, certainty_weight)
     joy, anger, sadness, anxiety, calmness, persistence, closeness, relief = affect.feeling
     # Only new evidence of another relationship can add exposure. An apology
     # can relieve it only if it addresses that particular event.
@@ -221,7 +233,7 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     if repairs is not None:
         trace["apology_repairs_threat"] = repairs
     decision.mind = Perspective(
-        relevance=relevance / 9, valence=valence / 9, certainty=certainty / 9,
+        relevance=relevance / 9, valence=valence / 9, certainty=certainty_weight,
         agency=agency / 9, coping=coping / 9, intensity=intensity / 9, reserve=reserve / 9,
         threat=threat / 9 if kind in ("betrayal", "attraction") else 0,
         repairs_threat=repairs, reliability=affect.reliability,

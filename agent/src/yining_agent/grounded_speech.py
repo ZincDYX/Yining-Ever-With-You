@@ -1,5 +1,6 @@
 """Keep recalled properties attached to the person and clause that support them."""
 import re
+from dataclasses import dataclass
 
 from .memory.anchors import folded
 from .memory.facts import family_role, owner_key
@@ -74,7 +75,7 @@ def _covered(speech, expected, holders, values):
     return not multiple or found == expected
 
 
-def _prefix(text, items, evidence, *, trim):
+def _prefix(text, items, evidence, *, trim, defer):
     """Drop a trailing anecdote only after every selected value is present.
 
     No invented connectors or phrase substitution. The exact retained text
@@ -91,22 +92,52 @@ def _prefix(text, items, evidence, *, trim):
             continue
         words = folded(lead)
         if all(value in words for value in literals) and _covered(words, expected, holders, values):
-            return lead
-    if not _covered(folded(text), expected, holders, values):
+            return lead, ()
+    words = folded(text)
+    if _covered(words, expected, holders, values):
+        return text, ()
+    # Explicit contradictions already failed in _covered. A missing grammatical
+    # subject may be recoverable from the question, but only for distinct values.
+    # Overlapping values, shared values and repeated occurrences remain ambiguous.
+    found = values.findall(words)
+    if (not defer or len(literals) != len(items) or len(found) != len(items)
+            or set(found) != set(literals)):
         raise ValueError("wrong_owner")
-    return text
+    return text, tuple(found)
+
+
+@dataclass(frozen=True)
+class Readback:
+    line: object
+    # Ordered by mention in speech, not by the actor's list of citations.
+    omitted: tuple[str, ...] = ()
+
+    def questions(self, projected):
+        return [projected[key]["value"] for key in self.omitted]
+
+    def supports(self, owners, projected):
+        return list(map(folded, owners)) == [folded(projected[key]["subject"]) for key in self.omitted]
+
+
+def assess(line, evidence, *, defer=True):
+    """Return a candidate. This never adds a citation or grants an action."""
+    if line.kind not in ("memory", "history") or not line.refs:
+        return Readback(line)
+    items = [evidence.get(key) for key in line.refs]
+    if not all(items):
+        return Readback(line)
+    properties = [item for item in items if item.get("subject") and item.get("attribute") and item.get("value")]
+    if not properties:
+        return Readback(line)
+    # A relationship or observation may still need the rest of the reply.
+    speech, missing = _prefix(line.speech, properties, evidence, trim=len(properties) == len(items), defer=defer)
+    line = line.model_copy(update={"speech": speech}) if speech != line.speech else line
+    if not missing:
+        return Readback(line)
+    refs = {folded(evidence[key]["value"]): key for key in line.refs if evidence[key] in properties}
+    return Readback(line, tuple(refs[value] for value in missing))
 
 
 def property_readback(line, evidence):
-    """Return a candidate. This never adds a citation or grants an action."""
-    if line.kind not in ("memory", "history") or not line.refs:
-        return line
-    items = [evidence.get(key) for key in line.refs]
-    if not all(items):
-        return line
-    properties = [item for item in items if item.get("subject") and item.get("attribute") and item.get("value")]
-    if not properties:
-        return line
-    # A relationship or observation may still need the rest of the reply.
-    speech = _prefix(line.speech, properties, evidence, trim=len(properties) == len(items))
-    return line.model_copy(update={"speech": speech})
+    """Offline callers have no independent reviewer to resolve an ellipsis."""
+    return assess(line, evidence, defer=False).line
