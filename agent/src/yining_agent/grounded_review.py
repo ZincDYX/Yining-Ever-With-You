@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import Field, StrictBool
 
-from . import acting, planning
+from . import acting, continuity, planning
 from .contracts import Data, Proposal
 from .grounded_records import unique
 from .grounded_speech import assess
@@ -89,10 +89,34 @@ class AttributionReview(Review):
     owners: list[str] = Field(max_length=6)
 
 
+class ContextualReview(AttributionReview):
+    supplied_by_question: StrictBool
+    qualifiers_intact: StrictBool
+
+
 ATTRIBUTION = """
 依次读取 mentions 中的值。对每一个值，根据玩家问题和回答本身判断说的是谁，按这个顺序填 owners。
 用资料中对应的完整 subject 名称。无法确定填 ?。可以从提问补全省略的主语，不能靠查值倒推人名。
 """
+
+
+ELLIPSIS = """
+逐条核对 joins。supplied 是在玩家本次提问中找到的部分，spoken 是在回答中找到的部分。字面能拼合不代表语义相同。
+只有每条 supplied 都是同一问题已经明确给出的谓语，均可由问句自然补回，才填 supplied_by_question=true。
+假设、否定、别人的话、其他分句的巧合不能补足回答。不得拆开专名、数量、程度、范围和时间限制。
+只有每条 spoken 都完整回答所问的具体内容，且整段回答没有改变任何限定条件时，才填 qualifiers_intact=true。
+同时核查后面的感受和打算，没有证据的往事不能放行。"""
+
+
+CONTINUITY = """
+continuity 只供核对角色当前态度，attention、threads 不授予引用，也不要求逐项作答。没有再次提到旧事不等于已经和好。
+只核对玩家实际问过的事。允许以宁主动表达此刻想法、意愿、犹豫或保留。意愿本身属于 present，不证明共同生活或双方已有约定。
+核对整段台词。若先依据 evidence 回忆事实再表达此刻的感受，仍属 cited，不要因为后文是主观感受就截掉。"""
+
+
+STATEMENT = """
+evidence 里的 event=statement 只证明玩家当时说过「玩家原話」。可以忠实转述玩家当时怎么说，保留原有条件和不确定性。
+据此断言现在仍然如此、事情实际发生、以宁亲眼目睹、共同经历或已经履约，都判 unsupported。"""
 
 
 CHECK = CONVERSATION + """
@@ -121,8 +145,8 @@ def needs_current_report(line):
     return line.kind == "now" and not line.refs and bool(planning.TIME_MARKER.search(line.speech))
 
 
-def bind(line, book, req, *, review_tense=False):
-    """Return only exact, eligible dependencies. No critic can broaden them."""
+def bind(line, book, req, *, review_tense=False, contextual=()):
+    """Bind exact, eligible dependencies. A split citation still needs semantic review."""
     if (len(line.refs) != len(set(line.refs)) or not set(line.refs) <= book.handles.keys()
             or bool(line.refs) != (line.kind in ("memory", "history"))):
         raise ValueError("unsupported")
@@ -134,6 +158,8 @@ def bind(line, book, req, *, review_tense=False):
     for ref in line.refs:
         record = book.handles[ref]
         item = book.evidence[ref]
+        if item.get("event") == "statement" and not (item.get("source") or "").strip():
+            raise ValueError("unsupported")
         if "valid_for" in item:
             periods = {"first", "former", "usual"} if line.kind == "history" else {"current"}
             if not periods.intersection(item["valid_for"]):
@@ -145,7 +171,8 @@ def bind(line, book, req, *, review_tense=False):
         # A citation by itself cannot substitute for an answer.
         value = item.get("value")
         if value and item.get("attribute") and not item.get("experience") and not item.get("proposal"):
-            if folded(str(value)) not in folded(line.speech):
+            if folded(str(value)) not in folded(line.speech) and not any(
+                    part.ref == ref and part.supplied + part.spoken == value for part in contextual):
                 raise ValueError("missing")
         chosen.append(record)
     proposal = Proposal(speech_before=line.speech, memory_refs=[record.id for record in chosen], actions=[])
@@ -164,9 +191,11 @@ async def confirm_scene(judge, actor, trace):
 
 def prepare(line, memory, book, req):
     """Validate all local dependencies before either model review or private synthesis."""
-    reading = assess(line, memory)
+    contextual = continuity.enabled()
+    reading = assess(line, memory, trim=not contextual, question=req.input.text if contextual else "")
     # This is a candidate for independent review, never a playback grant.
-    proposal, chosen = bind(reading.line, book, req, review_tense=needs_current_report(reading.line))
+    proposal, chosen = bind(reading.line, book, req, review_tense=needs_current_report(reading.line),
+                            contextual=reading.contextual)
     return reading, proposal, chosen
 
 
@@ -193,7 +222,7 @@ def bind_sources(line, refs, options, book, req):
     if set(spans) != {folded(options[ref]["value"]) for ref in refs}:
         raise ValueError("missing")
     cited = line.model_copy(update={"kind": "memory", "refs": refs})
-    inspected = assess(cited, book.evidence, defer=False)
+    inspected = assess(cited, book.evidence, defer=False, trim=not continuity.enabled())
     if inspected.line.speech != line.speech:
         raise ValueError("unsupported")
     return bind(cited, book, req)
@@ -230,6 +259,14 @@ async def review(model, actor, candidate, req, book, trace):
     if reading.omitted:
         view["mentions"] = reading.questions(memory)
         prompt, schema, budget = CHECK + ATTRIBUTION, AttributionReview, 145
+        if reading.contextual:
+            view["joins"] = [vars(part) for part in reading.contextual]
+            prompt, schema, budget = prompt + ELLIPSIS, ContextualReview, 175
+    if actor.get("continuity"):
+        view["continuity"] = actor["continuity"]
+        prompt += CONTINUITY
+    if any(row.get("event") == "statement" for row in view["evidence"].values()):
+        prompt += STATEMENT
     # An alternative must be a complete, contiguous sentence of the same draft.
     # Cited recall cannot drop a dependency or skip a sub-question.
     first = re.match(r"[^。！？!?「」『』“”]+[。！？!?]+(?=.)", line.speech)
@@ -248,6 +285,12 @@ async def review(model, actor, candidate, req, book, trace):
         trace["subjects_aligned"] = aligned
         if check.verdict == "ok" and not aligned:
             return "wrong_owner", None
+    if reading.contextual:
+        supported = check.verdict == "ok" and check.supplied_by_question and check.qualifiers_intact
+        trace["contextual_values"] = len(reading.contextual)
+        trace["contextual_verified"] = supported
+        if check.verdict == "ok" and not supported:
+            return "missing", None
     verdict = check.verdict
     trace["speech_basis"] = check.basis
     if isinstance(check, SourceReview) and verdict == "ok":

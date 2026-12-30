@@ -14,7 +14,7 @@ from .psychology.policy import relationship_delivery
 from .memory import MemoryStore, journal, parse_statement
 from .planning import MISSING, grounded, present, say, validate
 from .psychology import Psychology, classify
-from . import dates
+from . import continuity, dates
 from .dialogue import Dialogue
 from .working import reflection
 from .story import ACTIVE
@@ -154,6 +154,7 @@ class Coordinator:
                        parent=prior.id if event and prior else decision.parent if decision else None,
                        linked=bool(decision and decision.episode), day=req.date_number,
                        event_quote=decision.event_quote if decision and self.provider.notes else "",
+                       retain_statement=continuity.enabled() and req.input.source in ("text", "asr"),
                        interpret_text=decision is None, contested=bool(decision and decision.contested))
         admitted = None
         if self.mode == "FullSystem":

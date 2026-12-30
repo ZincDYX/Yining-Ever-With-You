@@ -78,7 +78,7 @@ def _timeline(records: list[MemoryRecord], cursor=None) -> list[Appraisal]:
                 del pending[match]
             else:
                 events.append(appraise(m, "shared"))
-        elif m.kind in ("relationship", "hypothesis") and m.value in LABELS:
+        elif m.kind in ("relationship", "hypothesis") and not m.is_statement and m.value in LABELS:
             if m.value == "overnight":
                 day += 1
             if m.value == "promise":
@@ -187,8 +187,9 @@ class Psychology:
 
     def record(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
                text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None,
-               interpret_text=True, contested=False, linked=False, day=0, event_quote="") -> MemoryRecord | None:
-        """Admit at most one event, leaving its appraisal and the final snapshot to the caller."""
+               interpret_text=True, contested=False, linked=False, day=0, event_quote="",
+               retain_statement=False) -> MemoryRecord | None:
+        """Admit at most one appraisal event per turn, independently of the quoted testimony."""
         if mode not in ("NoMemory", "NaiveMemory", "StructuredMemory", "FullSystem"):
             raise ValueError("unknown_memory_mode")
         persist = mode == "FullSystem"
@@ -225,13 +226,27 @@ class Psychology:
                 self.store.delete(db, profile_id, issue.id)
         hypothesis = kind in ("uncertainty", "attraction")
         lifetime = self.config.time_seconds.hypothesis_lifetime
+        quote = (event_quote if linked and kind != "overnight" and len(event_quote) <= 96
+                 and event_quote in text else "")
+        if (persist and retain_statement and hypothesis and not contested and quote.strip()
+                and text.count(quote) == 1):
+            # We heard the words. Their implications are a separate, expiring
+            # hypothesis. Never copy its label, target or scores into evidence.
+            statement = MemoryRecord(
+                id=_id(), profile_id=profile_id, session_id=session_id, turn_id=turn_id,
+                kind="relationship", key="testimony", value="statement", linked=True, day=day,
+                event_quote=quote, content="玩家親口說過的感受或想法",
+                created_at=now, updated_at=now, valid_from=now, confidence=1, importance=.7,
+                source_kind="attributed_user_statement", source_ref=turn_id,
+            )
+            _write(db, statement, "ADD", session_id, turn_id)
+            parent = statement.id
         m = MemoryRecord(
             id=_id(), profile_id=profile_id, session_id=session_id, turn_id=turn_id,
             kind="hypothesis" if hypothesis else "relationship",
             key=topic or ("commitment" if kind in ("promise", "fulfillment", "breach") else "context"),
             related_event_ids=[parent] if parent else [], day=day, linked=linked,
-            event_quote=(event_quote if linked and not hypothesis and kind != "overnight"
-                         and len(event_quote) <= 96 and event_quote in text else ""),
+            event_quote="" if hypothesis else quote,
             value=kind, content=LABELS[kind], created_at=now, updated_at=now, valid_from=now,
             expires_at=now + timedelta(seconds=lifetime) if hypothesis else None,
             status="unconfirmed" if hypothesis else "active", confidence=0.2 if hypothesis else 1,

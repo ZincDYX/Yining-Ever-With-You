@@ -409,17 +409,25 @@ class MemoryStore(Database):
 
     def delete(self, db: Connection, profile_id: str, memory_id: str) -> bool:
         """Purge record and revisions. Receipts contain only opaque IDs and operations."""
-        cur = db.execute("DELETE FROM mem_records WHERE profile_id=? AND id=?",
-                         (profile_id, memory_id))
-        if cur.rowcount:
-            journal.purge(db, profile_id)
-            self._forget_estimates(db, profile_id)
-            removed = {memory_id}
-            for item in reversed(self._all(db, profile_id)):
-                if item.kind in ("relationship", "reflection") and removed.intersection(item.related_event_ids):
-                    db.execute("DELETE FROM mem_records WHERE id=? AND profile_id=?", (item.id, profile_id))
-                    removed.add(item.id)
-        return cur.rowcount > 0
+        targets = self.by_id(db, profile_id, [memory_id])
+        if not targets:
+            return False
+        target, = targets
+        removed = {memory_id}
+        if target.kind == "hypothesis":
+            # This turn's words and the estimate are separate records, but
+            # an explicit request to forget either must remove both.
+            removed.update(m.id for m in self.by_id(db, profile_id, target.related_event_ids)
+                           if m.is_statement and (m.session_id, m.turn_id) == (target.session_id, target.turn_id))
+        journal.purge(db, profile_id)
+        for item in reversed(self._all(db, profile_id)):
+            if (item.kind in ("relationship", "hypothesis", "reflection")
+                    and removed.intersection(item.related_event_ids)):
+                removed.add(item.id)
+        db.executemany("DELETE FROM mem_records WHERE profile_id=? AND id=?",
+                       [(profile_id, key) for key in removed])
+        self._forget_estimates(db, profile_id)
+        return True
 
     def clear(self, db: Connection, profile_id: str) -> None:
         """Forget records, retaining content-free replay guards for late requests."""

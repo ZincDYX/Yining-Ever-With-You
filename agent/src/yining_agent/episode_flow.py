@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, resolution, semantic, working
 from . import answer_parts, life_history, oral, portrayal, reactions, reading_recovery, recall
+from . import continuity as character_state
 from .adjudication import InputAudit, SpeechAudit
 from .contracts import CATALOG, Proposal
 from .dialogue import check_pending, elapsed
@@ -41,6 +42,7 @@ def snapshot(dialogue, req, trace):
     core = dialogue.core
     blind = core.mode == "NoMemory"
     consent = core.provider.notes and not blind
+    continuous = character_state.enabled() and not blind
     text = req.input.text.strip() if req.input.source in ("text", "asr") else ""
     if text and (not acting.safe_text(text) or (req.input.confidence is not None and req.input.confidence < .7)):
         raise ValueError("unreliable_input")
@@ -55,9 +57,10 @@ def snapshot(dialogue, req, trace):
         if consent and text:
             book.event_history = event_scope.snapshot(db, req, book)
         expiry = None if blind else core.store.last_expiry(db, req.profile_id)
+        threads = character_state.interests(db, req, book, expiry) if continuous and consent else []
         previous, avoid = working.phrasing(db, req, expiry) if consent else ([], [])
         motifs = (portrayal.recent_motifs(db, req.profile_id, ACTIVE.get()[0].revision, expiry)
-                  if consent and text else [])
+                  if consent and text and not continuous else [])
         history, immediate = ((dict(recent=[], earlier=[]), None) if blind
                               else dialogue.working.view(req, expiry=expiry))
         if consent and req.input.source == "ambient" and not req.world.senses.handed:
@@ -83,6 +86,10 @@ def snapshot(dialogue, req, trace):
         continuity["attention"] = agenda.attention(book)
         continuity["feedback"] = history.get("feedback", {})
         continuity["next_step"] = agenda.next_step(book, state, continuity, history, consent)
+    if continuous:
+        continuity.update(character_state.project(book, threads, continuity, scene, text, history["recent"]))
+        trace["open_interests"] = len(threads)
+    if "feedback" in continuity:
         trace["initiative_cues"] = {kind: len(keys) for kind, keys in continuity["attention"].items()}
     packet = dict(scene=scene, player_profile=profile, state=layers(state), continuity=continuity, evidence=book.evidence,
                   recent=history["recent"], earlier=history["earlier"], player=text, notes=consent,
@@ -178,10 +185,13 @@ async def perform(provider, packet, trace, review):
     if packet.get("objective", {}).get("present_only"):
         system = episodes.SOCIAL
         trace["social_projection"] = True
+    proactive = packet["scene"]["source"] == "ambient" and not perspective.contact(packet["scene"])
     if perspective.contact(packet["scene"]):
         system = episodes.CONTACT
-    elif packet["scene"]["source"] == "ambient":
+    elif proactive:
         system = episodes.INITIATIVE
+        if "threads" in packet["continuity"]:
+            system += character_state.INITIATIVE
         view["initiative"] = packet["initiative"]
     # A revised performance has a fixed contract. Missing operation fields
     # must never be guessed locally, including after a successful write.
@@ -199,7 +209,7 @@ async def perform(provider, packet, trace, review):
                               for x in result["refs"]]
     try:
         delivery = interpret.performance(Delivery, result)
-        if system == episodes.INITIATIVE and delivery.task:
+        if proactive and delivery.task:
             plan = packet["initiative"]["plan"]
             if plan.get("progress") != "pursue" or plan.get("task") != delivery.task:
                 # A performance cannot grant itself an opportunity or close a different task.
@@ -829,6 +839,12 @@ async def run(dialogue, req, trace, confirmed):
     book, packet, previous, avoid, now = snapshot(dialogue, req, trace)
     trace.update(phase="understand", retrieval_ms=elapsed(started), review_path="independent",
                  flow="episodes", repairs=0)
+    if (req.input.source == "ambient" and not req.world.senses.handed
+            and packet["continuity"].get("choices", "open") != "open"):
+        # A poll is neither new testimony nor a reason to fill the silence.
+        trace.update(policy="initiative", initiative=True, presented="wait", movement="stay",
+                     initiative_pause=packet["continuity"]["choices"], response_only=True)
+        return Proposal(speech_before="…", actions=[], memory_refs=[]), semantic.Decision(embodied=True), []
     card = acting.card()
     # Stage directions, scripted welcomes and conditional examples are not
     # memories. Keep personal style and canon, add props only when grounded.

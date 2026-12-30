@@ -187,10 +187,17 @@ class MemoryRecord(StrictModel):
     schema_version: Literal[1, 2] = 2
     observation: ObservedEvent | None = None
 
+    @property
+    def is_statement(self) -> bool:
+        """A recorded utterance cannot establish an underlying relationship event."""
+        return self.kind == "relationship" and self.value == "statement"
+
     def testimony(self, impression: Perspective | None, *, consent: bool) -> str:
         """Older saves attached the same turn's evidence to its reflection."""
         if not consent or self.kind != "relationship":
             return ""
+        if self.is_statement:
+            return self.event_quote
         return self.event_quote or (impression.excerpt if impression else "")
 
     @model_validator(mode="after")

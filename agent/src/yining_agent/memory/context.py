@@ -173,7 +173,8 @@ def directory(db, profile, rows, query, day, consent, now):
     visible = [m for m in rows if m.status in ("active", "superseded")
                and m.valid_from <= now and (not m.expires_at or m.expires_at > now)
                and (not m.expires_at or m.status == "active")
-               and (consent or m.kind != "note")]
+               and (consent or m.kind != "note")
+               and (not m.is_statement or (consent and m.event_quote))]
     events = agenda.events(visible, consent)
     goals = agenda.goals(db, profile, visible, day) if consent else {}
     days = {(r.session_id, r.turn_id): r.perspective.date for r in visible if r.perspective}
@@ -219,7 +220,21 @@ def directory(db, profile, rows, query, day, consent, now):
     chosen.extend([m for m in anchors if m])
     ranked = weighted(query, pending, sources=info)
     chosen.extend([m for m in ranked if m not in anchors][:8 - sum(map(bool, anchors))])
-    chosen.extend(weighted(query, [m for m, _ in events if m.id not in pending_ids], sources=info)[:8])
+    other = [m for m, _ in events if m.id not in pending_ids]
+    ranked = weighted(query, other, sources=info)
+    if len(ranked) > 8:
+        # Leave room for a recent statement even when the question contains
+        # no shared words. Keep relevance order within the window. Only
+        # event_scope can prove the last player turn.
+        latest = {m.day: m.id for m in reversed(other)
+                  if m.is_statement and m.day and m.day in (day, day - 1)}
+        selected = set(latest.values())
+        for m in ranked:
+            selected.add(m.id)
+            if len(selected) == 8:
+                break
+        ranked = [m for m in ranked if m.id in selected]
+    chosen.extend(ranked[:8])
     if consent:
         chosen.extend(related_sources(chosen, events))
     # Handles are relevance-ranked. Supply chronological order independently

@@ -6,8 +6,7 @@ import json
 from threading import RLock
 from time import monotonic
 
-from . import semantic
-from .psychology.service import relationship_statuses
+from . import agenda, semantic
 from .story import ACTIVE, norm
 from .memory.models import Perspective, MemoryRecord
 from .memory.store import MemoryStore, _id, _write
@@ -438,7 +437,7 @@ def relationship_arc(records, day, notes, *, statuses=None):
     Only exact consented accounts and verified events can supply a subject.
     """
     if statuses is None:
-        statuses = relationship_statuses(records)
+        statuses = {row.id: info["status"] for row, info in agenda.events(records, notes)}
     minds = {(m.session_id, m.turn_id): m.perspective for m in records if m.status == "active" and m.perspective
              and m.perspective.feeling and 0 < m.perspective.date <= day}
     eligible = [m for m in records if m.status == "active" and (m.session_id, m.turn_id) in minds

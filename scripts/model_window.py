@@ -29,13 +29,15 @@ DISPLAY = {"桌面": "", "PCVR": "--xr", "模拟射线": "--xr-sim"}
 
 def configure_runtime(argv):
     """A process-local opt-in. Do not select a service, credentials or consent for the user."""
-    if "--grounded" in argv:
-        os.environ.update(YINING_AGENT_RUNTIME="grounded", YINING_LIVE_FORMAT="json_schema",
+    if "--grounded" in argv or "--continuity" in argv:
+        os.environ.update(YINING_AGENT_RUNTIME="continuity" if "--continuity" in argv else "grounded",
+                          YINING_LIVE_FORMAT="json_schema",
                           YINING_STREAM_REVIEWS="1")
 
 
 def grounded_mode():
-    return os.getenv("YINING_AGENT_RUNTIME") == "grounded" and os.getenv("YINING_LIVE_FORMAT") == "json_schema"
+    return (os.getenv("YINING_AGENT_RUNTIME") in ("grounded", "continuity")
+            and os.getenv("YINING_LIVE_FORMAT") == "json_schema")
 
 
 def game_flags(display, mic, voice, argv):
@@ -153,7 +155,8 @@ class Window:
     def _game_tab(self, tabs):
         self.form = tk.Frame(tabs, bg=PAPER, padx=12, pady=7)
         tabs.add(self.form, text="  开始游戏  ")
-        self.label("对话模型    ·    证据核验模式（需要流式和严格结构化输出）" if grounded_mode()
+        runtime = "连续性验证" if os.getenv("YINING_AGENT_RUNTIME") == "continuity" else "证据核验"
+        self.label(f"对话模型    ·    {runtime}模式（需要流式和严格结构化输出）" if grounded_mode()
                    else "对话模型    ·    OpenAI 兼容接口", 10, INK, True)
         self.entry("Base URL", self.base)
         self.entry("模型 ID", self.model)

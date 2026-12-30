@@ -12,7 +12,7 @@ STEPS = (
     "budget_ms", "elapsed_ms", "pipeline_ms", "retrieval_ms", "source_ms", "interpret_ms",
     "first_content_ms", "draft_ms", "response_ms", "verify_ms", "state_update_ms",
     "audit_lead_ms", "preview_start_ms", "continuation_ms", "repairs", "stream_chunks",
-    "input_ready_ms", "reviews_joined_ms",
+    "input_ready_ms", "reviews_joined_ms", "voice_requested_ms", "readings_started_ms",
     "oral_draft_ms", "oral_review_ms", "oral_release_ms", "post_speech_budget_ms",
     *(stage + "_ms" for stage in sorted(timing.STAGES) if stage.endswith("_review")),
 )
@@ -57,6 +57,8 @@ def summarize(trace):
     result = {"error": error_kind(trace.get("error")), "timings": _numbers(trace, STEPS)}
     for key, choices in (
         ("source", ("text", "asr")), ("flow", ("episodes", "classic")),
+        ("review_path", ("continuity", "grounded", "scene", "independent")),
+        ("reader_schedule", ("after_review", "parallel")),
         ("output", ("live", "json_object", "json_schema", "text")),
         ("effort", ("disabled", "none")), ("audit_mode", ("passive", "independent")),
         ("review_rescue", ("idle", "transport")), ("review_transport", ("original", "buffered")),
@@ -98,7 +100,7 @@ def _saved_turns(file):
     # memory table, wall-clock time or turn identifier is included in a report.
     keys = (*STEPS, *FLAGS, "source", "flow", "output", "effort", "audit_mode", "error",
             "review_rescue", "review_transport", "generation_rescue", "generation_transport",
-            "binding_rescue", "binding_transport",
+            "binding_rescue", "binding_transport", "review_path", "reader_schedule",
             "consistency", "reading_retry_field", "model_calls", "client", "reference_issues", "review_attempts")
     fields = ",".join(f"json_extract(trace, '$.{key}')" for key in keys)
     with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True, timeout=.25)) as db:

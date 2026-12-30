@@ -201,12 +201,14 @@ def test_confirmed_start_prepares_before_services_without_changing_voice(window,
                      ["--whisper", "--local-voice", flag]]
 
 
-def test_grounded_launch_is_explicit_and_keeps_the_selected_connection(window, monkeypatch):
+@pytest.mark.parametrize("runtime", ["grounded", "continuity"])
+def test_grounded_launch_is_explicit_and_keeps_the_selected_connection(window, monkeypatch, runtime):
     for key in ("YINING_AGENT_RUNTIME", "YINING_LIVE_FORMAT", "YINING_STREAM_REVIEWS"):
         monkeypatch.setenv(key, "")
     launcher.configure_runtime([])
     assert not launcher.grounded_mode()
-    launcher.configure_runtime(["--grounded"])
+    launcher.configure_runtime(["--" + runtime])
+    assert launcher.os.getenv("YINING_AGENT_RUNTIME") == runtime
     assert launcher.grounded_mode()
     window.base.set("http://127.0.0.1:1234/v1")
     window.model.set("local-test")

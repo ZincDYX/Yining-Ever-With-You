@@ -1,0 +1,194 @@
+"""A player's words are durable evidence of speech. A suspicion has its own lifetime."""
+from datetime import timedelta
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from test_grounded_affect import admit, coordinator, reading, turn
+from yining_agent import agenda, event_scope, grounded, grounded_review, perspective, question_evidence, working
+from yining_agent.memory.context import directory
+from yining_agent.psychology.service import open_issues
+from yining_agent.source_scope import SourceScope
+
+
+@pytest.fixture(autouse=True)
+def continuity_runtime(monkeypatch):
+    monkeypatch.setenv("YINING_AGENT_RUNTIME", "continuity")
+
+
+def remember_turn(db, req):
+    db.execute("""INSERT INTO turns(profile,session,turn,request,date_number,trace,status)
+                  VALUES(?,?,?,?,?,?,'done')""",
+               (req.profile_id, req.session_id, req.turn_id, req.request_id, req.date_number,
+                json.dumps(dict(source=req.input.source))))
+
+
+def snapshot(core, db, req):
+    data = core.psy.snapshot(db, req.profile_id)
+    book = directory(db, req.profile_id, data.rows, req.input.text, req.date_number,
+                     core.provider.notes, data.now)
+    book.event_history = event_scope.snapshot(db, req, book)
+    return book
+
+
+@pytest.mark.parametrize("words,event,target", [
+    ("我對隔壁樂團的主唱有點心動。", "attraction", "主唱"),
+    ("我对我们今后要住在哪儿还很犹豫。", "uncertainty", ""),
+])
+def test_statement_survives_restart_without_upgrading_the_hypothesis(tmp_path, words, event, target):
+    path = tmp_path / "visits.sqlite"
+    core = coordinator(path)
+    req = turn(words)
+    profile = req.profile_id
+    value = reading(req, event, target=target)
+    with core.store.transaction() as db:
+        remember_turn(db, req)
+        before = core.psy.state(db, profile)
+        _, after = admit(core, db, req, value)
+        admit(core, db, req, value)
+        assert before.relationship["trust"] == after.relationship["trust"]
+        assert not open_issues(core.store.list(db, profile))
+        appraisal, = core.psy.events(db, profile)
+        assert appraisal.kind == event and appraisal.status == "unconfirmed"
+        reflection, hypothesis, statement = core.store.list(db, profile)
+        assert statement.is_statement and statement.event_quote == words
+        assert hypothesis.related_event_ids == [statement.id] and not hypothesis.event_quote
+        assert not reflection.perspective.excerpt
+        assert statement.id not in after.source_event_ids
+    core = coordinator(path)
+    core.store.clock = lambda: hypothesis.expires_at + timedelta(seconds=1)
+    req = turn("上回临走前我说了什么？", "followup", 2)
+    with core.store.transaction() as db:
+        book = snapshot(core, db, req)
+        assert core.store.by_id(db, profile, [hypothesis.id])[0].status == "expired"
+        ref, = book.handles
+        item = book.evidence[ref]
+        assert (item["event"], item["status"], item["source"]) == ("statement", "observed", words)
+        assert event not in json.dumps(item) and "betrayal" not in json.dumps(item)
+        assert perspective.views(book.evidence)[ref]["玩家原話"] == words
+        assert grounded.timeline(book)[0]["ref"] == ref
+        assert working.relationship_arc(book.rows, 2, True)[0][0]["source"] == words
+        source = SourceScope(owner="player", presentation="unspecified", event_domain="relationship",
+                             event_window="previous_last", questions=[("memory", req.input.text)])
+        assert question_evidence.resolve(book, source, req.input.text).allowed == {ref}
+        line = SimpleNamespace(kind="memory", refs=[ref], speech="你那時說，" + words)
+        plan, chosen = grounded_review.bind(line, book, req)
+        assert chosen == [statement] and plan.memory_refs == [statement.id]
+        state = core.psy.state(db, profile)
+        assert state.relationship["trust"] == before.relationship["trust"]
+        assert all(m.status == "unconfirmed" for m in core.psy.events(db, profile))
+        cues = agenda.attention(book)
+        assert cues == {"statements": [ref]}
+        initiative = agenda.next_step(book, state, dict(attention=cues, opportunities={}), {}, True)
+        assert initiative["threads"]["alternatives"]["statements"] == [ref]
+        assert not initiative["threads"]["open"]
+        apology = turn("對不起。", "reply", 2)
+        decision, _ = admit(core, db, apology, reading(apology, "apology", link=ref))
+        assert not decision.event_recorded
+        core.provider.notes = False
+        redacted = snapshot(core, db, req)
+        assert not redacted.evidence and not redacted.event_history.previous_last.handles
+        assert not working.relationship_arc(redacted.rows, 2, False)[0]
+
+
+@pytest.mark.parametrize("changes", [
+    dict(scope="reported"), dict(scope="hypothetical"), dict(confidence=.3),
+    dict(target="同事"), dict(quote="我對別人有好感。"),
+])
+def test_unverified_statements_do_not_create_sources(tmp_path, changes):
+    core = coordinator(tmp_path / "unverified.sqlite")
+    req = turn("我對校隊的隊長有好感。")
+    with core.store.transaction() as db:
+        value = reading(req, "attraction", **(dict(target="隊長") | changes))
+        admit(core, db, req, value)
+        assert not core.store.list(db, req.profile_id)
+
+
+def test_uncertain_words_cannot_be_removed_from_their_reported_frame(tmp_path):
+    core = coordinator(tmp_path / "context.sqlite")
+    req = turn("她說過，我對未來有些疑慮。")
+    with core.store.transaction() as db:
+        admit(core, db, req, reading(req, "uncertainty", quote="我對未來有些疑慮。"))
+        assert not core.store.list(db, req.profile_id)
+
+
+@pytest.mark.parametrize("notes,mode,padding", [(False, "FullSystem", ""), (True, "NoMemory", ""),
+                                                 (True, "FullSystem", "從那天起，" * 20)])
+def test_no_statement_without_consent_or_a_complete_usable_quote(tmp_path, notes, mode, padding):
+    core = coordinator(tmp_path / "omitted.sqlite", notes)
+    core.mode = mode
+    req = turn(padding + "我很猶豫。")
+    with core.store.transaction() as db:
+        admit(core, db, req, reading(req, "uncertainty"))
+        assert all(not m.event_quote and not m.is_statement for m in core.store.list(db, req.profile_id))
+        assert not snapshot(core, db, req).evidence
+
+
+@pytest.mark.parametrize("operation", ["clear", "statement", "hypothesis"])
+def test_forgetting_removes_dependent_estimates_and_evidence(tmp_path, operation):
+    core = coordinator(tmp_path / "forget.sqlite")
+    req = turn("我最近有點喜歡社團的學長。")
+    profile = req.profile_id
+    with core.store.transaction() as db:
+        initial = core.psy.state(db, profile)
+        admit(core, db, req, reading(req, "attraction", target="學長"))
+        _, estimate, statement = core.store.list(db, profile)
+        if operation == "clear":
+            core.store.clear(db, profile)
+        else:
+            record = statement if operation == "statement" else estimate
+            assert not core.store.delete(db, "different_profile", record.id)
+            assert core.store.delete(db, profile, record.id)
+        assert not core.store.list(db, profile, history=True)
+        assert not snapshot(core, db, req).evidence
+        assert core.psy.state(db, profile).relationship == initial.relationship
+
+
+def test_previous_last_is_bound_to_an_actual_turn_even_in_a_crowded_directory(tmp_path):
+    core = coordinator(tmp_path / "order.sqlite")
+    with core.store.transaction() as db:
+        for i in range(9):
+            req = turn(f"我對明年的工作調動還在猶豫，這是第{i}次。", f"earlier{i}")
+            admit(core, db, req, reading(req, "uncertainty", reliability=None))
+        last = turn("我對隔壁工坊的陶藝師有點動心。", "last")
+        remember_turn(db, last)
+        decision, _ = admit(core, db, last, reading(last, "attraction", target="陶藝師", reliability=None))
+        assert decision.event_recorded and not decision.reflection_recorded
+        req = turn("我臨走前說的是明年的工作調動嗎？", "ask", 2)
+        book = snapshot(core, db, req)
+        ref, = book.event_history.previous_last.handles
+        assert len(book.handles) == 8 and book.evidence[ref]["source"] == last.input.text
+        remember_turn(db, turn("先走了。", "bye"))
+        assert not snapshot(core, db, req).event_history.previous_last.handles
+
+
+def test_two_visits_share_exact_source_across_the_actor_and_reviewer(tmp_path, monkeypatch):
+    from test_continuity_runtime import performance
+    from test_episodes import app, ask, command, state
+
+    monkeypatch.setenv("YINING_STREAM_REVIEWS", "0")
+    path = tmp_path / "spoken.sqlite"
+    words = "我最近對樂團的鼓手有好感。"
+    affect = reading(turn(words), "attraction", target="鼓手", quote="player").model_dump(exclude={"link"})
+    for key, schema in (("appraisal", grounded.AppraisalFields), ("feeling", grounded.FeelingFields)):
+        affect[key] = dict(zip(schema.model_fields, affect[key], strict=True))
+    with app(path) as (client, model):
+        before = state(client)["relationship"]["trust"]
+        with performance(model, "我有點在意。", affect=affect):
+            first, _, _ = ask(client, model, words, receipt=True)
+        assert first["event_check"] == "verified"
+        command(client, 1, "end")
+    with app(path, day=2) as (client, model):
+        reply = "你說你對樂團的鼓手有好感。"
+        with performance(model, reply, refs=["e0"]) as calls:
+            trace, frames, _ = ask(client, model, "我上回最後跟你說了什麼？", day=2, receipt=True)
+        assert trace["approved_citations"] == 1 and frames[-1]["speech_before"] == reply
+        packets = dict(calls)
+        actor, review = packets["ContinuousTurn"], packets["Review"]
+        assert actor["memory"]["e0"] == review["evidence"]["e0"]
+        assert actor["memory"]["e0"]["玩家原話"] == words
+        assert actor["continuity"]["attention"]["statements"] == ["e0"]
+        assert review["history_index"]["previous_last"] == dict(handles=["e0"], pending=False)
+        assert not packets["Observations"]["parents"]
+        assert state(client)["relationship"]["trust"] == before

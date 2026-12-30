@@ -1,4 +1,4 @@
-param([switch]$XR, [switch]$Sim, [switch]$StickTravel, [switch]$RoomScaleOnly, [switch]$LocalVoice, [switch]$AzureVoice, [switch]$NoAgent, [switch]$Grounded)
+param([switch]$XR, [switch]$Sim, [switch]$StickTravel, [switch]$RoomScaleOnly, [switch]$LocalVoice, [switch]$AzureVoice, [switch]$NoAgent, [switch]$Grounded, [switch]$Continuity)
 $ErrorActionPreference="Stop"
 
 function Assert-YiningAutoMode {
@@ -81,9 +81,11 @@ if ($RoomScaleOnly) {$flags+="--room-scale-only"}
 if ($StickTravel) {$flags+="--stick-travel"}
 if ($Sim) {$flags+="--xr-sim"}
 if ($AzureVoice) {$flags+="--azure-voice"}
-if ($Grounded -and $NoAgent) {throw "Use -Grounded with the built-in agent"}
+if ($Grounded -and $Continuity) {throw "Select one agent runtime"}
+if (($Grounded -or $Continuity) -and $NoAgent) {throw "Select a runtime with the built-in agent"}
 if (!$NoAgent) {
     if ($Grounded) {$flags+="--grounded"}
+    if ($Continuity) {$flags+="--continuity"}
     Initialize-YiningLauncher
     & .venv/Scripts/python.exe scripts/model_window.py @flags
     if ($LASTEXITCODE) {throw 'Launcher failed'}

@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field, StrictBool, StrictFloat, StrictInt, ValidationError
 
-from . import agenda, dates, semantic
+from . import agenda, continuity, dates, semantic
 from .acting import safe_text
 from .contracts import Data, TurnRequest
 from .grounded_moments import disclosure_source
@@ -186,8 +186,9 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     if not quote:
         return reject("missing_quote")
     conduct = affect.target if corroborated_event == "disclosure" else ""
-    if (kind in (*semantic.RISK, "breakup", "apology", "promise", "fulfillment", "disclosure")
-            and _disputed_context(player.text, quote, kind, conduct)):
+    check_context = (kind in (*semantic.RISK, "breakup", "apology", "promise", "fulfillment", "disclosure")
+                     or kind == "uncertainty" and continuity.enabled())
+    if check_context and _disputed_context(player.text, quote, kind, conduct):
         return reject("ambiguous_context")
     if kind == "disclosure" and not disclosure_source(player.text, quote, affect.target):
         return reject("unverified_disclosure")

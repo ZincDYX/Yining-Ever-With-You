@@ -100,6 +100,8 @@ def attention(book):
         row = book.evidence[key]
         if row.get("event") and row.get("status") in ("unresolved", "open"):
             cues["unresolved" if row["status"] == "unresolved" else "commitments"].append(key)
+        elif row.get("event") == "statement" and row.get("source"):
+            cues.setdefault("statements", []).append(key)
         elif row.get("action") and row.get("shared"):
             cues["shared"].append(key)
         elif row.get("proposal"):
@@ -141,7 +143,9 @@ def _alternatives(book, active, used):
         if ref in used:
             continue
         row = book.evidence[ref]
-        if row.get("proposal"):
+        if row.get("event") == "statement" and row.get("source"):
+            kind = "statements"
+        elif row.get("proposal"):
             kind = "invitations"
         elif row.get("action") and row.get("shared"):
             kind = "shared"
@@ -169,15 +173,15 @@ def next_step(book, state, continuity, history, consent):
     used = contact.get("refs", [])
     attention = continuity["attention"]
     unresolved = attention.get("unresolved", [])
-    # Pair the original subjective appraisal with a still-open, verified
-    # event. The current state remains separate from that historical change.
+    # An earlier feeling can accompany the words that inspired it without
+    # turning them into an unresolved obligation.
     impressions = {(r.session_id, r.turn_id): r.perspective for r in book.rows
                    if r.status == "active" and r.perspective}
     tension = dict(affinity=round(state.affinity, 3), trust=round(state.relationship["trust"], 3),
                    attachment_anxiety=round(state.traits["attachment_anxiety"], 3),
                    attachment_avoidance=round(state.traits["attachment_avoidance"], 3),
                    emotion=state.active_emotion)
-    for ref in unresolved:
+    for ref in unresolved + attention.get("statements", []):
         origin = active[ref]
         mind = impressions.get((origin.session_id, origin.turn_id))
         if mind:
@@ -214,6 +218,11 @@ def events(rows, consent):
     statuses = relationship_statuses(rows)
     items = []
     for m in rows:
+        if m.is_statement:
+            if consent and m.status == "active" and m.event_quote:
+                items.append((m, dict(event=m.value, day=m.day, source=m.event_quote, status="observed",
+                                      basis="只證明玩家當時這樣說過，不能推定實際行動、現況或其他事件。")))
+            continue
         if m.id not in statuses:
             continue
         p = impressions.get((m.session_id, m.turn_id))

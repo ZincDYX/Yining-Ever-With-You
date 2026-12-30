@@ -8,7 +8,7 @@ from time import perf_counter
 import httpx
 from fastapi import HTTPException
 
-from . import reactions, recall, semantic, timing
+from . import continuity, reactions, recall, semantic, timing
 from .memory import journal
 from .review_stream import finish
 from .planning import present, say, validate
@@ -327,6 +327,8 @@ class Dialogue:
 
     def _apply_input(self, db, req, decision, trace):
         outcome = self.core.evidence(db, req, decision=decision)
+        if trace.get("proposed_interest") and not trace.get("error"):
+            continuity.bind_interest(db, self.core.store, req, decision, trace)
         if decision.episode:
             # confirmed_input is a legacy client acknowledgement. A snapshot
             # by itself does not establish coverage of the player's words.
@@ -474,7 +476,7 @@ class Dialogue:
                     plan.speech_before = ""
                 if trace.get("look"):
                     plan.gaze.kind, plan.gaze.target_id = "object", trace["look"]
-                if core.mode != "NoMemory":
+                if core.mode != "NoMemory" and not trace.get("initiative_pause"):
                     self.working.add(req, plan, decision)
             changes = {k: round(v - before.relationship[k], 5) for k, v in state.relationship.items()}
             trace.update(provider=label, operation=op, strategy=expression.strategy, state_update_ms=elapsed(updating),

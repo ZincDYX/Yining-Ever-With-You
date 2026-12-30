@@ -107,35 +107,84 @@ def _prefix(text, items, evidence, *, trim, defer):
 
 
 @dataclass(frozen=True)
+class ContextValue:
+    """A proposed split of one cited value, never an additional fact."""
+    ref: str
+    supplied: str
+    spoken: str
+
+
+def _context_value(ref, item, question, speech, evidence):
+    """Join a literal question prefix and a unique spoken suffix without gaps.
+
+    This cannot tell if the prefix is a predicate. The independent reviewer
+    must establish that before the original (unmodified) speech can play.
+    """
+    raw = item["value"]
+    value = folded(raw)
+    if value in speech or item.get("experience") or item.get("proposal"):
+        return None
+    if len(value) == len(raw):
+        # Prefer the longest actual answer. Never remove a trailing qualifier,
+        # glue disjoint fragments together, or reduce an answer to one glyph.
+        for cut in range(1, len(value) - 1):
+            prefix, suffix = value[:cut], value[cut:]
+            if not prefix.isalpha() or not suffix.isalnum() or prefix not in question or suffix not in speech:
+                continue
+            if folded(raw[:cut]) != prefix or folded(raw[cut:]) != suffix:
+                continue
+            if (speech.find(suffix) != speech.rfind(suffix) or any(
+                    key != ref and other.get("attribute") and suffix in folded(other.get("value") or "")
+                    for key, other in evidence.items())):
+                break
+            return ContextValue(ref, raw[:cut], raw[cut:])
+    raise ValueError("missing")
+
+
+@dataclass(frozen=True)
 class Readback:
     line: object
     # Ordered by mention in speech, not by the actor's list of citations.
     omitted: tuple[str, ...] = ()
+    contextual: tuple[ContextValue, ...] = ()
 
     def questions(self, projected):
-        return [projected[key]["value"] for key in self.omitted]
+        spoken = {v.ref: v.spoken for v in self.contextual}
+        return [spoken.get(key, projected[key]["value"]) for key in self.omitted]
 
     def supports(self, owners, projected):
         return list(map(folded, owners)) == [folded(projected[key]["subject"]) for key in self.omitted]
 
 
-def assess(line, evidence, *, defer=True):
+def assess(line, evidence, *, defer=True, trim=True, question=""):
     """Return a candidate. This never adds a citation or grants an action."""
     if line.kind not in ("memory", "history") or not line.refs:
         return Readback(line)
     items = [evidence.get(key) for key in line.refs]
     if not all(items):
         return Readback(line)
-    properties = [item for item in items if item.get("subject") and item.get("attribute") and item.get("value")]
+    properties = {key: row for key, row in zip(line.refs, items)
+                  if row.get("subject") and row.get("attribute") and row.get("value")}
     if not properties:
         return Readback(line)
+    contextual = []
+    if question and defer:
+        query, reply = folded(question), folded(line.speech)
+        for key, row in properties.items():
+            joined = _context_value(key, row, query, reply, evidence)
+            if joined:
+                contextual.append(joined)
+                # Only the local owner check sees the shortened surface form.
+                # The reviewer still receives the complete source record.
+                properties[key] = dict(row, value=joined.spoken)
+        contextual.sort(key=lambda item: reply.index(folded(item.spoken)))
     # A relationship or observation may still need the rest of the reply.
-    speech, missing = _prefix(line.speech, properties, evidence, trim=len(properties) == len(items), defer=defer)
+    speech, missing = _prefix(line.speech, list(properties.values()), evidence,
+                              trim=trim and not contextual and len(properties) == len(items), defer=defer)
     line = line.model_copy(update={"speech": speech}) if speech != line.speech else line
-    if not missing:
-        return Readback(line)
-    refs = {folded(evidence[key]["value"]): key for key in line.refs if evidence[key] in properties}
-    return Readback(line, tuple(refs[value] for value in missing))
+    refs = {folded(item["value"]): key for key, item in properties.items()}
+    omitted = tuple(refs[value] for value in missing) or tuple(v.ref for v in contextual)
+    return Readback(line, omitted, tuple(contextual))
 
 
 def property_readback(line, evidence):
