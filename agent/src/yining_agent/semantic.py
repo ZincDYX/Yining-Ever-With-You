@@ -76,6 +76,7 @@ class Decision:
     accepted: tuple = ()
     outcomes: tuple[str, ...] = ()
     event_recorded: bool = False
+    testimony_recorded: bool = False
     reflection_recorded: bool = False
     room_topic: tuple[str, str, str] | None = None
     room_pointer: tuple[str, str, str] | None = None
@@ -89,6 +90,7 @@ class Decision:
     detail: str = ""
     reason: str = ""
     event_quote: str = field(default="", repr=False)
+    testimony: str = field(default="", repr=False)
 
     @property
     def replaces(self):

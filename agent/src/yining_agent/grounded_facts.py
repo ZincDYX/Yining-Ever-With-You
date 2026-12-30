@@ -54,10 +54,16 @@ def assertion_key(fact):
 
 def continuation(fact, text):
     """Locate a possible zero subject inside one assertion. No ownership grant here."""
+    if fact.domain in ("proposal", "experience"):
+        return ""
+    return _continued_owner(fact, text)
+
+
+def _continued_owner(fact, text):
     value = locate(fact.value.strip(), fact.quote)
-    if (fact.operation != "add" or fact.previous or fact.domain in ("proposal", "experience")
+    if (fact.operation != "add" or fact.previous
             or not value or text.count(fact.quote) != 1 or fact.quote.count(value) != 1
-            or fact.subject in fact.quote or not fact.subject.isalnum()):
+            or locate(fact.subject, fact.quote) or not fact.subject.isalnum()):
         return ""
     if _NEGATED.search(folded(normalize(fact.quote.partition(value)[0]))):
         return ""
@@ -65,24 +71,27 @@ def continuation(fact, text):
     end = start + len(fact.quote)
     if not _asserted_span(text, start, end):
         return ""
-    # Require an exact clause, and a single leading owner in this sentence.
-    # A change of subject, quotation, sentence boundary or explicit pronoun
-    # must not acquire a zero-subject reading by accident.
+    # The subject can follow a time/place phrase, even across a comma.
+    # It must be unique in this sentence, never just the nearest saved person.
     sentence = _END.split(text[:start])[-1]
-    if not sentence.rstrip().endswith(("，", ",")) or len(sentence) > 200:
+    if not sentence.rstrip().endswith(("，", ",")) or len(sentence) > 200 or "\n" in sentence:
         return ""
-    if end < len(text) and _CLAUSE.fullmatch(text[end]):
+    tail = text[end:].lstrip(" \t")
+    if tail and _CLAUSE.fullmatch(tail[0]):
         return ""
     parts = [p.strip() for p in re.split("[，,]", sentence.rstrip()[:-1])]
-    if not 1 <= len(parts) <= 3:
+    owner = locate(fact.subject, sentence)
+    if not 1 <= len(parts) <= 3 or not all(parts) or not owner or folded(sentence).count(folded(owner)) != 1:
         return ""
-    head = parts[0]
-    if (not head.startswith(fact.subject) or not bound_to(fact.subject, head)
-            or fact.antecedent and fact.antecedent != head):
+    head = next(part for part in parts if owner in part)
+    if not bound_to(owner, head) or fact.antecedent and fact.antecedent != head:
         return ""
-    rest = sentence.strip()[len(fact.subject):] + fact.quote
-    if (re.search(r'[我你妳他她它牠您咱们們、；;「」『』“”"說说]', rest)
-            or re.match(r"^(和|跟|與|与|或|及)", rest) or fact.subject in rest):
+    left, _, right = head.partition(owner)
+    rest = folded(sentence.replace(owner, "", 1) + fact.quote)
+    if (re.search(r'[我你妳他她它牠您咱们、；;：:「」『』“”"说]', rest)
+            or re.search(r"[和跟与或及给替让问向对把被]\s*$", folded(left))
+            or re.match(r"\s*[和跟与或及]", folded(right))
+            or left and not right.strip()):
         return ""
     return head
 
@@ -105,7 +114,8 @@ def questionable_tail(text, quote):
 def personal_account(fact, text):
     """A candidate for a separate ownership check, never authority by itself."""
     if (fact.domain != "experience" or fact.operation != "add" or fact.previous
-            or fact.subject != "我" or fact.antecedent or len(text) > 96
+            or fact.subject != "我" or len(text) > 96
+            or fact.antecedent and not _continued_owner(fact, text)
             or not bound_to("我", text) or not _asserted_span(text, 0, len(text))
             or re.search(r"[?？「」『』“”他她你妳]|我們|我们", text)):
         return False

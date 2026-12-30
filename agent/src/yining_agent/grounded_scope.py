@@ -42,8 +42,9 @@ def needs_holder(subject):
 
 CONTINUATION = """
 若条目提供 antecedent，则 quote 是省略主语的另一分句。仅限同一句、同一位明确主体延续，
-且完整原文肯定这个特定属性与值时，才从 antecedent 摘录唯一的 owner。前文只确定人物，
-不能代替 quote 证明具体值。若讲的是同一人使用的物品及其属性，owner 仍选那个人，不填物品。
+且完整原文肯定这个特定属性与值时，才从 antecedent 摘录唯一的 owner。
+时间、地点等背景可以在主语前面。区分动作发出者和动作对象，勿把被提到的人当作主语。
+前文只确定人物，不能代替 quote 证明具体值。若讲的是同一人使用的物品及其属性，owner 仍选那个人，不填物品。
 出现新人物、物主变更、转述、假设、否定、清单选项或不确定时一律拒绝。
 没有 antecedent 的条目仍只能依据自身 quote，不能把其他条目的主体借给它。
 """
@@ -85,11 +86,13 @@ async def attest(model, player, facts, trace, evidence=None, *, accounts=False):
             continue
         if (accounts and len(facts) == 1 and item.quote and item.quote in player
                 and item.value in item.quote and "我" not in item.quote and personal_account(item, player)):
-            checks[index] = item.model_copy(update={"quote": player})
+            # personal_account has checked any supplied pointer. The voter
+            # must now approve the full account, never just its last clause.
+            checks[index] = item.model_copy(update={"quote": player, "antecedent": ""})
             continue
         anchor = continuation(item, player) if accounts else ""
         if anchor:
-            checks[index] = item.model_copy(update={"antecedent": anchor})
+            checks[index] = item.model_copy(update={"antecedent": anchor, "subject": locate(item.subject, anchor)})
             continue
         if item.antecedent or item.domain in ("proposal", "experience"):
             continue
@@ -125,7 +128,7 @@ async def attest(model, player, facts, trace, evidence=None, *, accounts=False):
         vote = votes.get(index)
         if item.antecedent:
             owner = (item.subject if vote and vote.single_person and vote.independent_assertion
-                     and vote.owner == item.subject else "")
+                     and locate(vote.owner, item.antecedent) == item.subject else "")
         else:
             owner = agreed_owner(item, vote) if vote else ""
         rows[index] = dict(facts[index], subject=owner, quote=item.quote, antecedent=item.antecedent) if owner else None

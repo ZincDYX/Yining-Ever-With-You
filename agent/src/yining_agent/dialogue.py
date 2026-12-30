@@ -89,7 +89,7 @@ def input_receipt(decision, trace, mode):
     unchanged = outcomes.count("NO_OP")
     rejected = len(outcomes) - written - unchanged
     incomplete |= any(s not in ("confirmed", "relationship", "merged") for s in trace.get("claims", ()))
-    return dict(
+    receipt = dict(
         staged=bool(trace.get("input_staged")),
         attempted=len(outcomes), written=written, unchanged=unchanged, rejected=rejected,
         unresolved=bool(incomplete or rejected),
@@ -98,6 +98,9 @@ def input_receipt(decision, trace, mode):
         affect_recorded=bool(enabled and decision.reflection_recorded),
         disputed=trace.get("event_check") == "disagreement",
     )
+    if enabled and decision.testimony_recorded:
+        receipt["testimony_recorded"] = True
+    return receipt
 
 
 class Dialogue:
@@ -335,7 +338,7 @@ class Dialogue:
             trace.update(fact_results=list(decision.outcomes),
                          input_receipt=input_receipt(decision, trace, self.core.mode),
                          confirmed_input=self.core.mode == "FullSystem" and bool(
-                             decision.event_recorded or decision.reflection_recorded or
+                             decision.event_recorded or decision.testimony_recorded or decision.reflection_recorded or
                              any(code in ("ADD", "CORRECT", "UPDATE", "NO_OP") for code in decision.outcomes)),
                          linked_event=bool(decision.parent))
         if trace.get("error") and "CORRECT" in decision.outcomes:

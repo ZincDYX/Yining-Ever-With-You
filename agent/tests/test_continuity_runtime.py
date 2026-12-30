@@ -76,8 +76,12 @@ def performance(model, speech, *, facts=(), affect=None, refs=(), interest="none
                 fields = schema["schema"]["$defs"]["ContinuousLine"]["required"]
                 assert fields == list(line)
             return dict(line=line)
+        basis = "cited" if view["evidence"] else "present"
+        verdict = next(verdicts)
+        if name in ("CompactReview", "PresentReview"):
+            return dict(verdict=basis if verdict == "ok" else verdict)
         assert name in ("Review", "ImmediateReview")
-        return dict(verdict=next(verdicts), basis="cited" if view["evidence"] else "present")
+        return dict(verdict=verdict, basis=basis)
 
     async def complete(job):
         return json.dumps(await reply(job), ensure_ascii=False)
@@ -227,7 +231,7 @@ def test_release_survives_slow_background_readers_and_uses_one_vote(local, monke
         assert len(preview.commits) == 1 and frames[-1] == frames[-2]
         assert trace["oral_release_ms"] < trace["input_ready_ms"]
         if local:
-            assert [name for name, _ in calls[:2]] == ["ContinuousTurn", "ImmediateReview"]
+            assert [name for name, _ in calls[:2]] == ["ContinuousTurn", "PresentReview"]
             assert trace["oral_release_ms"] <= trace["readings_started_ms"]
         else:
             assert trace["readings_started_ms"] <= trace["oral_release_ms"]
@@ -246,5 +250,6 @@ def test_one_worker_queue_order(runtime, monkeypatch):
             trace, frames, _ = ask(client, model, "我來了。", receipt=True)
         names = [name for name, _ in calls]
         assert frames[-1] == frames[-2] and not trace["error"]
-        assert names.index("ImmediateReview") == (1 if runtime == "continuity" else 3)
+        assert names.index("PresentReview" if runtime == "continuity" else "ImmediateReview") == (
+            1 if runtime == "continuity" else 3)
         print(runtime, "synthetic release ms", trace["oral_release_ms"], "turn ms", trace["elapsed_ms"])

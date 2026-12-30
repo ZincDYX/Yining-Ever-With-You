@@ -1,4 +1,5 @@
 """A player's words are durable evidence of speech. A suspicion has its own lifetime."""
+import asyncio
 from datetime import timedelta
 import json
 from types import SimpleNamespace
@@ -6,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from test_grounded_affect import admit, coordinator, reading, turn
-from yining_agent import agenda, event_scope, grounded, grounded_review, perspective, question_evidence, working
+from yining_agent import agenda, event_scope, grounded, grounded_records, grounded_review
+from yining_agent import perspective, question_evidence, working
 from yining_agent.memory.context import directory
 from yining_agent.psychology.service import open_issues
 from yining_agent.source_scope import SourceScope
@@ -163,21 +165,26 @@ def test_previous_last_is_bound_to_an_actual_turn_even_in_a_crowded_directory(tm
         assert not snapshot(core, db, req).event_history.previous_last.handles
 
 
-def test_two_visits_share_exact_source_across_the_actor_and_reviewer(tmp_path, monkeypatch):
+@pytest.mark.parametrize("confidence,assessed", [(.90, False), (.93, False), (.95, True)])
+def test_two_visits_share_exact_source_across_the_actor_and_reviewer(tmp_path, monkeypatch, confidence, assessed):
     from test_continuity_runtime import performance
     from test_episodes import app, ask, command, state
 
     monkeypatch.setenv("YINING_STREAM_REVIEWS", "0")
     path = tmp_path / "spoken.sqlite"
     words = "我最近對樂團的鼓手有好感。"
-    affect = reading(turn(words), "attraction", target="鼓手", quote="player").model_dump(exclude={"link"})
+    value = reading(turn(words), "attraction", target="鼓手", quote="player", confidence=confidence)
+    affect = value.model_dump(exclude={"link"})
     for key, schema in (("appraisal", grounded.AppraisalFields), ("feeling", grounded.FeelingFields)):
         affect[key] = dict(zip(schema.model_fields, affect[key], strict=True))
     with app(path) as (client, model):
         before = state(client)["relationship"]["trust"]
         with performance(model, "我有點在意。", affect=affect):
             first, _, _ = ask(client, model, words, receipt=True)
-        assert first["event_check"] == "verified"
+        receipt = first["input_receipt"]
+        assert first["confirmed_input"] and receipt["testimony_recorded"]
+        assert receipt["event_recorded"] is assessed and receipt["affect_recorded"] is assessed
+        assert first["event_check"] == ("verified" if assessed else "testimony_only")
         command(client, 1, "end")
     with app(path, day=2) as (client, model):
         reply = "你說你對樂團的鼓手有好感。"
@@ -185,10 +192,116 @@ def test_two_visits_share_exact_source_across_the_actor_and_reviewer(tmp_path, m
             trace, frames, _ = ask(client, model, "我上回最後跟你說了什麼？", day=2, receipt=True)
         assert trace["approved_citations"] == 1 and frames[-1]["speech_before"] == reply
         packets = dict(calls)
-        actor, review = packets["ContinuousTurn"], packets["Review"]
+        actor, review = packets["ContinuousTurn"], packets["CompactReview"]
         assert actor["memory"]["e0"] == review["evidence"]["e0"]
         assert actor["memory"]["e0"]["玩家原話"] == words
         assert actor["continuity"]["attention"]["statements"] == ["e0"]
         assert review["history_index"]["previous_last"] == dict(handles=["e0"], pending=False)
         assert not packets["Observations"]["parents"]
         assert state(client)["relationship"]["trust"] == before
+
+
+def test_rejected_performance_commits_only_attested_input(monkeypatch):
+    from test_continuity_runtime import performance
+    from test_episodes import app, ask, memories, state
+
+    monkeypatch.setenv("YINING_STREAM_REVIEWS", "0")
+    words = "我對搬去外地工作的事仍然很猶豫。"
+    affect = dict(scope="direct", event="uncertainty", quote="player", target="", confidence=.82,
+                  same_day=False, appraisal=None, feeling=None, reliability=None)
+    with app() as (client, model):
+        before = state(client)
+        with performance(model, "你租了新房子。", affect=affect, votes=("unsupported", "unsupported"),
+                         replacement="搬家費我幫你付。"):
+            trace, _, _ = ask(client, model, words)
+        assert trace["error"] and trace["confirmed_input"] and not trace.get("input_pending")
+        assert trace["input_receipt"]["testimony_recorded"]
+        assert not trace["input_receipt"]["event_recorded"] and not trace["input_receipt"]["affect_recorded"]
+        source, = [m for m in memories(client) if m["value"] == "statement"]
+        assert source["event_quote"] == words
+        assert state(client)["relationship"] == before["relationship"]
+
+
+@pytest.mark.parametrize("words", [
+    "我朋友對阿明有好感。", "我聽說她對阿明有好感。", "有人說我喜歡阿明。",
+    "阿明對我心動了。", "我其實沒喜歡過阿明。", "如果我喜歡阿明。",
+    "我喜歡阿明嗎？", "她說，我喜歡阿明。", "我對阿明有好感這只是台詞。",
+])
+@pytest.mark.parametrize("confidence", [.90, .95])
+def test_quote_does_not_establish_a_speaker_or_positive_statement(tmp_path, words, confidence):
+    core = coordinator(tmp_path / "speaker.sqlite")
+    req = turn(words)
+    with core.store.transaction() as db:
+        decision, _ = admit(core, db, req, reading(req, "attraction", target="阿明", confidence=confidence))
+        assert not decision.testimony and not decision.event and not core.store.list(db, req.profile_id)
+
+
+@pytest.mark.parametrize("consent,confidence,asr,expected", [
+    (True, .51, .9, True), (True, .5, .9, False), (True, .93, .5, False), (False, .93, .9, False),
+])
+def test_testimony_only_does_not_replay_and_can_be_deleted(tmp_path, consent, confidence, asr, expected):
+    core = coordinator(tmp_path / "standalone.sqlite", notes=consent)
+    req = turn("我有些喜歡隔壁的學長。")
+    req.input.source, req.input.confidence = "asr", asr
+    value = reading(req, "attraction", target="學長", confidence=confidence)
+    with core.store.transaction() as db:
+        before = core.psy.state(db, req.profile_id)
+        decision, after = admit(core, db, req, value)
+        assert decision.testimony_recorded is expected
+        assert not decision.mind and not decision.event and not core.psy.events(db, req.profile_id)
+        assert after.relationship == before.relationship and after.affect == before.affect
+        admit(core, db, req, value)
+        rows = core.store.list(db, req.profile_id)
+        assert len(rows) == int(expected)
+        if expected:
+            assert core.store.delete(db, req.profile_id, rows[0].id)
+            admit(core, db, req, value)
+            assert not core.store.list(db, req.profile_id, history=True)
+
+
+@pytest.mark.parametrize("words,part,accepted", [
+    ("我没和你商量就改了收件时间。", "second", True),
+    ("我沒問你便替你答應了。", "second", True),
+    ("我寄出了申请但没留下副本。", "first", True),
+    ("我今天没替她做这件事。", None, False),
+    ("我没有帮你交申请。", None, False),
+    ("我没问过你就没提交申请。", "second", False),
+    ("我没问过你就提交了申请。", "first", False),
+    ("我没问过你就提交了申请。", "neither", False),
+    ("我没问过你就提交了申请。", "invented", False),
+    ("我没问过你就提交了申请。", None, False),
+    ("我没问你就改了时间，之后又改了时间。", "second", False),
+    ("我没改时间，后来我拿走了你的车票。", None, False),
+    ("如果我没问过你就提交了申请。", "second", False),
+    ("我同事没问过你就提交了申请。", "second", False),
+])
+def test_independent_review_can_only_narrow_the_attested_action(monkeypatch, tmp_path, words, part, accepted):
+    req = turn(words)
+    core = coordinator(tmp_path / "action.sqlite")
+
+    async def vote(*args, **kwargs):
+        result = grounded_records.IncidentEvidence(
+            player_did_it=True, actually_happened=True, affects_partner=True, supported_by_quote=True,
+        ).model_dump()
+        if part:
+            assert kwargs["schema"] is grounded_records.ScopedIncident
+            assert all(v in words for v in args[2]["parts"].values())
+            result["affirmative"] = part
+        return json.dumps(result)
+
+    monkeypatch.setattr(grounded_records, "request", vote)
+    candidate = dict(scope="direct", event="disclosure", quote="u0", confidence=.91)
+    reported = grounded.resolve_quotes(dict(affect=candidate), words)["affect"]
+    trace = {}
+    reviewed = asyncio.run(grounded_records.corroborate(None, words, reported, trace))
+    with core.store.transaction() as db:
+        book = snapshot(core, db, req)
+        raw = dict(facts=[], affect=reviewed, corroborated_event="disclosure" if reviewed else None)
+        decision = grounded.settle(raw, req, book, True, trace)
+        core.evidence(db, req, decision=decision)
+        assert decision.event_recorded is accepted
+        rows = core.store.list(db, req.profile_id)
+        if accepted:
+            assert rows[0].event_quote == words and rows[0].value == "disclosure"
+        else:
+            assert not rows

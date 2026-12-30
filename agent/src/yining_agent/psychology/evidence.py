@@ -5,6 +5,8 @@ import re
 from ..memory import MemoryRecord, normalize
 from .models import Appraisal
 
+HYPOTHESES = frozenset(("uncertainty", "attraction"))
+
 # Match complete statements, preserving negation and punctuation in player text.
 _STATEMENTS = {
     "betrayal": r"(?:在遊戲裡[, ]*)?我(?:承認我?|真的|已經|其實)?(?:出軌了?|劈腿了?|背著你和別人交往了?)",
@@ -87,6 +89,7 @@ def appraise(m: MemoryRecord, kind: str, commitment: str | None = None) -> Appra
         certainty = 1.0
     refs = [m.id] + ([commitment] if commitment else [])
     return Appraisal(
+        overnight_rest=kind == "overnight" and m.source_kind == "date" and m.key == "calendar_rest",
         event_id=m.id, kind=kind, source_kind=m.source_kind, source_ref=m.source_ref,
         timestamp=m.created_at, session_id=m.session_id, turn_id=m.turn_id,
         relationship_relevance=relevance, goal_congruence=goal, certainty=certainty,

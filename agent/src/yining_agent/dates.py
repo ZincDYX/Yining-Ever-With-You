@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from . import continuity
 from .contracts import CATALOG, ROOM, RULES, Intent, Receipt
 from .memory import MemoryRecord
 from .memory.store import _write
@@ -133,7 +134,10 @@ def snapshot(core, db, profile, *, view=None):
             sendoff = BOOK.staging.goodbye_read if read else BOOK.staging.goodbye_unread
             if sendoff:
                 line = sendoff
-    live = (day > 1 and phase == "playing" and state.model_affect
+    # A consented utterance can matter even if its psychological reading abstained.
+    heard = (continuity.enabled() and getattr(core.provider, "notes", False)
+             and any(m.is_statement and m.event_quote and m.day == day - 1 for m in records))
+    live = (day > 1 and phase == "playing" and (state.model_affect or heard)
             and core.mode == "FullSystem" and getattr(core.provider, "semantic", False))
     player = identity(db, profile)
     if phase == "playing" and day == 1 and player.get("address") and line:
@@ -183,7 +187,10 @@ def transition(core, db, cmd):
     elif cmd.command == "next" and phase == "ended":
         day, phase, code = day + 1, "playing", ""
         if core.mode == "FullSystem":
-            core.psy.record(db, p, cmd.session_id, uuid4().hex, "", story_event="overnight", topic="calendar")
+            # Capture the policy on this boundary. A subsequent change of runtime
+            # must not reinterpret the entire save during a replay.
+            topic = "calendar_rest" if continuity.enabled() else "calendar"
+            core.psy.record(db, p, cmd.session_id, uuid4().hex, "", story_event="overnight", topic=topic)
     elif cmd.command == "end" and phase == "playing":
         if cmd.read_pages == 7 and core.mode == "FullSystem":
             _read_comic(core, db, cmd)

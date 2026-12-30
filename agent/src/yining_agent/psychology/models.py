@@ -90,6 +90,7 @@ class PsychologicalState(Layers):
 
 
 class Appraisal(StrictModel):
+    overnight_rest: bool = False
     requires_appraisal: bool = False
     reliability: int | None = Field(default=None, ge=-9, le=9)
     repairs_threat: bool | None = None

@@ -36,13 +36,17 @@ def bind_interest(db, store, req, decision, trace):
         trace["interest"] = dict(wish=wish, anchor=anchors[0])
 
 
-def interests(db, req, book, expiry):
-    """A later acknowledged use consumes the interest, even on a different visit."""
+def delivered_context(db, req, book, expiry):
+    """A later acknowledged use consumes the interest, even on a different visit.
+
+    Keep the date of the last *heard* mention separately. Talking about
+    something and resolving it are different, as are a draft and a delivery.
+    """
     live = {m.id: key for key, m in book.eligible("current", 0).items()
             if m.status == "active" and 0 < book.evidence[key].get("day", 0) <= book.day
             and book.evidence[key].get("status") not in ("acknowledged", "closed")}
     if not live:
-        return []
+        return [], {}
     cutoff = datetime.fromisoformat(expiry.replace("Z", "+00:00")).timestamp() if expiry else 0
     # The receipt index is bounded. Read neither old dialogue nor raw player input.
     rows = db.execute("""
@@ -52,18 +56,19 @@ def interests(db, req, book, expiry):
            AND json_extract(t.trace,'$.phase')='done' AND t.date_number BETWEEN 1 AND ?
          ORDER BY t.rowid DESC LIMIT 24""",
         (req.profile_id, ACTIVE.get()[0].revision, cutoff, book.day))
-    result, seen = [], set()
+    result, seen, mentioned = [], set(), {}
     for day, raw, used in rows:
-        if raw:
+        if raw and len(result) < 3:
             item = json.loads(raw)
             anchor = item["anchor"]
             if anchor in live and anchor not in seen:
                 result.append(dict(wish=item["wish"], ref=live[anchor], since=day))
-                if len(result) == 3:
-                    break
             seen.add(anchor)
-        seen.update(json.loads(used or "[]"))
-    return result
+        for key in json.loads(used or "[]"):
+            seen.add(key)
+            if key in live:
+                mentioned.setdefault(live[key], day)
+    return result, mentioned
 
 
 def choices(feedback):
@@ -109,7 +114,44 @@ def associations(evidence, eligible, text, previous, objects):
     return [ref for _, ref in ranked[:3]]
 
 
-def project(book, threads, carry, scene, text, recent):
+def concerns(book, eligible, mentioned, related):
+    """Link current choices to live accounts and the then-felt impulse.
+
+    Only the source can support speech. A bare feeling cannot name a cause.
+    Keep an explicit later development beside its source when available;
+    neither a mention nor the passage of time repairs an unresolved issue.
+    """
+    events = {k: book.evidence[k] for k in eligible
+              if book.evidence[k].get("event") and book.evidence[k].get("source")
+              and 0 < book.evidence[k].get("day", 0) <= book.day}
+    if not events:
+        return []
+    impressions = {(m.session_id, m.turn_id): m.perspective for m in book.rows
+                   if m.status == "active" and m.perspective and m.perspective.feeling}
+    ranked = []
+    for ref, item in events.items():
+        record = eligible[ref]
+        mind = impressions.get((record.session_id, record.turn_id))
+        pending = item["status"] in ("unresolved", "open")
+        linked = [k for k in item.get("parents", ()) if k in events]
+        if not (pending or linked or ref in related or item["day"] >= book.day - 1):
+            continue
+        concern = dict(ref=ref, status=item["status"])
+        if linked:
+            concern["responds_to"] = linked
+        if ref in mentioned:
+            concern["last_said"] = mentioned[ref]
+        impact = 0.
+        if mind and mind.date == item["day"]:
+            impact = mind.intensity * mind.relevance
+            concern.update(then_closeness=mind.feeling.closeness, reserve=round(mind.reserve, 2))
+        rank = (ref in related, pending, bool(linked), item["day"], impact, item.get("order", 0))
+        ranked.append((rank, concern))
+    ranked.sort(key=lambda pair: pair[0], reverse=True)
+    return [concern for _, concern in ranked[:3]]
+
+
+def project(book, threads, carry, scene, text, recent, mentioned):
     """Shared context for conversation and spontaneous behaviour, never new evidence."""
     attention = carry.get("attention")
     if attention is None:
@@ -126,8 +168,20 @@ def project(book, threads, carry, scene, text, recent):
     related = associations(book.evidence, eligible, text, previous, objects)
     if related:
         attention = dict(attention, associated=related)
+    stance = {k: carry[k] for k in ("affinity", "persistence")}
+    matters = concerns(book, eligible, mentioned, related)
+    if matters:
+        stance["concerns"] = matters
     return dict(threads=threads, attention=attention, choices=choices(carry.get("feedback", {})),
-                stance={k: carry[k] for k in ("affinity", "persistence")})
+                stance=stance)
+
+
+STANCE = """
+stance.concerns 用 ref 指向心裡掛著的原話。then_closeness 正負是當時想靠近或退開，reserve 越高越藏著。
+responds_to 連回原事，last_said 是你最近提過的日子。提過不等於解決，沒評分就別猜當時的反應。
+若眼前的選擇和它有關，讓現在的你決定願意到哪一步，留意對方這次做法有沒有變。能用選擇表達就不必重述。
+提議、徵詢、猶豫都還沒做。被問到意願要有自己的答覆。回想對方說的話時，依原意轉述，保留人物和程度，別拿問題裡的選項或自己的回應補出記憶。
+"""
 
 
 GUIDE = """

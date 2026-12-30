@@ -14,7 +14,17 @@
 
 [对话生成](../agent/src/yining_agent/grounded.py)先输出听到时的表情、引用和台词，再输出表演细节与可选的后续兴趣。回答个人资料时可以省掉问题里已经说过的谓语。[独立核验](../agent/src/yining_agent/grounded_review.py)会同时检查原值、限定条件、归属和后面的感受。台词可以自然地谈到她自己的愿望。提议不证明已完成，台词和模型猜想不能写成玩家说过的话。
 
-获得授权后，玩家明确说过的犹豫或心动可以作为一条可引用的发言保存。它有独立的来源，原话超过 96 字不会截短保存。她当时的心理变化另存，推测仍会过期。仅凭这条发言不能认定玩家采取了行动、欠她一次道歉或已经违约。删除发言或对应推测会清除关联记录。
+获得授权后，玩家明确说过的犹豫或心动可以作为一条可引用的发言保存。若关系读取给出了可信候选（置信度大于 0.5），[发言核对](../agent/src/yining_agent/grounded_affect.py)会再检查原文、说话人、对象、否定、转述及假设。原话超过 96 字不会截短保存。低于心理推断门槛时允许单独留下原话，诊断为 `testimony_only`，用 `input_receipt.testimony_recorded` 核对实际提交。心理评分另存，推测仍会过期。仅凭这条发言不能认定玩家采取了行动、欠她一次道歉或已经违约。没有提名候选、对象含糊或发言未经验证时仍会漏记。删除发言或对应推测会清除关联记录。
+
+对需要独立确认的已发生行为，若原话同时含否定和动作转折，程序可把原分句切成两段候选。独立核验根据完整语境选定肯定动作所在的片段，或放弃。程序核查片段唯一性和否定范围，保留带限定条件的完整原句。无法可靠拆分时仍可能漏记。对正向关心，独立核验另行确认玩家本人、受益者和时态，区分正在表达关心与自述已采取行动。个人资料里，句首的时间和地点可以在实际主体之前。后半句省略主语时仍须验证前文的唯一归属。
+
+若玩家亲口讲述的关心同时获得独立核验支持，而原始评分不足以采纳心理评估，仍可按同样的授权、说话人和原话约束保留第一人称陈述。仅凭这条记录不会增加信任，也不把玩家自述的行为当作以宁亲眼所见。
+
+### 隔天哪些事会影响她
+
+[连续对话](../agent/src/yining_agent/continuity.py)每轮从当前有权引用的关系记录中选至多三项，把相关话题、未解决的事、后续回应和近期经历按优先级提供给对话与主动行为。每项只用本轮编号连接原话、当时想靠近或退开的程度，以及掩饰感受的倾向。最近完整播放的引用标明提及日期。再次提起不代表问题得到解决，收到道歉也不代表原谅。删除或撤回授权后，无法再从这份视图还原当时的话。
+
+新模式在进入下一游戏日时记录 `calendar_rest`。已有模型心理评估时，瞬时情绪向人物基线回落的比例为 `recovery × (1 − persistence)`，随后持续程度乘以 `1 − recovery`。这是可调的角色设计假设。读取存档、等待服务器或反复查询状态都不会加速恢复。信任、关系顾虑和未决事项需要后续证据才会改变。历史存档里的旧过夜记录保留原先语义，事后切换运行模式也不会改变回放。
 
 以宁可以对一条明确的来源留下好奇、分享或重新靠近的意愿。来源只能是本轮唯一的引用，或没有引用时本轮唯一的新记录。意愿不保存新台词，不授权行动。每次在最近 24 个有完整播放回执的回合中重建最多 3 条，重新检查来源仍可见、有效、未被更正。后来再次完整说到同一条记忆，就结束旧意愿。被否决的草稿、替补台词和没听完的话都不会形成新的意愿。
 
@@ -25,7 +35,7 @@
 以下离线测试使用临时 SQLite、真实 API、模拟模型和无声语音替身。它们能检查数据、时序和回执，不能判断台词是否动人。
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q agent/tests/test_continuity_runtime.py agent/tests/test_continuity_statements.py agent/tests/test_continuity_recall.py
+.venv/Scripts/python.exe -m pytest -q agent/tests/test_continuity_runtime.py agent/tests/test_continuity_statements.py agent/tests/test_continuity_recall.py agent/tests/test_continuity_choices.py agent/tests/test_continuity_delivery.py agent/tests/test_grounded_scope.py
 .venv/Scripts/python.exe -m pytest -q -s agent/tests/test_continuity_runtime.py -k one_worker_queue
 .venv/Scripts/python.exe -m pytest -q evaluation/scripts/test_continuity_report.py
 ```
@@ -52,6 +62,8 @@ foreach ($arm in "print-A","print-B","permission-A","permission-B") {
 
 支持提前播放的客户端使用本机回环模型时，先让生成与核验取得推理资源，再做个人资料和心理读取。远端默认并行。两种路径都可以先在本地预合成，只有完整输出与独立核验一致、引用仍有效时才能放行。单槽模拟给两次后台读取各加 80 毫秒，检查核验是否被它们阻塞。回环地址只是单槽服务的近似判断，多并发本地服务可能因此推迟记忆处理。
 
-服务端的 `oral_draft_ms`、`voice_requested_ms`、`oral_review_ms`、`oral_release_ms` 从对话生成开始计时，分别表示草稿、请求预合成、完成核验、放行。整轮 `elapsed_ms` 还包括检索和状态提交。放行时间和播放器启动时间都不能证明有声音。
+普通口语核验用一个判定字段同时表示是否放行和证据类型。涉及归属、补引用、时态和省略时保留详细核验。若需要唯一一次重拟，新的台词字段结束后即可并行核验与预合成。原票不能沿用，只有内容和语音参数都一致时才能复用合成。尾部格式错误、字段前后不一致或证据失效时不放行。
+
+服务端的 `oral_draft_ms`、`voice_requested_ms`、`oral_review_ms`、`oral_release_ms` 从对话生成开始计时，分别表示首稿、请求预合成、完成核验、放行。重拟另记 `repair_first_content_ms`、`repair_draft_ms`、`repair_envelope_ms`，此时首稿到最终核验之间还包含重拟耗时。整轮 `elapsed_ms` 还包括检索和状态提交。放行时间和播放器启动时间都不能证明有声音。
 
 对已有的 Unity 语音探针目录运行 `.venv/Scripts/python.exe evaluation/scripts/continuity_report.py <目录>`。每份目录包含 `dayN.log` 和可选的 `dayN.json`。报告按天核对完整退出，分开统计从 Unity 提交到首个有效 PCM、音源信号或仅有播放器启动的耗时。中位数和 P90 只用有观测的样本，两秒覆盖率分母包含同一测量方式下未回复的有效提交。中断和未闭合的天另列。字幕对照没有首声数据，PCM 探针也无法测量物理扬声器延迟。

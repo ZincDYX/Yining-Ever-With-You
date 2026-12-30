@@ -7,10 +7,13 @@ from pydantic import Field, StrictBool, StrictFloat, StrictInt, ValidationError
 from . import agenda, continuity, dates, semantic
 from .acting import safe_text
 from .contracts import Data, TurnRequest
-from .grounded_moments import disclosure_source
-from .memory.anchors import locate
+from .grounded_facts import _asserted_span
+from .grounded_moments import action_parts, disclosure_source
+from .memory.anchors import folded, locate
 from .memory.models import Feeling, Perspective
 from .memory.proofs import source_units
+from .memory.subjects import possessive
+from .psychology.evidence import HYPOTHESES
 from .psychology.service import relationship_statuses
 
 
@@ -128,6 +131,32 @@ def _quotation(text, proposed):
     return quote
 
 
+def _self_report(text, quote, target):
+    """Check the speaker of the nominated clause, not just the presence of 我."""
+    start = text.index(quote)
+    end = start + len(quote)
+    context = text[:end] if quote.endswith(("。", ".", "！", "!")) else text
+    if not _asserted_span(context, start, end):
+        return False
+    candidates = [part for part in source_units(quote).values()
+                  if "我" in part and (not target or target in part)]
+    if len(candidates) != 1:
+        return False
+    clause = folded(semantic.norm(candidates[0]))
+    speaker = re.search(r"我[^我]*", clause)
+    if (not speaker or possessive(speaker.group()) or re.match("我[们的家]", speaker.group())
+            or re.search(r"[你妳他她说讲问让叫]|告诉|听见|提到|认为|觉得|以为|转述", clause[:speaker.start()])):
+        return False
+    if re.search(r"据说|听说|转述|[他她]说|否认|并非|不是我|[没未](?:有|曾)?(?:说|讲|承认)", clause):
+        return False
+    if target:
+        name = folded(semantic.norm(target))
+        if (not name or clause.count(name) != 1 or clause.index(name) <= speaker.start()
+                or re.search(r"[没未不]|[他她]对|[他她]说", clause)):
+            return False
+    return True
+
+
 def _disputed_context(text, quote, kind, action=''):
     """Only veto a proposed event. Include the framing clauses on both sides."""
     left, _, right = text.partition(quote)
@@ -145,7 +174,13 @@ def _disputed_context(text, quote, kind, action=''):
             unit = next((s for s in source_units(quote).values() if locate(action, s)), None)
             if not unit:
                 return True
-            sentence = semantic.norm(unit)
+            # Only a whole, independently selected part can narrow the scope.
+            # A verb cut out of a denied action must not drop its negation.
+            if re.search(r"否认|可能|也许|好像|并非", folded(unit)):
+                return True
+            span = locate(action, unit)
+            scope = span if span in action_parts(unit).values() else unit
+            return bool(re.search(r"[没未不]", folded(scope)))
         return bool(re.search(r"沒有|[我從]沒|[並并從]未|未曾|[並并]非|[我並并從]不|不曾|不是|不想|不會|"
                               r"不打算|否認|可能|也許|也许|好像", sentence))
     return False
@@ -180,11 +215,27 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     trace.update(reading_scope=affect.scope, reading_confidence=affect.confidence)
     corroborated = kind == corroborated_event and kind not in semantic.RISK and affect.confidence > .5
     threshold = .94 if kind in semantic.RISK else .88
-    if affect.scope != "direct" or (affect.confidence < threshold and not corroborated):
+    # An independent care vote confirms who is speaking and for whom. It
+    # does not establish the effect on the relationship, or even that a
+    # deed took place when the reader heard a present expression of care.
+    assess = affect.confidence >= threshold or (corroborated and kind != "care")
+    self_report = continuity.enabled() and (
+        kind in HYPOTHESES or (kind == "care" and corroborated and not assess))
+    # A score below the inference threshold can still nominate words to
+    # verify. This grants neither a psychological assessment nor an event.
+    if affect.scope != "direct" or not (assess or self_report and consent and affect.confidence > .5):
         return reject("uncertain_or_reported")
     quote = _quotation(player.text, affect.quote)
     if not quote:
         return reject("missing_quote")
+    if kind == "care" and continuity.enabled():
+        # A direct expression need not name the speaker. An account of a
+        # completed act needs an attributable subject in the original text.
+        if (not _asserted_span(player.text, player.text.index(quote), player.text.index(quote) + len(quote))
+                or _disputed_context(player.text, quote, kind)
+                or trace.get("care_review") == "already_done" and (
+                    not _self_report(player.text, quote, "") or re.search(r"没|未曾|打算|准备|计划", folded(quote)))):
+            return reject("ambiguous_context")
     conduct = affect.target if corroborated_event == "disclosure" else ""
     check_context = (kind in (*semantic.RISK, "breakup", "apology", "promise", "fulfillment", "disclosure")
                      or kind == "uncertainty" and continuity.enabled())
@@ -205,6 +256,15 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
             return reject("awaiting_outcome")
     if kind == "attraction" and not any(c.isalnum() for c in locate(affect.target, quote)):
         return reject("unverified_affection_target")
+    if self_report:
+        target = locate(affect.target, quote) if kind == "attraction" else ""
+        if decision.contested or not _self_report(player.text, quote, target):
+            return reject("unverified_speaker")
+        if consent and len(quote) <= 96:
+            decision.testimony = quote
+            decision.episode = True
+        if not assess:
+            return reject("testimony_only" if decision.testimony else "uncertain_or_reported")
     if kind in semantic.STORY_EVENTS:
         prior = next((m for m in dates.heard_records(records) if m.value == affect.target), None)
         if not prior or any(m.key == f"d{req.date_number}_{prior.value}" and m.value == kind for m in records):

@@ -7,7 +7,7 @@ from sqlite3 import Connection
 from ..contracts import CATALOG
 from ..memory import MemoryRecord, MemoryStore, Mode
 from ..memory.store import _id, _receipt, _remember, _write
-from .evidence import LABELS, appraise, classify
+from .evidence import HYPOTHESES, LABELS, appraise, classify
 from .models import DEFAULT, Appraisal, Expression, PsychologicalState, PsychologyConfig
 from .update import StateUpdater
 from .snapshots import ProfileSnapshot, materialize
@@ -188,7 +188,7 @@ class Psychology:
     def record(self, db: Connection, profile_id: str, session_id: str, turn_id: str,
                text: str, mode: Mode = "FullSystem", *, story_event=None, topic="", parent=None,
                interpret_text=True, contested=False, linked=False, day=0, event_quote="",
-               retain_statement=False) -> MemoryRecord | None:
+               testimony="") -> MemoryRecord | None:
         """Admit at most one appraisal event per turn, independently of the quoted testimony."""
         if mode not in ("NoMemory", "NaiveMemory", "StructuredMemory", "FullSystem"):
             raise ValueError("unknown_memory_mode")
@@ -198,7 +198,7 @@ class Psychology:
         if persist and _receipt(db, profile_id, "psych", ref):
             return None
         kind = story_event or (classify(text) if interpret_text else None)
-        if kind is None:
+        if kind is None and not testimony:
             return None
         if persist and kind in ("denial", "apology", "clarification", "fulfillment"):
             records = self.store.list(db, profile_id)
@@ -224,23 +224,28 @@ class Psychology:
                 if not issue or issue.value == "clarification":
                     return None
                 self.store.delete(db, profile_id, issue.id)
-        hypothesis = kind in ("uncertainty", "attraction")
+        hypothesis = kind in HYPOTHESES
         lifetime = self.config.time_seconds.hypothesis_lifetime
         quote = (event_quote if linked and kind != "overnight" and len(event_quote) <= 96
                  and event_quote in text else "")
-        if (persist and retain_statement and hypothesis and not contested and quote.strip()
-                and text.count(quote) == 1):
+        if (persist and linked and (hypothesis or kind is None) and not contested
+                and testimony.strip() and len(testimony) <= 96 and text.count(testimony) == 1):
             # We heard the words. Their implications are a separate, expiring
             # hypothesis. Never copy its label, target or scores into evidence.
             statement = MemoryRecord(
                 id=_id(), profile_id=profile_id, session_id=session_id, turn_id=turn_id,
                 kind="relationship", key="testimony", value="statement", linked=True, day=day,
-                event_quote=quote, content="玩家親口說過的感受或想法",
+                event_quote=testimony, content="玩家的第一人稱陳述",
                 created_at=now, updated_at=now, valid_from=now, confidence=1, importance=.7,
                 source_kind="attributed_user_statement", source_ref=turn_id,
             )
             _write(db, statement, "ADD", session_id, turn_id)
+            if kind is None:
+                _remember(db, profile_id, "psych", ref, statement.id)
+                return statement
             parent = statement.id
+        if kind is None:
+            return None
         m = MemoryRecord(
             id=_id(), profile_id=profile_id, session_id=session_id, turn_id=turn_id,
             kind="hypothesis" if hypothesis else "relationship",

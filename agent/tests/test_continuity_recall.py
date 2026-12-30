@@ -113,13 +113,16 @@ def test_two_people_require_alignment_in_spoken_order(monkeypatch):
 def test_full_recall_and_attitude_share_one_review_and_one_veto(monkeypatch):
     text = "黃昏。我今天想早一點走。"
     args = prepare("我平常什么时候出门？今天你想几点走？", text, {"e0": item("黄昏")})
-    for verdict in ("ok", "unsupported", "first_only"):
-        result, (_, view, _), _ = review(monkeypatch, args, dict(verdict=verdict, basis="cited"))
+    for verdict in ("cited", "unsupported"):
+        result, (_, view, _), _ = review(monkeypatch, args, dict(verdict=verdict))
         assert view["speech"] == text and "first" not in view
-        if verdict == "ok":
+        if verdict == "cited":
             assert result[1][0].speech_before == text
         else:
             assert result[1] is None
+    for verdict in ("first_only", "present"):
+        with pytest.raises(ValueError):
+            review(monkeypatch, args, dict(verdict=verdict))
 
 
 def test_statement_is_attributed_testimony_and_never_an_action_receipt(monkeypatch):
@@ -127,18 +130,18 @@ def test_statement_is_attributed_testimony_and_never_an_action_receipt(monkeypat
     with pytest.raises(ValueError, match="unsupported"):
         prepare("我说过什么？", "你說也許要搬家。", {"e0": dict(record, source="")})
     args = prepare("我说过什么？", "你說也許要搬家。", {"e0": record})
-    result, (_, view, prompt), _ = review(monkeypatch, args, dict(verdict="ok", basis="cited"))
+    result, (_, view, prompt), _ = review(monkeypatch, args, dict(verdict="cited"))
     assert "event=statement" in prompt and view["evidence"]["e0"]["玩家原話"] == record["source"]
     assert result[1][0].actions == []
     assertion = prepare("我说过什么？", "我們搬完家了。", {"e0": record})
-    rejected, _, _ = review(monkeypatch, assertion, dict(verdict="unsupported", basis="unfounded"))
+    rejected, _, _ = review(monkeypatch, assertion, dict(verdict="unsupported"))
     assert rejected == ("unsupported", None)
 
 
 def test_spontaneous_wish_does_not_need_to_recite_available_facts(monkeypatch):
     args = prepare("有点累。", "我想再陪你一會。", {"e0": item("木雕")}, refs=[], kind="now")
-    result, (schema, view, _), _ = review(monkeypatch, args, dict(verdict="ok", basis="present"))
-    assert schema is guard.ImmediateReview and view["continuity"] == args[0]["continuity"]
+    result, (schema, view, _), _ = review(monkeypatch, args, dict(verdict="present"))
+    assert schema is guard.PresentReview and view["continuity"] == args[0]["continuity"]
     assert view["available"] and not view["evidence"] and not result[1][0].memory_refs
 
 
@@ -171,7 +174,7 @@ def test_verified_short_answer_and_wish_survive_a_restart(tmp_path, monkeypatch)
 
         async def vote(job):
             responses = dict(PersonalRecords=dict(facts=facts), Observations=dict(affect=None),
-                             ImmediateReview=dict(verdict="ok", basis="present"),
+                             PresentReview=dict(verdict="present"),
                              ContextualReview=dict(verdict="ok", basis="cited", owners=["玩家本人"],
                                                    supplied_by_question=True, qualifiers_intact=True))
             return json.dumps(responses[job["response_format"]["json_schema"]["name"]])

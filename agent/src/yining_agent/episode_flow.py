@@ -57,7 +57,8 @@ def snapshot(dialogue, req, trace):
         if consent and text:
             book.event_history = event_scope.snapshot(db, req, book)
         expiry = None if blind else core.store.last_expiry(db, req.profile_id)
-        threads = character_state.interests(db, req, book, expiry) if continuous and consent else []
+        threads, mentioned = (character_state.delivered_context(db, req, book, expiry)
+                              if continuous and consent else ([], {}))
         previous, avoid = working.phrasing(db, req, expiry) if consent else ([], [])
         motifs = (portrayal.recent_motifs(db, req.profile_id, ACTIVE.get()[0].revision, expiry)
                   if consent and text and not continuous else [])
@@ -87,8 +88,9 @@ def snapshot(dialogue, req, trace):
         continuity["feedback"] = history.get("feedback", {})
         continuity["next_step"] = agenda.next_step(book, state, continuity, history, consent)
     if continuous:
-        continuity.update(character_state.project(book, threads, continuity, scene, text, history["recent"]))
+        continuity.update(character_state.project(book, threads, continuity, scene, text, history["recent"], mentioned))
         trace["open_interests"] = len(threads)
+        trace["live_concerns"] = len(continuity["stance"].get("concerns", ()))
     if "feedback" in continuity:
         trace["initiative_cues"] = {kind: len(keys) for kind, keys in continuity["attention"].items()}
     packet = dict(scene=scene, player_profile=profile, state=layers(state), continuity=continuity, evidence=book.evidence,
@@ -192,6 +194,8 @@ async def perform(provider, packet, trace, review):
         system = episodes.INITIATIVE
         if "threads" in packet["continuity"]:
             system += character_state.INITIATIVE
+            if packet["continuity"]["stance"].get("concerns"):
+                system += character_state.STANCE
         view["initiative"] = packet["initiative"]
     # A revised performance has a fixed contract. Missing operation fields
     # must never be guessed locally, including after a successful write.

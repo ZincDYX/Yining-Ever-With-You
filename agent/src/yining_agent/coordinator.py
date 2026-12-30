@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from .contracts import CATALOG, RULES, ActionResult, Receipt, TurnPlan, TurnRequest
 from .psychology.policy import relationship_delivery
+from .psychology.evidence import HYPOTHESES
 from .memory import MemoryStore, journal, parse_statement
 from .planning import MISSING, grounded, present, say, validate
 from .psychology import Psychology, classify
@@ -150,20 +151,28 @@ class Coordinator:
             topic = "d" + str(req.date_number) + "_" + prior.value
             if any(m.key == topic and m.value == event for m in self.store.list(db, req.profile_id)):
                 event = None
+        testimony = ""
+        if (decision and self.provider.notes and continuity.enabled()
+                and req.input.source in ("text", "asr")):
+            # An independently reviewed episode may attach the same words to
+            # its event. The live reader can also attest the words alone.
+            testimony = decision.testimony or (decision.event_quote if event in HYPOTHESES else "")
         details = dict(story_event=event, topic=topic,
                        parent=prior.id if event and prior else decision.parent if decision else None,
                        linked=bool(decision and decision.episode), day=req.date_number,
                        event_quote=decision.event_quote if decision and self.provider.notes else "",
-                       retain_statement=continuity.enabled() and req.input.source in ("text", "asr"),
+                       testimony=testimony,
                        interpret_text=decision is None, contested=bool(decision and decision.contested))
         admitted = None
         if self.mode == "FullSystem":
             # The event and its appraisal are one change. Publishing an intermediate
             # snapshot here would force a full replay as soon as the appraisal lands.
-            if event or decision is None:
+            if event or testimony or decision is None:
                 admitted = self.psy.record(*args, **details)
             if decision:
-                decision.event_recorded = admitted is not None
+                decision.event_recorded = bool(admitted and not admitted.is_statement)
+                decision.testimony_recorded = bool(admitted and (admitted.is_statement or
+                    testimony and admitted.kind == "hypothesis" and admitted.related_event_ids))
                 decision.reflection_recorded = bool(
                     decision.mind and reflection(db, self.store, req, decision, self.provider.notes)
                 )

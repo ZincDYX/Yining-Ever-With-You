@@ -69,10 +69,16 @@ class StateUpdater:
             return self._next(state, state.updated_at, relation, dict(state.affect), event.event_id)
         if event.kind == "overnight":
             # One explicit chapter transition, independent of the real time spent offline.
-            if state.model_affect:
+            if state.model_affect and not event.overnight_rest:
                 return self._next(state, state.updated_at, relation, dict(state.affect), event.event_id)
             k = DATES.recovery * (1 - state.persistence)
             affect = {name: v + k * (self.config.affect[name] - v) for name, v in state.affect.items()}
+            if state.model_affect:
+                # One night's relief is not new evidence about a partner. Keep
+                # trust, concerns and unfinished events. Even an initial maximum
+                # persistence can soften by the following visit.
+                rested = self._next(state, state.updated_at, relation, affect, event.event_id)
+                return rested.model_copy(update={"persistence": state.persistence * (1 - DATES.recovery)})
             for name in ("cognitive_jealousy", "emotional_jealousy"):
                 relation[name] += k * .5 * (self.config.relationship[name] - relation[name])
             if not state.model_affect and relation["trust"] <= DATES.edge:

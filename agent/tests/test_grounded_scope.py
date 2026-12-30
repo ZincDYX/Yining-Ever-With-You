@@ -1,5 +1,6 @@
 """Scope review never supplies a new value or a person absent from the source."""
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -128,3 +129,96 @@ def test_proof_only_applies_to_the_exact_approved_claim():
 def test_normal_statement_does_not_add_a_model_request(monkeypatch):
     item, calls = read(monkeypatch, "我擅长装帧。", "我", None)
     assert item.subject == "我" and not calls
+
+
+@pytest.mark.parametrize("lead,owner,link", [
+    ("每到傍晚我都去河边观鸟", "我", ""),
+    ("放假时，在公园我同學常常观鸟", "我同學", "在公园我同學常常观鸟"),
+    ("每个周末，阿琪都会去观鸟", "阿琪", ""),
+])
+def test_fronted_context_still_needs_a_matching_independent_owner(monkeypatch, lead, owner, link):
+    quote = "尤其喜欢看翠鸟"
+    text = lead + "，" + quote + "。"
+    item = Fact(quote=quote, subject=owner, attribute="喜爱的鸟类", value="翠鸟", antecedent=link)
+    req = SimpleNamespace(input=SimpleNamespace(text=text, source="text", confidence=None))
+    assert fact_results(req, [item], None, True) == (None,)
+
+    async def review(model, prompt, view, *args, **kwargs):
+        claim, = view["claims"]
+        assert "subject" not in claim and claim["antecedent"] == lead.split("，")[-1]
+        vote = scope.Holder(index=0, owner=owner.replace("學", "学"), single_person=True,
+                            independent_assertion=True)
+        return scope.Holders(readings=[vote]).model_dump_json()
+
+    monkeypatch.setattr(scope, "request", review)
+    rows, grants = asyncio.run(scope.attest(None, text, [item.model_dump()], {}, accounts=True))
+    checked = [Fact(**row) for row in rows]
+    result, = fact_results(req, checked, None, True, grants=grants)
+    assert (result.subject, result.literal) == (owner, "翠鸟")
+    assert fact_results(req, checked, None, False, grants=grants) == (None,)
+
+
+@pytest.mark.parametrize("lead", [
+    "昨天我姐姐在练习", "昨天我与朋友在练习", "昨天小安和我在练习", "小安昨天问我",
+    "我同桌说，周一我在练习", "如果周一我在练习", "周一我在练习，她也来了",
+    "周一我在练习，周二我也练习", "他说过：周一我在练习", "周一我在练习；后来休息",
+])
+def test_background_or_object_is_not_a_license_to_pick_a_person(lead):
+    detail = Fact(quote="最爱唱民谣", subject="我", attribute="曲风", value="民谣")
+    assert not scope.continuation(detail, lead + "，" + detail.quote)
+
+
+def test_report_with_a_valid_explicit_link_still_requires_approval_of_the_whole_account(monkeypatch):
+    lead, detail = "旅行时我赶错了车", "坐到了外地"
+    text = lead + "，" + detail + "。"
+    event = Fact(domain="experience", subject="我", attribute="乘车经历", quote=detail,
+                 value="坐到了外地", antecedent=lead)
+    req = SimpleNamespace(input=SimpleNamespace(text=text, source="text", confidence=None))
+    assert not scope.personal_account(event.model_copy(update={"antecedent": "我赶错了车"}), text)
+    assert fact_results(req, [event], None, True) == (None,)
+
+    async def review(model, prompt, view, *args, **kwargs):
+        assert prompt == scope.ACCOUNT and view["claims"][0]["quote"] == text
+        vote = scope.Holder(index=0, owner="我", single_person=True, independent_assertion=True)
+        return scope.Holders(readings=[vote]).model_dump_json()
+
+    monkeypatch.setattr(scope, "request", review)
+    rows, grants = asyncio.run(scope.attest(None, text, [event.model_dump()], {}, accounts=True))
+    verified = Fact(**rows[0])
+    assert fact_results(req, [verified], None, True) == (None,)
+    result, = fact_results(req, [verified], None, True, grants=grants)
+    assert result.excerpt == text
+
+
+def test_habit_and_subjectless_detail_survive_restart_as_distinct_properties(monkeypatch, tmp_path):
+    from test_episodes import app, ask, command, memories
+    from test_grounded import turn
+
+    monkeypatch.setenv("YINING_AGENT_RUNTIME", "continuity")
+    monkeypatch.setenv("YINING_STREAM_REVIEWS", "0")
+    db = tmp_path / "visit.db"
+    common = dict(subject="我", kind="property", operation="add")
+    facts = [dict(common, quote="u0", antecedent="", attribute="清晨活动", value="晨跑"),
+             dict(common, quote="u1", antecedent="u0", attribute="晨跑偏好路线", value="湖边小路")]
+
+    async def generate(job):
+        assert job["response_format"]["json_schema"]["name"] == "ContinuousTurn"
+        yield json.dumps({"line": turn("那我得把鬧鐘調早點。")["line"]})
+
+    async def vote(job):
+        responses = dict(PersonalRecords=dict(facts=facts), Observations=dict(affect=None),
+                         PresentReview=dict(verdict="present"),
+                         Holders=dict(readings=[dict(index=1, owner="我", single_person=True,
+                                                     independent_assertion=True)]))
+        return json.dumps(responses[job["response_format"]["json_schema"]["name"]])
+
+    with app(db) as (client, model):
+        model.live_format, model.events, model._complete = "json_schema", generate, vote
+        trace, _, _ = ask(client, model, "每天清晨我都去晨跑，最喜欢走湖边小路。", receipt=True)
+        assert trace["claims"] == ["confirmed", "confirmed"]
+        assert trace["input_receipt"]["written"] == 2
+        command(client, 1, "end")
+    with app(db, day=2) as (client, _):
+        notes = [m for m in memories(client) if m["kind"] == "note"]
+        assert {(m["binding"]["subject"], m["binding"]["literal"]) for m in notes} == {
+            ("我", "晨跑"), ("我", "湖边小路")}

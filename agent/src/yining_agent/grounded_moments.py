@@ -10,6 +10,22 @@ from .memory.subjects import possessive
 
 
 _SENTENCE = re.compile(r"[^。！？.!?\n]+[。！？.!?]?")
+_TRANSITION = re.compile(r"但是|而是|反而|随后|隨後|然后|然後|接着|接著|却|卻|但|就|便")
+
+
+def action_parts(unit: str) -> dict[str, str]:
+    """Offer verbatim alternatives for a mixed-polarity clause, never select one.
+
+    A connector can also occur inside a word. An incomplete fragment or a
+    change of subject must be rejected by the independent reader. Keep the
+    original unit intact on ambiguous segmentation.
+    """
+    if not re.search(r"[没沒未不]", unit):
+        return {}
+    parts = _TRANSITION.split(unit)
+    if len(parts) != 2 or any(len(p.strip()) < 2 for p in parts):
+        return {}
+    return dict(first=parts[0], second=parts[1])
 
 
 def statements(text: str) -> dict[str, str]:
