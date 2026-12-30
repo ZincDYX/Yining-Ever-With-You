@@ -44,6 +44,56 @@ def test_vote_preserves_distinct_authority_and_vetoes():
             schema.model_validate(vote)
 
 
+def test_retry_retains_sources_and_removes_delivery_examples():
+    actor = dict(player="還會想一起去嗎？", memory={"e1": {"event": "statement"}},
+                 portrayal={"avoid_phrasing": ["舊台詞"]}, character=dict(life={}, voice={}, delivery={}),
+                 continuity={"stance": {}}, history_index={"last_turn": {"handles": ["e1"]}})
+    retry = grounded.delivery_retry(actor, "wrong_owner")
+    assert retry["memory"] == actor["memory"] and retry["history_index"] == actor["history_index"]
+    assert retry["continuity"] == actor["continuity"] and retry["character"] == {"life": {}}
+    assert "portrayal" not in retry and "delivery" in actor["character"]
+    assert list(retry)[-1] == "player" and retry["issue"] == "wrong_owner"
+
+
+@pytest.mark.parametrize("transport", ["stream", "failure", "buffered"])
+def test_remote_preview_starts_with_actor_but_readers_survive_missing_first_byte(transport):
+    from test_continuity_runtime import attribute
+
+    with app() as (client, model):
+        model.loopback = False
+        client.headers["X-Yining-Reaction"] = "1"
+        preview = client.app.state.core.preview = Preview()
+        with performance(model, "哇，你也會呀。", facts=[attribute("篆刻")]) as calls:
+            initial, complete = model.events, model._complete
+            started = asyncio.Event()
+
+            async def auxiliary(job):
+                if job["response_format"]["json_schema"]["name"] in ("PersonalRecords", "Observations"):
+                    started.set()
+                return await complete(job)
+
+            async def speaker(job):
+                await asyncio.sleep(0)
+                assert not started.is_set()
+                if transport == "failure":
+                    raise ValueError("invalid_judgment")
+                if transport == "stream":
+                    yield " "
+                await asyncio.wait_for(started.wait(), 2)
+                async for chunk in initial(job):
+                    yield chunk
+
+            model.events, model._complete = speaker, auxiliary
+            trace, _, _ = ask(client, model, "我的專長是篆刻。")
+        assert started.is_set() and trace["reader_schedule"] == "actor_first"
+        assert trace["input_receipt"]["written"] == 1
+        if transport == "failure":
+            assert trace["input_without_draft"] and not preview.commits
+        else:
+            assert not trace["error"] and len(preview.commits) == 1
+            assert trace["draft_vote_start_ms"] <= trace["oral_review_ms"] <= trace["oral_release_ms"]
+
+
 @pytest.mark.parametrize("tail", ["valid", "duplicate", "invalid", "same_render", "new_voice"])
 def test_repair_review_and_preview_overlap_but_cannot_publish_a_partial_stream(tail):
     first = "我想考慮一下。"

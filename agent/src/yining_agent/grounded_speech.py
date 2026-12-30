@@ -56,10 +56,25 @@ def _owners(holders, before, after):
         yield _spoken_owner(last)
 
 
-def _covered(speech, expected, holders, values):
+def _counterpart(expected, holders, question):
+    """Only defer a pronoun when the player named one unambiguous relative."""
+    others = {owner for _, owner in expected} - {"我"}
+    if not question or len(others) != 1 or not any(owner == "我" for _, owner in expected):
+        return None
+    name, = others
+    if not family_role(name):
+        return None
+    mentions = list(holders.finditer(question))
+    titles = [_owner(m["name"] or m["role"]) for m in mentions if m["name"] or m["role"]]
+    if titles == [name] and any(m["person"] == "我" for m in mentions):
+        return ("他" if name[0] in "爸哥弟" else "她"), name
+
+
+def _covered(speech, expected, holders, values, counterpart=None):
     """A single owner may be implicit. Multiple owners each require a local mention."""
     multiple = len({owner for _, owner in expected}) > 1
     found = set()
+    unresolved = False
     for clause in re.split(r"[，,。！？!?；;]", speech):
         start = 0
         for match in values.finditer(clause):
@@ -69,13 +84,20 @@ def _covered(speech, expected, holders, values):
             for owner in _owners(holders, before, clause[start:]):
                 if owner == "@other" and not multiple and (value, "我") not in expected:
                     continue
+                if (owner == "@other" and counterpart and before.startswith(counterpart[0])
+                        and not before.startswith(counterpart[0] + "们")
+                        and (value, counterpart[1]) in expected and (value, "我") not in expected):
+                    # Leave it uncovered. Only an independent vote on every
+                    # mention in speech order can resolve this pronoun.
+                    unresolved = True
+                    continue
                 found.add((value, owner))
     if not found <= expected:
         raise ValueError("wrong_owner")
-    return not multiple or found == expected
+    return not multiple or (not unresolved and found == expected)
 
 
-def _prefix(text, items, evidence, *, trim, defer):
+def _prefix(text, items, evidence, *, trim, defer, question):
     """Drop a trailing anecdote only after every selected value is present.
 
     No invented connectors or phrase substitution. The exact retained text
@@ -94,7 +116,8 @@ def _prefix(text, items, evidence, *, trim, defer):
         if all(value in words for value in literals) and _covered(words, expected, holders, values):
             return lead, ()
     words = folded(text)
-    if _covered(words, expected, holders, values):
+    counterpart = _counterpart(expected, holders, question) if defer else None
+    if _covered(words, expected, holders, values, counterpart):
         return text, ()
     # Explicit contradictions already failed in _covered. A missing grammatical
     # subject may be recoverable from the question, but only for distinct values.
@@ -113,9 +136,32 @@ class ContextValue:
     supplied: str
     spoken: str
 
+    @property
+    def reconstructed(self):
+        return self.supplied + self.spoken
+
+
+class LocationAnswer(ContextValue):
+    """The player supplies the trailing activity in a where-question."""
+
+    @property
+    def reconstructed(self):
+        return self.spoken + self.supplied
+
+
+def _unique_answer(ref, answer, speech, evidence):
+    if answer not in speech or speech.find(answer) != speech.rfind(answer):
+        return False
+    for key, other in evidence.items():
+        if key != ref and other.get("attribute") and other.get("value"):
+            literal = folded(other["value"])
+            if answer in literal or literal in answer:
+                return False
+    return True
+
 
 def _context_value(ref, item, question, speech, evidence):
-    """Join a literal question prefix and a unique spoken suffix without gaps.
+    """Join one question predicate and one unique answer without gaps.
 
     This cannot tell if the prefix is a predicate. The independent reviewer
     must establish that before the original (unmodified) speech can play.
@@ -133,11 +179,24 @@ def _context_value(ref, item, question, speech, evidence):
                 continue
             if folded(raw[:cut]) != prefix or folded(raw[cut:]) != suffix:
                 continue
-            if (speech.find(suffix) != speech.rfind(suffix) or any(
-                    key != ref and other.get("attribute") and suffix in folded(other.get("value") or "")
-                    for key, other in evidence.items())):
-                break
+            if not _unique_answer(ref, suffix, speech, evidence):
+                raise ValueError("missing")
             return ContextValue(ref, raw[:cut], raw[cut:])
+        # Chinese locatives can precede the activity. Only allow a complete
+        # predicate directly after a location question, never an arbitrary
+        # trailing detail that also occurs somewhere in the question.
+        for cut in range(len(value) - 2, 1, -1):
+            place, activity = value[:cut], value[cut:]
+            if not place.isalpha() or not activity.isalpha() or place not in speech:
+                continue
+            if any(char.isnumeric() or char in "两半年月日周天时分秒每曾已刚没不" for char in activity):
+                continue
+            if not re.search(r"(?:哪[里儿边]|什么地方)(?:去|来)?" + re.escape(activity)
+                             + r"(?=$|[，,。？?！!；;呢呀啊])", question):
+                continue
+            if (folded(raw[:cut]) == place and folded(raw[cut:]) == activity
+                    and _unique_answer(ref, place, speech, evidence)):
+                return LocationAnswer(ref, raw[cut:], raw[:cut])
     raise ValueError("missing")
 
 
@@ -180,7 +239,8 @@ def assess(line, evidence, *, defer=True, trim=True, question=""):
         contextual.sort(key=lambda item: reply.index(folded(item.spoken)))
     # A relationship or observation may still need the rest of the reply.
     speech, missing = _prefix(line.speech, list(properties.values()), evidence,
-                              trim=trim and not contextual and len(properties) == len(items), defer=defer)
+                              trim=trim and not contextual and len(properties) == len(items), defer=defer,
+                              question=folded(question))
     line = line.model_copy(update={"speech": speech}) if speech != line.speech else line
     refs = {folded(item["value"]): key for key, item in properties.items()}
     omitted = tuple(refs[value] for value in missing) or tuple(v.ref for v in contextual)

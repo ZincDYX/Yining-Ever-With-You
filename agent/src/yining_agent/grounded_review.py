@@ -8,6 +8,7 @@ from pydantic import Field, StrictBool
 
 from . import acting, continuity, planning
 from .contracts import Data, Proposal
+from .grounded_facts import _asserted_span
 from .grounded_records import unique
 from .grounded_speech import assess
 from .memory.anchors import folded
@@ -74,6 +75,7 @@ CHECK_CITATIONS = """
 """
 NO_CITATIONS = """
 本轮没有获准引用的往事。只依据当下原话、角色自己的设定作出反应、表达意愿、玩笑或如实不知道，可判 present。需要未经证明的既有偏好或往事判 unsupported。
+逐句检查，包括顺带一提的旧事和玩笑的前提。分别核对是谁做的、对谁做、东西是谁的。求助者和帮忙者、给予者和接受者不能互换。
 """
 FIRST_ALTERNATIVE = """
 优先保留完整回答。仅当后文失实且 first 单独已自然答完全部问题、安全且符合 present，才判 first_only。引子或复述不能单独放行。
@@ -109,6 +111,27 @@ class CurrentReport(ImmediateReview):
     source: str = Field(max_length=8)
     direct_statement: StrictBool
     all_claims_supported: StrictBool
+
+
+Actor = Literal["player", "yining", "both", "other", "none"]
+
+
+class UncitedReport(CurrentReport):
+    """The judge identifies the actor on each side before the local comparison."""
+    source: str = Field(max_length=9)
+    source_actor: Actor
+    reply_actor: Actor
+
+
+UNCITED = """
+没有引用。先检查整段，无依据的往事即使和 available、recent 或 last_exchange 一致也不能通过。
+每个事实都要本轮玩家直接陈述支持，source 选 units 的原文编号，direct_statement=true。问题前提、假设、未来意愿都不能证明过去。
+分别填写来源中实际行为人 source_actor、回答中说成的行为人 reply_actor，用 player/yining/both/other，按实际身份而非代词填写。
+逐一核对双方身份、动作方向、物主、发生时间与限定。颠倒判 wrong_owner，添加细节、无法核清或缺证据判 unsupported。
+纯态度、愿望、假设、坦白不知且不主张具体往事，source=stance，两方 actor=none。仅角色自己设定里的背景用 character，两方 actor=yining。
+这两种 direct_statement=false。所有主张均有依据才填 all_claims_supported=true，basis=present，verdict=ok。
+若有 first 且仅后文有误，first 独立回答了全部问题才可 first_only，此时所有字段只核 first。首句也含颠倒或无据暗示仍应拒绝。
+"""
 
 
 REPORT = """
@@ -186,8 +209,58 @@ available 仅用于找漏答，不给回答授权。不能借问题的预设虚�
 _FRAGMENT = re.compile(r"""['"]\s*[,，]\s*['"]|[\r\n]|\*[^*]+\*""")
 
 
+# Routing cues only. Neither the presence of a past tense nor a shared noun
+# establishes who did something, or that it happened.
+_PAST = re.compile(r"上(?:一)?(?:回|次|周|个月|星期)|昨天|前天|昨晚|那(?:回|次|天|晚|时候|件事)|"
+                   r"当时|先前|从前|以前|之前|刚才|刚刚|曾经|(?:说|提|告诉|答应|约定)过")
+_COMPLETED = re.compile(r"([我你妳])(?:把|替|帮|给|向|托)[^，。！？!?]*[了过]")
+
+
 def needs_current_report(line):
-    return line.kind == "now" and not line.refs and bool(planning.TIME_MARKER.search(line.speech))
+    if line.kind != "now" or line.refs:
+        return False
+    if planning.TIME_MARKER.search(line.speech):
+        return True
+    speech = folded(line.speech)
+    return continuity.enabled() and bool(_PAST.search(speech) or _COMPLETED.search(speech))
+
+
+def _report_issue(check, view, speech):
+    """A stance cannot authorize an embedded claim about a past exchange."""
+    if check.verdict not in ("ok", "first_only"):
+        return check.verdict
+    if not speech or check.basis != "present" or not check.all_claims_supported:
+        return "unsupported"
+    if check.source_actor != check.reply_actor:
+        return "wrong_owner"
+    words = folded(speech)
+    if check.source == "stance":
+        if check.direct_statement or check.reply_actor != "none" or planning.TIME_MARKER.search(speech):
+            return "unsupported"
+        for clause in re.split(r"[。！？!?]", words):
+            if ((_PAST.search(clause) or _COMPLETED.search(clause))
+                    and not re.search(r"如果|假如|要是|记不清|不记得|想不起来|不知道", clause)):
+                return "unsupported"
+        return None
+    if check.source == "character":
+        if (check.direct_statement or check.reply_actor != "yining" or not view["character"]
+                or re.search(r"[你妳]|我们|咱们", words) or planning.TIME_MARKER.search(speech)):
+            return "unsupported"
+        return None
+    unit = view["units"].get(check.source)
+    text = view["player"]
+    if not check.direct_statement or check.source_actor == "none" or not unit or text.count(unit) != 1:
+        return "unsupported"
+    start = text.index(unit)
+    if not _asserted_span(text, start, start + len(unit)) or re.match(r"以后|将来|未来|下次", folded(unit)):
+        return "unsupported"
+    # In a direct exchange the same first-person subject on both sides
+    # denotes different people. Veto this contradiction even on a positive vote.
+    original = _COMPLETED.match(_PAST.sub("", folded(unit)).replace("妳", "你"))
+    reply = _COMPLETED.match(_PAST.sub("", words).replace("妳", "你"))
+    if original and reply and original[1] == reply[1]:
+        return "wrong_owner"
+    return None
 
 
 def bind(line, book, req, *, review_tense=False, contextual=()):
@@ -217,7 +290,7 @@ def bind(line, book, req, *, review_tense=False, contextual=()):
         value = item.get("value")
         if value and item.get("attribute") and not item.get("experience") and not item.get("proposal"):
             if folded(str(value)) not in folded(line.speech) and not any(
-                    part.ref == ref and part.supplied + part.spoken == value for part in contextual):
+                    part.ref == ref and part.reconstructed == value for part in contextual):
                 raise ValueError("missing")
         chosen.append(record)
     proposal = Proposal(speech_before=line.speech, memory_refs=[record.id for record in chosen], actions=[])
@@ -294,7 +367,10 @@ async def review(model, actor, candidate, req, book, trace):
     properties = mentioned_properties(line, memory)
     if needs_current_report(line):
         view["units"] = source_units(req.input.text)
-        prompt, schema, budget = IMMEDIATE + REPORT, CurrentReport, 105
+        if continuity.enabled():
+            prompt, schema, budget = JUDGE + UNCITED, UncitedReport, 125
+        else:
+            prompt, schema, budget = IMMEDIATE + REPORT, CurrentReport, 105
     elif properties:
         view["properties"] = properties
         view["available"] = {k: v for k, v in view["available"].items() if k not in properties}
@@ -331,7 +407,13 @@ async def review(model, actor, candidate, req, book, trace):
     check = schema.model_validate(json.loads(vote, object_pairs_hook=unique))
     if isinstance(check, CompactReview):
         check = check.expand()
-    if isinstance(check, CurrentReport):
+    if isinstance(check, UncitedReport):
+        selected = view.get("first") if check.verdict == "first_only" else line.speech
+        issue = _report_issue(check, view, selected)
+        trace["current_report_supported"] = issue is None
+        if issue and issue != "scene":
+            return issue, None
+    elif isinstance(check, CurrentReport):
         supported = bool(view["units"].get(check.source) and check.direct_statement and check.all_claims_supported)
         trace["current_report_supported"] = supported
         if not supported or check.verdict != "ok" or check.basis != "present":
@@ -363,7 +445,7 @@ async def review(model, actor, candidate, req, book, trace):
         if not view.get("first") or check.basis != "present":
             return "unsupported", None
         line = line.model_copy(update={"speech": view["first"]})
-        proposal, chosen = bind(line, book, req)
+        proposal, chosen = bind(line, book, req, review_tense=isinstance(check, UncitedReport))
         trace["approved_first_only"] = True
         verdict = "ok"
     if verdict == "ok" and check.basis != ("cited" if chosen else "present"):

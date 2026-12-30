@@ -35,7 +35,7 @@
 以下离线测试使用临时 SQLite、真实 API、模拟模型和无声语音替身。它们能检查数据、时序和回执，不能判断台词是否动人。
 
 ```powershell
-.venv/Scripts/python.exe -m pytest -q agent/tests/test_continuity_runtime.py agent/tests/test_continuity_statements.py agent/tests/test_continuity_recall.py agent/tests/test_continuity_choices.py agent/tests/test_continuity_delivery.py agent/tests/test_grounded_scope.py
+.venv/Scripts/python.exe -m pytest -q agent/tests/test_continuity_runtime.py agent/tests/test_continuity_statements.py agent/tests/test_continuity_recall.py agent/tests/test_continuity_choices.py agent/tests/test_continuity_delivery.py agent/tests/test_continuity_ellipsis.py agent/tests/test_continuity_uncited.py agent/tests/test_grounded_scope.py
 .venv/Scripts/python.exe -m pytest -q -s agent/tests/test_continuity_runtime.py -k one_worker_queue
 .venv/Scripts/python.exe -m pytest -q evaluation/scripts/test_continuity_report.py
 ```
@@ -60,10 +60,16 @@ foreach ($arm in "print-A","print-B","permission-A","permission-B") {
 
 ## 如何读延迟
 
-支持提前播放的客户端使用本机回环模型时，先让生成与核验取得推理资源，再做个人资料和心理读取。远端默认并行。两种路径都可以先在本地预合成，只有完整输出与独立核验一致、引用仍有效时才能放行。单槽模拟给两次后台读取各加 80 毫秒，检查核验是否被它们阻塞。回环地址只是单槽服务的近似判断，多并发本地服务可能因此推迟记忆处理。
+支持提前播放的客户端使用本机回环模型时，先让生成与核验取得推理资源，再做个人资料和心理读取。远端使用语音预合成与实时预览时，先把生成请求发给模型，首个非空响应片段到达或等待满 650 毫秒后，立即并行读取资料和心理。650 毫秒限制的是后台任务的推迟时间，不会推迟前台台词。即使生成在首个片段之前失败，也会唤醒读取任务，在剩余预算内等待核对玩家输入。没有实时预览时仍然直接并行。回环地址只是单槽服务的近似判断，多并发本地服务可能因此推迟记忆处理。
+
+没有引用的 `now` 台词如果包含过去的时间线索或双方已经完成的动作，使用同一次独立核验来检查来源与回答中的行为人。来源必须能回到本轮的明确陈述，或符合受限的角色背景、纯态度等条件。核验可以只接受能独立答完问题的完整首句。没有明确标记的隐含往事仍可能误判。若需要重新拟答，保留获准使用的记忆、人称和时间范围，去掉表演范例，明确指出缺答、归属或依据问题，重新独立核验。
+
+地点问题有时在问句末尾就说出了活动，回答只需说出地点。此时允许把独一的口述地点和问题中的谓语按原顺序拼回同一条资料，仍需核验主体及限定条件。多人偏好同时出现时，只有问题明确点名且能唯一确定的亲属才允许以代词送交逐项核验。不能借另一条资料补全一个人的答案。
 
 普通口语核验用一个判定字段同时表示是否放行和证据类型。涉及归属、补引用、时态和省略时保留详细核验。若需要唯一一次重拟，新的台词字段结束后即可并行核验与预合成。原票不能沿用，只有内容和语音参数都一致时才能复用合成。尾部格式错误、字段前后不一致或证据失效时不放行。
 
 服务端的 `oral_draft_ms`、`voice_requested_ms`、`oral_review_ms`、`oral_release_ms` 从对话生成开始计时，分别表示首稿、请求预合成、完成核验、放行。重拟另记 `repair_first_content_ms`、`repair_draft_ms`、`repair_envelope_ms`，此时首稿到最终核验之间还包含重拟耗时。整轮 `elapsed_ms` 还包括检索和状态提交。放行时间和播放器启动时间都不能证明有声音。
+
+`draft_vote_start_ms` 和 `repair_vote_start_ms` 记录首稿和重拟通过本地准备后开始独立核验的时间。`draft_rejection_stage` 和 `repair_rejection_stage` 在送审前失败时为 `local`，进入独立核验后未通过时为 `review`。后者还包含应用对模型判定的复核。结合 `speech_issue`、`final_speech_issue` 和 `model_calls` 区分两次失败，不应单凭 `review_unsupported` 判断中转服务质量。只记录阶段与原因，未放行的原始台词不进长期记忆。
 
 对已有的 Unity 语音探针目录运行 `.venv/Scripts/python.exe evaluation/scripts/continuity_report.py <目录>`。每份目录包含 `dayN.log` 和可选的 `dayN.json`。报告按天核对完整退出，分开统计从 Unity 提交到首个有效 PCM、音源信号或仅有播放器启动的耗时。中位数和 P90 只用有观测的样本，两秒覆盖率分母包含同一测量方式下未回复的有效提交。中断和未闭合的天另列。字幕对照没有首声数据，PCM 探针也无法测量物理扬声器延迟。
