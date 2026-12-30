@@ -1,4 +1,5 @@
 """Cross-boundary tests for the personal reader, correction and speech review."""
+import asyncio
 import json
 
 import pytest
@@ -136,3 +137,55 @@ def test_pointer_repair_requires_a_supplied_owner_and_a_singular_continuation(pl
     packet = dict(player=player, units=grounded.source_units(player))
     assert grounded_records.candidate(row, packet)["antecedent"] == expected
     assert grounded_records.candidate(dict(row, subject="我同学"), packet)["antecedent"] == ""
+
+
+def test_first_sentence_needs_separate_approval_and_cannot_leak_an_anecdote():
+    with app() as (client, model):
+        logs = script(model, [turn("好啊。上周你摔了一跤。")], ["first_only"])
+        trace, frames, _ = ask(client, model, "一起散步吗？")
+        assert trace["approved_first_only"] and not trace["repairs"]
+        assert dict(logs)["Review"]["first"] == frames[-1]["speech_before"] == "好啊。"
+
+
+def test_actor_alone_cannot_send_a_conversation_to_the_action_planner():
+    with app() as (client, model):
+        script(model, [turn("", kind="scene"), turn("我也想去耶。")], ["ok"])
+        complete = model._complete
+
+        async def route(job):
+            if job["response_format"]["json_schema"]["name"] == "SceneRequest":
+                return '{"in_room":false}'
+            return await complete(job)
+
+        model._complete = route
+        trace, frames, _ = ask(client, model, "找天去海边好吗？")
+        assert trace["scene_requested"] is False and trace["review_path"] == "grounded"
+        assert frames[-1]["speech_before"] == "我也想去耶。"
+
+
+def test_replacement_and_review_keep_history_but_observers_see_only_player():
+    with app() as (client, model):
+        script(model, [turn("可以。")], ["ok"])
+        ask(client, model, "陪我到阳台坐坐？")
+        logs = script(model, [turn("我還有別的事。"), turn("想多陪你一會。")], ["unsupported", "ok"])
+        trace, _, _ = ask(client, model, "那现在呢？")
+        rows = dict(logs)
+        assert trace["repairs"] == 1 and rows["Turn"]["recent"]
+        assert rows["Review"]["recent"] == rows["Line"]["recent"] == rows["Turn"]["recent"]
+        assert "rejected_speech" not in rows["Line"]
+        assert rows["PersonalRecords"]["recent_player"] == ["陪我到阳台坐坐？"]
+        assert rows["Observations"]["recent_player"] == rows["PersonalRecords"]["recent_player"]
+
+
+@pytest.mark.parametrize("owner,allowed", [("我表弟", True), ("我", False), ("小杰", False), ("", False)])
+def test_independent_owner_must_be_a_literal_in_the_selected_antecedent(monkeypatch, owner, allowed):
+    packet = dict(player="我表弟在厨房，他喜欢酸梅汤。", units={"u0": "我表弟在厨房", "u1": "他喜欢酸梅汤"})
+    fact = dict(quote="u1", subject="他", antecedent="u0", domain="drink",
+                attribute="飲品偏好", operation="add", previous="", value="酸梅汤")
+
+    async def check(*args, **kwargs):
+        return json.dumps({"owners": [owner]})
+
+    monkeypatch.setattr(grounded_records, "request", check)
+    [result] = asyncio.run(grounded_records.resolve_people(None, packet, [fact], {}))
+    assert result["subject"] == (owner if allowed else "他")

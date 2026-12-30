@@ -222,11 +222,46 @@ def test_link_requires_independent_resolution_even_with_valid_parent_id(
 
     async def check(model, prompt, view, *args, **kwargs):
         assert set(view["candidates"]) == {"e0", "e1"}
-        assert "link" not in view and view["candidates"]["e1"]["source"] == "展览"
-        return grounded_records.LinkEvidence(parent=selection, supported=True).model_dump_json()
+        assert "link" not in view and "event" not in view and view["candidates"]["e1"]["source"] == "展览"
+        return grounded_records.LinkEvidence(act=event, parent=selection, supported=True).model_dump_json()
 
     monkeypatch.setattr(grounded_records, "request", check)
     trace = {}
     result = asyncio.run(grounded_records.corroborate(None, player, claim, trace, memory))
     assert result == (claim if allowed else None)
     assert trace["link_review"] is allowed
+
+
+def test_correct_parent_does_not_make_a_question_an_apology(monkeypatch):
+    memory = {"e3": dict(event="disclosure", source="我改了你的报名表", status="unresolved")}
+
+    async def check(model, prompt, view, *args, **kwargs):
+        assert set(view) == {"player", "candidates"}
+        return grounded_records.LinkEvidence(act="none", parent="e3", supported=True).model_dump_json()
+
+    monkeypatch.setattr(grounded_records, "request", check)
+    trace = {}
+    claim = dict(event="apology", link="e3", quote="我改了表以后")
+    result = asyncio.run(grounded_records.corroborate(None, "我改了表以后，你怎么想？", claim, trace, memory))
+    assert not result and trace["link_review"] is False
+
+
+def test_action_offset_replaces_bad_clause_hint_only_after_an_independent_check(monkeypatch):
+    player = "有件事。我动了你的花盆。我最喜欢雨天。"
+    claim = dict(event="disclosure", target="动了你的花盆", quote="有件事")
+
+    async def check(model, prompt, view, *args, **kwargs):
+        assert view["quote"] == "我动了你的花盆。"
+        return grounded_records.IncidentEvidence(
+            player_did_it=True, actually_happened=True, affects_partner=True, supported_by_quote=True
+        ).model_dump_json()
+
+    monkeypatch.setattr(grounded_records, "request", check)
+    trace = {}
+    result = asyncio.run(grounded_records.corroborate(None, player, claim, trace))
+    assert trace["incident_relocated"] and result["quote"] == "我动了你的花盆。"
+    facts = [dict(quote="我动了你的花盆", antecedent=""), dict(quote="我最喜欢雨天", antecedent="")]
+    assert grounded_records.reserve_incident(player, claim, result, facts, trace) == [facts[1]]
+    assert trace["rejected_units"] == ["u1"]
+    repeated = "我动了你的花盆。我动了你的花盆。"
+    assert not asyncio.run(grounded_records.corroborate(None, repeated, dict(claim, quote=repeated), {}))

@@ -35,7 +35,7 @@ def script(model, answers, checks):
             assert "character" not in logs[-1][1] and "line" not in logs[-1][1]
             return json.dumps({"affect": pending["affect"]})
         if name == "PersonalRecords":
-            assert set(logs[-1][1]) == {"player", "units", "memory"}
+            assert set(logs[-1][1]) == {"player", "units", "memory", "recent_player"}
             rows = []
             for fact in pending["facts"]:
                 row = dict(fact)
@@ -46,7 +46,7 @@ def script(model, answers, checks):
         if name == "Line":
             return json.dumps(answers.pop(0)["line"])
         assert name == "Review"
-        return json.dumps(dict(verdict=checks.pop(0)))
+        return json.dumps(dict(basis="cited" if logs[-1][1]["evidence"] else "present", verdict=checks.pop(0)))
 
     model.events = stream
     model._complete = complete

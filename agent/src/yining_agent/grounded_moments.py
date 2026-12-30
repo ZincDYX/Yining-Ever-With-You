@@ -3,7 +3,7 @@
 import re
 
 from .grounded_facts import _asserted_span
-from .memory.anchors import locate
+from .memory.anchors import folded, locate
 from .memory.proofs import source_units
 from .memory.subjects import possessive
 
@@ -11,9 +11,12 @@ from .memory.subjects import possessive
 def incident_scope(text: str, proposed: str, target: str) -> tuple[str, str]:
     """Choose a complete sentence around one attested action, with optional previous context."""
     quote = locate(proposed.strip(), text)
-    action = locate(target.strip(), quote)
-    if (not action or text.count(action) != 1 or text.count(quote) != 1
-            or (quote != text and quote not in source_units(text).values())):
+    # A clause index is a hint. The action itself must match exactly one unit
+    # in the full testimony, including under simplified/traditional folding.
+    action = locate(target.strip(), text)
+    if (not quote or not action or folded(text).count(folded(action)) != 1
+            or (quote != text and quote not in source_units(text).values())
+            or not any(action in unit for unit in source_units(text).values())):
         return "", ""
     sentences = list(re.finditer(r"[^。！？.!?\n]+[。！？.!?]?", text))
     for i, sentence in enumerate(sentences):
