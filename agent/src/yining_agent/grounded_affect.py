@@ -139,6 +139,41 @@ def _asserted_quote(text, quote):
     return _asserted_span(context, start, end)
 
 
+# A denial must govern a predicate. Exclude lexical compounds in which the
+# same character marks time, degree or manner instead of negating the verb.
+_NEGATION = re.compile(r"(?:没|未(?!来(?!得及|过|到))|不(?!已|禁|由自主|知不觉))(?=\w)")
+_BACKREF = (r"(?:(?:刚才|刚刚|方才)?(?:我说的)?(?:[这那上前]一?(?:句话?|段话|番话|个说法)|[这那]话?)"
+            r"|(?:我)?(?:刚才|刚刚|方才)(?:我)?说的(?:话)?)")
+_WITHDRAWAL = re.compile(
+    rf"(?:但(?:是)?|不过|其实)?(?:"
+    rf"{_BACKREF}(?:其实|完全|都)?(?:是?假的?|不是(?:真的?|事实|我说的)|是[他她]说的|"
+    r"不属实|是?错的|不算数?|作废|(?:我)?(?:收回|撤回)了?)"
+    rf"|(?:我)?(?:收回|撤回)(?:了)?{_BACKREF}"
+    r"|(?:我)?(?:刚才|刚刚|方才)?(?:说错了|讲错了|说谎了|骗你的|开玩笑的)|当我没说)"
+    r"[啦啊了]?$"
+)
+
+
+def _withdrawn(text, quote, target):
+    """Only an adjacent correction can retract this utterance, not a later topic."""
+    _, _, rest = text.partition(quote)
+    clauses = list(source_units(quote).values())
+    following = next(iter(source_units(rest).values()), "")
+    for part in [*clauses[1:], following]:
+        clause = folded(semantic.norm(part))
+        if _WITHDRAWAL.fullmatch(clause):
+            return True
+        # A denial referring back to the same person can start a new sentence.
+        if not target or not _NEGATION.search(clause):
+            continue
+        person = rf"(?:{re.escape(folded(target))}|他|她)"
+        if re.fullmatch(r"(?:但(?:是)?|不过|其实)?我?(?:其实|并|从来)?"
+                        rf"(?:(?:不|没|未)(?:有|曾|再)?(?:喜欢|爱)(?:过)?{person}了?"
+                        rf"|对{person}(?:并)?(?:没|不|未)(?:有|曾|再)?(?:好感|心动))", clause):
+            return True
+    return False
+
+
 def _speaker(clause, target=""):
     speaker = re.search(r"我[^我]*", clause)
     if (not speaker or possessive(speaker.group()) or re.match("我[们的家]", speaker.group())
@@ -149,7 +184,8 @@ def _speaker(clause, target=""):
     if target:
         name = folded(semantic.norm(target))
         if (not name or clause.count(name) != 1 or clause.index(name) <= speaker.start()
-                or re.search(r"[没未不]|[他她]对|[他她]说", clause)):
+                or _NEGATION.search(clause) or re.search(r"[他她]对|[他她]说|[说讲问]我", clause)
+                or re.match(r"(?:对|喜欢|爱)我", clause.partition(name)[2])):
             return False
     return True
 
@@ -212,7 +248,12 @@ def _disputed_context(text, quote, kind, action=''):
                 return True
             span = locate(action, unit)
             scope = span if span in action_parts(unit).values() else unit
-            return bool(re.search(r"[没未不]", folded(scope)))
+            return bool(_NEGATION.search(folded(semantic.norm(scope))))
+        # A separately quoted attraction has a checked target. A different
+        # predicate after the claim need not share its polarity.
+        if kind == "attraction" and action:
+            claim = next((unit for unit in source_units(quote).values() if action in unit), quote)
+            sentence = semantic.norm(before + quote.partition(claim)[0] + claim)
         return bool(re.search(r"沒有|[我從]沒|[並并從]未|未曾|[並并]非|[我並并從]不|不曾|不是|不想|不會|"
                               r"不打算|否認|可能|也許|也许|好像", sentence))
     return False
@@ -260,6 +301,9 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
     quote = _quotation(player.text, affect.quote)
     if not quote:
         return reject("missing_quote")
+    target = locate(affect.target, quote) if kind == "attraction" else ""
+    if kind != "none" and _withdrawn(player.text, quote, target):
+        return reject("ambiguous_context")
     if kind == "care" and continuity.enabled():
         # Both scores use the same source check. A direct expression can
         # omit the speaker, but a completed deed needs an explicit actor.
@@ -270,7 +314,7 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
             return reject("ambiguous_context")
         if (deed or self_report) and not _care_speaker(quote):
             return reject("unverified_speaker")
-    conduct = affect.target if corroborated_event == "disclosure" else ""
+    conduct = affect.target if corroborated_event == "disclosure" else target
     check_context = (kind in (*semantic.RISK, "breakup", "apology", "promise", "fulfillment", "disclosure")
                      or kind == "uncertainty" and continuity.enabled())
     if check_context and _disputed_context(player.text, quote, kind, conduct):
@@ -288,10 +332,9 @@ def apply_affect(affect: Affect | None, decision: semantic.Decision, req: TurnRe
         if kind == "fulfillment" and (decision.action or agenda.needs_receipt(parent)
                                       or parent.key.startswith("next_") and req.date_number <= parent.day):
             return reject("awaiting_outcome")
-    if kind == "attraction" and not any(c.isalnum() for c in locate(affect.target, quote)):
+    if kind == "attraction" and not any(c.isalnum() for c in target):
         return reject("unverified_affection_target")
     if self_report:
-        target = locate(affect.target, quote) if kind == "attraction" else ""
         if decision.contested or (kind != "care" and not _self_report(player.text, quote, target)):
             return reject("unverified_speaker")
         if consent and len(quote) <= 96:

@@ -1,5 +1,7 @@
 """Only admitted experiences may shape later choices. Speech has its own clock."""
 import asyncio
+import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -85,6 +87,41 @@ def test_acknowledgement_keeps_both_sources_until_revoked(tmp_path):
         core.provider.notes = True
         core.store.delete(db, req.profile_id, book.handles[old].id)
         assert not any(m.get("responds_to") for m in choice(snapshot(core, db, later)))
+
+
+@pytest.mark.parametrize("status", ["acknowledged", "closed", "open"])
+def test_an_answer_about_a_resolved_event_does_not_reopen_the_thread(status):
+    row = SimpleNamespace(status="active", id="source")
+    book = SimpleNamespace(day=3, evidence={"e1": dict(status=status, day=1)},
+                           eligible=lambda period, day: {"e1": row})
+    db = SimpleNamespace(execute=lambda *_: [
+        (3, json.dumps(dict(anchor="source", wish="reconnect")), '["source"]'),
+        (1, None, '["source","removed"]')])
+    threads, mentioned = continuity.delivered_context(db, turn("嗨。"), book, "")
+    assert mentioned == {"e1": 3}
+    assert threads == ([dict(wish="reconnect", ref="e1", since=3)] if status == "open" else [])
+
+
+@pytest.mark.parametrize("verdict", ["ok", "wrong_owner"])
+def test_aligned_pronouns_cannot_override_review(tmp_path, verdict):
+    path = tmp_path / "words.db"
+    text = "我還在猶豫要不要陪你去外地生活。"
+    reply = "你還在猶豫要不要陪我去外地生活。"
+    affect = reading(turn(text), "uncertainty", quote="player").model_dump(exclude={"link"})
+    for k, schema in (("appraisal", grounded.AppraisalFields), ("feeling", grounded.FeelingFields)):
+        affect[k] = dict(zip(schema.model_fields, affect[k], strict=True))
+    with app(path) as (client, model):
+        with performance(model, "我想聽你慢慢說。", affect=affect):
+            ask(client, model, text, receipt=True)
+        command(client, 1, "end")
+    with app(path, day=2) as (client, model):
+        with performance(model, reply, refs=["e0"], votes=[verdict, verdict], replacement=reply) as calls:
+            trace, _, _ = ask(client, model, "我之前在猶豫什麼？", day=2)
+        votes = [v for name, v in calls if name == "CompactReview"]
+        assert votes[0]["matching_wording"] == ["e0"]
+        assert votes[0]["evidence"]["e0"]["玩家原話"] == text
+        assert votes[0]["speech"] == reply
+        assert bool(trace["error"]) == (verdict != "ok")
 
 
 @pytest.mark.parametrize("words,basis,accepted", [

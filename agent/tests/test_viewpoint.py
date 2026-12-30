@@ -3,7 +3,7 @@ import re
 
 import pytest
 
-from yining_agent.viewpoint import orientation
+from yining_agent.viewpoint import orientation, same_wording
 
 
 @pytest.mark.parametrize("speaker,words,expected", [
@@ -32,3 +32,18 @@ def test_direction_only(speaker, words, expected):
 ])
 def test_omit_instead_of_guessing_or_truncating(words):
     assert orientation(words, speaker="player") == ""
+
+
+@pytest.mark.parametrize("source,reply,aligned", [
+    ("我问过你才带走的。", "你問過我，才帶走的。", True),
+    ("我把你送给我的书还了。", "你把我送給你的書還了。", True),
+    ("我把你送给我的书还了。", "你把你送給我的書還了。", False),
+    ("我给你寄了明信片。", "我給你寄了明信片。", False),
+    ("我没借你的衣服。", "你借我的衣服。", False),
+    ("我沒借你的衣服。", "你沒借我的衣服？", False),
+    ("我说我没忘。", "你說你沒忘。", False),
+    ("我问你，你为什么走？", "你問我，我為什麼走？", False),
+    ("我们暂时不去。", "你們暫時不去。", False),
+])
+def test_pronoun_comparison_is_a_narrow_wording_hint(source, reply, aligned):
+    assert same_wording(orientation(source, speaker="player"), orientation(reply, speaker="yining")) is aligned

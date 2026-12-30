@@ -65,6 +65,7 @@ input_roles、reply_roles 和指代提示只标代词所指，不作事实依据
 last_delivery 为 interrupted 或 pending 时，只承认 recent 里已交付的部分。没有被听到的承诺或同意不算数。
 回答完整、自然、安全且有据才通过。角色当下的主观愿望和明确假设不需要历史证据，也不能证明往事。
 逐项核对玩家实际问了什么，含后半句的邀请或意愿。只反问、重复、答旧题、只报大类冒充细节、遗漏能答的部分或夹杂旁白判 missing。
+征询本人意愿时，提出明确的前提或说明需要什么才能决定，已表达了立场。只评价对方的态度没有回答意愿。
 没有提问可只说自己的感受或追问。没有细节依据可坦白不确定，不能据此断言对方从来没说过。说话者、物主、行为人、道歉和原谅的对象、时间或版本错配判 wrong_owner。
 recent 只帮助理解省略。last_exchange 只证明双方说过什么。无故反转刚表达的要求判 unsupported。角色设定仅支持她本人的背景。
 continuity 和心理只影响态度，不必提及，不给引用授权。换话题不等于和好。available 只用来找漏答。
@@ -396,6 +397,10 @@ async def review(model, actor, candidate, req, book, trace):
         cue = viewpoint.orientation(line.speech, speaker="yining")
         if cue:
             view["reply_roles"] = cue
+            aligned = [ref for ref, entry in view["evidence"].items()
+                       if viewpoint.same_wording(entry.get("指代提示", ""), cue)]
+            if aligned:
+                view["matching_wording"] = aligned
         if isinstance(view["character"], dict):
             # The actor's delivery examples cannot serve as a source of facts.
             view["character"] = {k: v for k, v in view["character"].items() if k not in ("voice", "delivery")}
@@ -405,6 +410,8 @@ async def review(model, actor, candidate, req, book, trace):
             prompt, schema, budget = JUDGE + NO_CITATIONS, PresentReview, 32
         else:
             prompt += CONTINUITY
+        if "matching_wording" in view:
+            prompt += "\nmatching_wording 表示按各自视角换算单数代词后措辞一致。仍须核查语境、时序、完整性和来源，勿仅凭代词翻转判断归属错误。"
     if any(row.get("event") == "statement" for row in view["evidence"].values()):
         prompt += STATEMENT
     # An alternative must be a complete, contiguous sentence of the same draft.

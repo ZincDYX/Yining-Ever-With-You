@@ -404,7 +404,7 @@ relationship.shift 是當時的變化，state 是現在。道歉、履約和原�
 # the same task with an opaque error code.
 _REPAIR = {
     "wrong_owner": "分清玩家和以寧各自做了什麼、為誰做的。轉述用清楚的主語，不猜其他人的想法。",
-    "missing": "依次答完本次所問。資料即使用在建議裡，也要說出各人對應的完整原值，不漏時間、地點或程度。",
+    "missing": "先說漏掉的決定或答案。徵詢意願時說清接受、拒絕或暫不答應的條件，別只評價對方或反問。若問具體資料，逐項保留各人對應的原值和限定。",
     "untrusted_speech": "用自己的口語作答。要說舊事就選 memory 和對應編號。沒有舊事可引時只接本輪原話。",
     "unsupported": "拿掉推測、未證實的過去和多餘的延伸。若有可用原話就直接用正確的人稱回答並引用。",
 }
@@ -765,7 +765,8 @@ class Exchange:
             # One replacement at most. Only the delivery is regenerated.
             await self.finished.wait()
             self.trace.update(repairs=1, speech_issue=reason)
-            shorter = self.shorter_line()
+            # Compressing the same answer cannot supply a missing decision.
+            shorter = None if reason == "missing" else self.shorter_line()
             if shorter:
                 alternative, prepared = shorter
                 self.trace.update(second_delivery="brief", repair_kind=alternative.kind,

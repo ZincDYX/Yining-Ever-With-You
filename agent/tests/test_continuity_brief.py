@@ -104,3 +104,15 @@ def test_personal_report_never_defaults_to_performer():
     assert item["玩家原話"] == raw["memory"]["e1"]["source"]
     assert item["speaker"] == "玩家" and "actor" not in item and "e1" not in view["roles"]
     assert "我[玩家]" in item["指代提示"] and "你[以寧]" in view["input_roles"]
+
+
+def test_missing_answer_needs_a_new_decision():
+    with app() as (client, model):
+        answer = "我想先聽聽計畫，再決定要不要去。"
+        with performance(model, "你真的想去嗎？好遠喔。", votes=["missing", "ok"],
+                         replacement=answer) as calls:
+            add_alternative(model, "好遠喔。")
+            trace, frames, _ = ask(client, model, "你願意跟我一起去嗎？")
+        assert trace["second_delivery"] == "rewrite"
+        assert frames[-1]["speech_before"] == answer
+        assert [v["speech"] for name, v in calls if name == "PresentReview"] == ["你真的想去嗎？好遠喔。", answer]

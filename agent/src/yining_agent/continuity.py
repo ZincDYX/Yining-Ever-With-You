@@ -42,11 +42,14 @@ def delivered_context(db, req, book, expiry):
     Keep the date of the last *heard* mention separately. Talking about
     something and resolving it are different, as are a draft and a delivery.
     """
-    live = {m.id: key for key, m in book.eligible("current", 0).items()
-            if m.status == "active" and 0 < book.evidence[key].get("day", 0) <= book.day
-            and book.evidence[key].get("status") not in ("acknowledged", "closed")}
-    if not live:
+    visible = {m.id: key for key, m in book.eligible("current", 0).items()
+               if m.status == "active" and 0 < book.evidence[key].get("day", 0) <= book.day}
+    if not visible:
         return [], {}
+    # Resolved events can still answer questions. Remember their last use
+    # without reviving any wish to bring them up again.
+    live = {key: ref for key, ref in visible.items()
+            if book.evidence[ref].get("status") not in ("acknowledged", "closed")}
     cutoff = datetime.fromisoformat(expiry.replace("Z", "+00:00")).timestamp() if expiry else 0
     # The receipt index is bounded. Read neither old dialogue nor raw player input.
     rows = db.execute("""
@@ -66,8 +69,8 @@ def delivered_context(db, req, book, expiry):
             seen.add(anchor)
         for key in json.loads(used or "[]"):
             seen.add(key)
-            if key in live:
-                mentioned.setdefault(live[key], day)
+            if key in visible:
+                mentioned.setdefault(visible[key], day)
     return result, mentioned
 
 
@@ -216,6 +219,7 @@ interest 是日後還想接續的一件事，通常 none。真有牽掛才選 cu
 
 
 INITIATIVE = """
+先看 recent 裡自己已經說完的話。若只想重複剛才的答覆、邀請或問題，讓這一刻安靜下來。沉默不代表對方沒聽見。
 continuity.threads 記著自己曾想接續的事。curious 想知道後續、share 想分享、reconnect 想再靠近。
 看現在的機會、關係、對方是否接話，再決定值不值得提。能等，能做自己的事。ref 只指向 evidence，
 statement 只證明玩家當時說過。心願不能證明事情發生、對方同意或授權行動。提了往事要列出對應 refs。

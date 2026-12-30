@@ -10,7 +10,7 @@ from .memory.anchors import folded
 _SHIFT = re.compile(
     r"""[「」『』“”‘’《》〈〉"'：:\[\]【】\r\n]|转述|复述|转告|原话|台词|扮演|演戏|假扮|假装|"""
     r"说|讲|告诉|提到|表示|写道|写着|喊|叫道|答道|回复|转达|留言|"
-    r"问(?![过了]?[你妳我](?:的|就|才|再|[。！？!?]|$))"
+    r"问(?![过了]?[你妳我](?:的|[，,]?(?:就|才|再)|[。！？!?]|$))"
 )
 _PRONOUN = re.compile(r"(?<![自忘本无唯迷])[我你妳][们們]?[俩倆]?")
 
@@ -33,3 +33,19 @@ def orientation(text: str, *, speaker: Literal["player", "yining"]) -> str:
 
     marked, count = _PRONOUN.subn(gloss, text)
     return marked if 0 < count <= 8 else ""
+
+
+def same_wording(source: str, reply: str) -> bool:
+    """Compare two already annotated clauses. This never certifies a claim.
+
+    Only singular participant labels can align. Keep every other word
+    including qualifiers, negation, questions and temporal expressions.
+    """
+    if not source or not reply or "[含" in source or "[含" in reply:
+        return False
+
+    def sides(text):
+        aligned = re.sub(r"[我你妳](?=\[)", "", text)
+        return re.sub(r"[，,\s]", "", folded(aligned)).rstrip("。.")
+
+    return "[" in source and sides(source) == sides(reply)
