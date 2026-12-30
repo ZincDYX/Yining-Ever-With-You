@@ -18,6 +18,8 @@ Set-Location Yining-Ever-With-You
 .\Start.cmd
 ```
 
+To try the [continuity experiment](docs/CONTINUITY.md), run `.\Start.cmd -Continuity` with a streaming provider that accepts strict JSON Schema. Choose a fresh save and opt into personal notes if you want to test recall across visits. The regular launcher and `-Grounded` remain available.
+
 Double-click **Start.cmd** on later visits. Enter your own model ID and key. The public DeepSeek base URL is prefilled for a new installation. For another Chat Completions service, change the URL first. The default is 流式对话 SSE, local Mandarin recognition and the [Qing voice](docs/TTS.md). Saved connection settings take precedence. Select desktop, PCVR or simulated ray and click **启动游戏**. The launcher offers to build the player and prepare missing components. Keep it open during play. Allow about 15 GB for Qing, including 4.54 GB of model weights. A supported GPU streams locally. CPU synthesis waits for a full utterance. The Mandarin model is about 127 MiB.
 
 Use **导出最近耗时** to export up to five recent player turns while the game is running, without making new model requests. **一键诊断** also tests the selected provider with a synthetic memory task (potentially billable), local recognition with a sample, and installed local playback after stopping the game service. Share only the generated JSON in `runtime/diagnostics/`. Reports omit text, audio, endpoints, keys, model IDs, file paths and save identifiers. No report is uploaded automatically.

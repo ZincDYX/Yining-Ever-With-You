@@ -3,6 +3,13 @@
 Run each visit in a separate interpreter and player. Set YINING_MODEL,
 YINING_BASE_URL and YINING_API_KEY in the parent process only. Use a fresh
 output directory; no user save, microphone, microphone fixture or TTS is used.
+
+For the continuity runtime, set YINING_AGENT_RUNTIME=continuity,
+YINING_LIVE_FORMAT=json_schema and YINING_STREAM_REVIEWS=1 in the parent
+process. Check review_path in each export, not just the health endpoint.
+For example, run "course.py run-a paired FullSystem 1 --pair print-A",
+then repeat with day 2 in the same directory. Start each other arm in a new
+directory. See continuity_pairs.json for the blinded review protocol.
 """
 import argparse
 import asyncio
@@ -37,6 +44,9 @@ TRACES = ("admission_verified", "unsupported_premise", "named_point_verified", "
           "preference_request", "feeling_review", "feeling_route", "feeling_verified", "feeling_review_ms", "claim_scopes", "gesture_confirmed", "intent_review_ms", "requested_action", "action_authorized", "review_ground", "review_request", "action_check",
           "abstention_verified", "evidence_free_repair", "stance_review_ms", "phase", "error", "flow", "window", "pool_size", "claims", "fact_results", "input_scope",
           "event_check", "story_event", "relationship_delta", "operation", "confirmed_input",
+          "review_path", "first_content_ms", "oral_draft_ms", "oral_review_ms", "oral_release_ms",
+          "voice_requested_ms", "reader_schedule", "readings_started_ms", "input_ready_ms",
+          "open_interests", "initiative_pause", "contextual_verified",
           "constraint", "retrieval_ms", "interpret_ms", "verify_ms", "input_review_ms", "response_ms",
           "speech_review_ms", "elapsed_ms", "repairs", "time_window", "speech_issue", "retrieved",
           "coverage_retry", "coverage_recovered", "coverage_failure", "affect_retry_field",
@@ -205,6 +215,12 @@ def collect(db):
     return records
 
 
+def player_cases(cases):
+    # COURSE_IDLE observations and control commands don't advance the player index.
+    return [row for row in cases if row[1] not in ("!absent", "!correct", "!clear", "!idle")
+            and not row[1].startswith("!quiet ")]
+
+
 def result(db, text, cases, records, previous):
     turns, flags = [], []
     records.update(collect(db))
@@ -265,7 +281,7 @@ def visit(path, mode, day, cases, fault, factory=configured_provider, advance=0)
                 if png.stat().st_mtime >= start-1:
                     (path/f"day{day}-{png.name}").write_bytes(png.read_bytes())
         text = log.read_text(encoding="utf-8",errors="replace")
-        main = [i for i in cases if i[1] not in ("!absent","!correct","!clear")]
+        main = player_cases(cases)
         session.update(result(db, text, main, evidence, previous))
         session["ended"] = datetime.now(timezone.utc).isoformat()
         write(dest,session)
@@ -283,12 +299,22 @@ def visit(path, mode, day, cases, fault, factory=configured_provider, advance=0)
 def main(factory=configured_provider):
     p = argparse.ArgumentParser()
     p.add_argument("folder", type=Path)
-    p.add_argument("suite", choices=["cases", "failures", "continuity"])
+    p.add_argument("suite", choices=["cases", "failures", "continuity", "paired"])
     p.add_argument("mode", choices=["FullSystem", "NoMemory"])
     p.add_argument("day", type=int)
+    p.add_argument("--pair", help="paired only: print-A, print-B, permission-A or permission-B")
     args = p.parse_args()
-    tests = Path(__file__).resolve().parent.parent/"datasets"/(args.suite+".json")
-    suite = json.loads(tests.read_bytes())
+    if args.suite == "paired":
+        pairs = json.loads(Path(__file__).with_name("continuity_pairs.json").read_bytes())["pairs"]
+        name, _, arm = (args.pair or "").rpartition("-")
+        if name not in pairs or arm not in ("A", "B"):
+            p.error("select a valid --pair for the paired suite")
+        suite = [pairs[name][arm], pairs[name]["return"]]
+    else:
+        if args.pair:
+            p.error("--pair requires the paired suite")
+        tests = Path(__file__).resolve().parent.parent/"datasets"/(args.suite+".json")
+        suite = json.loads(tests.read_bytes())
     if not 1 <= args.day <= len(suite):
         raise ValueError("Unknown day")
     visit(args.folder.resolve(), args.mode, args.day, suite[args.day-1], args.suite == "failures", factory,
