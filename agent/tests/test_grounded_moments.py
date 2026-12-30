@@ -223,7 +223,8 @@ def test_link_requires_independent_resolution_even_with_valid_parent_id(
     async def check(model, prompt, view, *args, **kwargs):
         assert set(view["candidates"]) == {"e0", "e1"}
         assert "link" not in view and "event" not in view and view["candidates"]["e1"]["source"] == "展览"
-        return grounded_records.LinkEvidence(act=event, parent=selection, supported=True).model_dump_json()
+        return grounded_records.LinkEvidence(
+            act=event, parent=selection, current="展览", prior="展览", same_object=True, same_conduct=True).model_dump_json()
 
     monkeypatch.setattr(grounded_records, "request", check)
     trace = {}
@@ -237,7 +238,8 @@ def test_correct_parent_does_not_make_a_question_an_apology(monkeypatch):
 
     async def check(model, prompt, view, *args, **kwargs):
         assert set(view) == {"player", "candidates"}
-        return grounded_records.LinkEvidence(act="none", parent="e3", supported=True).model_dump_json()
+        return grounded_records.LinkEvidence(
+            act="none", parent="e3", current="改了表", prior="报名表", same_object=True, same_conduct=True).model_dump_json()
 
     monkeypatch.setattr(grounded_records, "request", check)
     trace = {}
@@ -265,3 +267,34 @@ def test_action_offset_replaces_bad_clause_hint_only_after_an_independent_check(
     assert trace["rejected_units"] == ["u1"]
     repeated = "我动了你的花盆。我动了你的花盆。"
     assert not asyncio.run(grounded_records.corroborate(None, repeated, dict(claim, quote=repeated), {}))
+
+
+@pytest.mark.parametrize("mismatch", [
+    {"current": "我收走你的书"}, {"prior": "我拿过你的伞"}, {"prior": "。"},
+    {"same_object": False}, {"same_conduct": False},
+])
+def test_parent_selection_needs_two_attributable_matching_sources(monkeypatch, mismatch):
+    memory = {"e2": dict(event="disclosure", source="我送走了你养的花。", status="unresolved")}
+    text = "我不该把花送人，真对不起。"
+
+    async def check(*args, **kwargs):
+        pair = dict(act="apology", parent="e2", current="把花送人", prior="送走了你养的花",
+                    same_object=True, same_conduct=True)
+        return grounded_records.LinkEvidence(**(pair | mismatch)).model_dump_json()
+
+    monkeypatch.setattr(grounded_records, "request", check)
+    claim = dict(event="apology", link="e2", quote=text)
+    trace = {}
+    assert asyncio.run(grounded_records.corroborate(None, text, claim, trace, memory)) is None
+    assert trace["event_check"] == "disputed_parent"
+
+
+@pytest.mark.parametrize("text,proposal,expected", [
+    ("弄坏你的相机，很抱歉。", "很抱歉", "弄坏你的相机，很抱歉。"),
+    ("迟到了，很抱歉。弄坏你的相机，你怎么看？", "很抱歉", ""),
+    ("迟到了，很抱歉。弄坏你的相机，你怎么看？", "迟到了，很抱歉。弄坏你的相机，你怎么看？", ""),
+    ("我说很抱歉就能弄坏你的相机？", "我说很抱歉就能弄坏你的相机", ""),
+    ("弄坏你的相机，很抱歉。弄坏你的相机。", "很抱歉", ""),
+])
+def test_event_and_countercheck_must_locate_the_same_statement(text, proposal, expected):
+    assert grounded_records._linked_sentence(text, proposal, "弄坏你的相机") == expected

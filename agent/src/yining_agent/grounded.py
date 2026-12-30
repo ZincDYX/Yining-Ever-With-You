@@ -9,12 +9,12 @@ import os
 import re
 from functools import lru_cache
 from time import perf_counter
-from typing import Literal
+from typing import Literal, get_args
 
 import httpx
 from pydantic import Field, StrictBool, ValidationError, create_model
 
-from . import acting, planning, reactions, semantic, timing
+from . import acting, perspective, planning, reactions, semantic, timing
 from .contracts import Data, Proposal
 from .dialogue import check_pending, elapsed
 from .grounded_affect import (
@@ -57,17 +57,23 @@ class Turn(Data):
     line: Line
 
 
-class Observations(Data):
-    affect: CitedAffect | None
+@lru_cache(maxsize=64)
+def _event_choices(parents: tuple[tuple[str, str], ...]):
+    """Generate only legal (event, parent) pairs. Cache local slots, never player data."""
+    events = get_args(CitedAffect.model_fields["event"].annotation)
+    independent = tuple(event for event in events if event not in ("apology", "fulfillment"))
+    linked = tuple(f"{event}:{ref}" for ref, status in parents
+                   for event in (("apology",) if status == "unresolved" else ("breach", "fulfillment")))
+    return independent + linked
 
 
 @lru_cache(maxsize=64)
-def observation_contract(links: tuple[str, ...]):
-    """Constrain foreign keys before decoding. Cache only local slot names."""
-    linked = create_model("CitedAffect", __base__=CitedAffect,
-                          link=(Literal[links], ...))
-    return create_model("Observations", __base__=Observations,
-                        affect=(linked | None, ...))
+def observation_contract(parents: tuple[tuple[str, str], ...]):
+    choices = _event_choices(parents)
+    fields = {key: (field.annotation, field) for key, field in CitedAffect.model_fields.items() if key != "link"}
+    fields["event"] = (Literal[choices], ...)
+    reading = create_model("CitedAffect", __base__=Data, **fields)
+    return create_model("Observations", __base__=Data, affect=(reading | None, ...))
 
 
 def parent_choices(view):
@@ -90,7 +96,7 @@ player 是恋人现在说的话，units 是原文分句，state 是当前心理�
 首次坦白自己做了伤害或困扰对方的事是新的关系信息，即使行为发生在以前。这类事件没有专门类别就用 disclosure。
 只有在明确是本人行为、已发生、影响伴侣时才选 disclosure。必须指出该行为的逐字原文，不能用推测。
 同一件事先前已记下，现正为它道歉，则用 apology 关联原事件。未发生的弥补不能当作履约。
-不要因批评、迟疑就断言背叛。普通话题可以无新事件。只有 parents 中的编号能作为 link。
+不要因批评、迟疑就断言背叛。普通话题可以无新事件。
 """ + AFFECT_GUIDE
 
 
@@ -99,14 +105,24 @@ async def read_affect(model, packet, trace):
     view["recent_player"] = recent_player(packet)
     view["parents"] = parent_choices(view)
     view["memory"] = {key: m for key, m in view["memory"].items() if "event" in m}
-    contract = observation_contract(("", *view["parents"]))
+    parents = tuple(view["parents"].items())
+    contract = observation_contract(parents)
     try:
         text = await request(model, OBSERVE, view, 545, schema=contract,
                              stage="interpretation", window=RequestBudget(model, attempts=1))
         raw = json.loads(text, object_pairs_hook=_unique)
         if not isinstance(raw, dict) or set(raw) != {"affect"}:
             raise ValueError("invalid_assessment")
-        return raw["affect"]
+        affect = raw["affect"]
+        if affect is None:
+            return None
+        if not isinstance(affect, dict) or affect.get("event") not in _event_choices(parents) or "link" in affect:
+            trace["affect_status"] = "invalid"
+            raise ValueError("invalid_assessment")
+        # Preserve the existing field-wise score checks. An invalid rating should not
+        # invalidate separately corroborated testimony.
+        event, _, parent = affect["event"].partition(":")
+        return dict(affect, event=event, link=parent)
     except (ValueError, OSError, httpx.HTTPError, asyncio.TimeoutError):
         trace.update(incomplete_input=True, observer_unavailable=True)
         return None
@@ -162,6 +178,15 @@ def evidence_view(book):
     return result
 
 
+def actor_view(packet):
+    """Keep speaker labels out of the original text used for writes and proof checks."""
+    view = {key: value for key, value in packet.items() if key != "units"}
+    view["memory"] = perspective.views(packet["memory"])
+    view["roles"] = perspective.speaker_frame(view["memory"])
+    view["recent"] = perspective.dialogue(packet["recent"])
+    return view
+
+
 class SceneRequest(Data):
     in_room: bool
 
@@ -188,7 +213,7 @@ SPEAK = """
 問感受時，從 relationship 和 memory 看是哪件事，先明確說出那件事，再說自己現在的感受。關係事件中的我是玩家，你是以寧。
 shift 是當時感受變化，state 是現在的狀態。修復要有過程，接住心意，避免自動原諒或總把問題拋回去。
 不要把最近的角色台詞當成發生過的事。別杜撰約定、生活史或物件。計畫不代表完成。
-先把玩家這一段聽完，回應已說明的重點。關係事件的 source 是玩家原話，動作主體不能顛倒。
+先把玩家這一段聽完，回應已說明的重點。關係事件的「玩家原話」由對方說出，動作主體不能顛倒。
 無法確認是哪件往事時，不能自己編故事再反問。回答個人偏好時別補充資料未提供的外部細節。
 部分有證據時只回答有把握的部分，再說缺什麼。資料全缺才用 uncertain、refs=[]，坦白不確定。
 僅限請你實際操控眼前房間的物件或介紹指向的物品用 scene，speech 留空。討論房間外的事、給建議或口頭約定都屬於對話。不要用文字描述自己的表情或動作。
@@ -377,6 +402,7 @@ class Exchange:
         self.dialogue, self.core = dialogue, dialogue.core
         self.req, self.book = req, book
         self.packet, self.trace = packet, trace
+        self.actor = actor_view(packet)
         self.start = perf_counter()
         self.line = self.task = None
 
@@ -427,9 +453,9 @@ class Exchange:
         direction = line.direction()
         ticket = self.core.preview.start(line.speech, direction) if self.core.preview else None
         model = self.core.provider.reviewer or self.core.provider
-        view = {k: self.packet[k] for k in
-                ("day", "relationship", "player", "recent", "character", "profile", "state", "senses")}
-        view.update(available=self.packet["memory"], evidence={h: self.packet["memory"][h] for h in line.refs},
+        view = {k: self.actor[k] for k in
+                ("day", "relationship", "player", "recent", "character", "profile", "state", "senses", "roles")}
+        view.update(available=self.actor["memory"], evidence={h: self.actor["memory"][h] for h in line.refs},
                     speech=line.speech)
         # An alternative must be a complete, contiguous sentence of the same draft.
         # Cited recall cannot drop a dependency or skip a sub-question.
@@ -479,8 +505,7 @@ class Exchange:
             # One replacement at most. Only the delivery is regenerated.
             self.trace.update(repairs=1, speech_issue=reason)
             model = self.core.provider
-            packet = {k: v for k, v in self.packet.items() if k != "units"}
-            packet["issue"] = reason
+            packet = dict(self.actor, issue=reason)
             # Keep the same dialogue window. Do not prime a replacement with the rejected draft.
             raw = await request(model, SPEAK + """
 只輸出一個 line。用最簡短、親近的日常口吻回答眼前的 player，省去延伸故事。
@@ -500,8 +525,7 @@ class Exchange:
         trace.update(review_path="grounded", phase="understand")
         observation = asyncio.create_task(observe(model, self.packet, trace))
         try:
-            actor = {k: v for k, v in self.packet.items() if k != "units"}
-            payload = await request(model, SPEAK, actor, 300, self, stage="response",
+            payload = await request(model, SPEAK, self.actor, 300, self, stage="response",
                                     schema=Turn, window=RequestBudget(model, attempts=1))
             raw = json.loads(payload, object_pairs_hook=_unique)
             if not isinstance(raw, dict) or raw.keys() - Turn.model_fields.keys():

@@ -77,8 +77,8 @@ betrayal 限本人承認戀愛不忠，attraction 限對第三人心動，向伴
 disclosure 僅限玩家明確坦白自己已做了影響雙方、需要面對的事，且不屬於上述事件或失約。不得推定不忠、違約或第三者威脅。
 須同時確認玩家本人是行為人、事情確已發生、對兩人關係有影響。普通近況、意願、承諾、計畫、假設、否認、轉述都不算。
 disclosure 的 quote 選含「我」和完整行為的原文分句，跨分句才選 player。target 從其中一個分句逐字摘錄已做的具體動作短語，保留原詞，不填摘要或事件名。
-為舊事致歉用 apology，link 填該事 unresolved 編號。fulfillment 限已履行的外部約定，並連 open。玩家承認自己未遵守約定用 breach，若有對應的 open 才填 link，首次得知失約時 link 留空。
-除 disclosure 外，target 填 attraction 的第三人原詞或故事、承諾的物件 id。其餘 link、target 留空。same_day 僅承諾本次內履行時為 true。
+為舊事致歉用 apology，在 event 冒號後選該事 unresolved 編號。fulfillment 限已履行的外部約定，並連 open。玩家承認自己未遵守約定用 breach，有對應的 open 才附上編號，首次得知失約時不填編號。
+除 disclosure 外，target 填 attraction 的第三人原詞或故事、承諾的物件 id。其餘 target 留空。same_day 僅承諾本次內履行時為 true。
 appraisal 按以寧如何理解這件事評估關係相關性、利弊、確定性、責任、應對、影響強度、新增第三者威脅、掩飾。整數 0..9，valence 利弊可負。
 根據 state 和過去的關係評估這件事帶來的改變。零表示對該方面沒有影響。不能評估時填 null，勿用全零佔位。
 feeling 為喜、怒、悲、焦慮、平靜、持續程度、親近、釋然。除持續程度 0..9 外填整數變化 -9..9，增強為正。

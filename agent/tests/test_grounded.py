@@ -41,6 +41,9 @@ def script(model, answers, checks):
                 row = dict(fact)
                 domain = row.pop("domain")
                 row["kind"] = {"experience": "past_occurrence", "proposal": "shared_proposal"}.get(domain, "property")
+                old = row.pop("previous")
+                if old:
+                    row["operation"] += ":" + old
                 rows.append(row)
             return json.dumps({"facts": rows})
         if name == "Line":
@@ -255,7 +258,7 @@ def test_a_zero_vector_is_observable_without_program_supplied_emotion(score):
     feelings["joy"] = score
     appraisal["relevance"] = score
     affect = dict(scope="direct", event="none", quote="u0", confidence=.96, appraisal=appraisal,
-                  feeling=feelings, reliability=0, link="", target="", same_day=False)
+                  feeling=feelings, reliability=0, target="", same_day=False)
     with app() as (c, m):
         script(m, [turn("好呀。", affect=affect)], ["ok"])
         tr, _, _ = ask(c, m, "我們下午一起曬太陽吧。")
@@ -315,18 +318,45 @@ def test_foreign_keys_for_relationships_exclude_profile_notes_and_other_dates():
     assert grounded.parent_choices(view) == {"e1": "unresolved", "e4": "open"}
 
 
-@pytest.mark.parametrize("links", [("",), ("", "e0", "e4")])
-def test_only_eligible_relationships_are_decodable(links):
+@pytest.mark.parametrize("parents", [(), (("e0", "unresolved"), ("e4", "open"))])
+def test_only_eligible_relationships_are_decodable(parents):
     from pydantic import ValidationError
     from yining_agent.structured_output import response_format
 
-    schema = grounded.observation_contract(links)
+    schema = grounded.observation_contract(parents)
     contract = response_format(type("Provider", (), {"live_format": "json_schema"}), schema)
-    link = contract["json_schema"]["schema"]["$defs"]["CitedAffect"]["properties"]["link"]
-    assert link.get("enum", [link.get("const")]) == list(links)
-    fields = dict(scope="direct", quote="u0", event="none", link="", confidence=.95, target="",
-                  same_day=False, appraisal=None, feeling=None, reliability=None)
-    for key in links:
-        assert schema.model_validate(dict(affect=dict(fields, link=key))).affect.link == key
-    with pytest.raises(ValidationError):
-        schema.model_validate(dict(affect=dict(fields, link="e7")))
+    fields = contract["json_schema"]["schema"]["$defs"]["CitedAffect"]["properties"]
+    assert "link" not in fields
+    expected = {"apology:e0", "breach:e4", "fulfillment:e4"} if parents else set()
+    assert {e for e in fields["event"]["enum"] if ":" in e} == expected
+    data = dict(scope="direct", quote="u0", confidence=.95, target="", same_day=False,
+                appraisal=None, feeling=None, reliability=None)
+    for event in expected | {"disclosure", "none", "breach"}:
+        assert schema.model_validate(dict(affect=dict(data, event=event))).affect.event == event
+    for event in ("apology", "fulfillment", "disclosure:e0", "breach:e0", "apology:e4", "apology:e7"):
+        with pytest.raises(ValidationError):
+            schema.model_validate(dict(affect=dict(data, event=event)))
+
+
+@pytest.mark.parametrize("event,link", [
+    ("apology:e2", "e2"), ("fulfillment:e0", "e0"), ("breach:e0", "e0"), ("breach", ""),
+    ("disclosure", ""), ("disclosure:e2", None), ("fulfillment:e2", None), ("apology:e0", None),
+    ("apology:e1", None), ("apology:", None), ("apology", None), ("apology:e2:e0", None),
+])
+def test_observer_revalidates_an_event_even_when_provider_ignores_schema(monkeypatch, event, link):
+    packet = dict(player="是我说的。", day=2, units={"u0": "是我说的"}, relationship=[], state={},
+                  memory={"e0": dict(day=1, event="promise", status="open"),
+                          "e1": dict(day=1, event="disclosure", status="acknowledged"),
+                          "e2": dict(day=2, event="disclosure", status="unresolved")})
+
+    async def produce(*args, **kwargs):
+        return json.dumps(dict(affect=dict(event=event, scope="direct", quote="u0", confidence=.96,
+                                           target="", same_day=False, appraisal=None, feeling=None, reliability=None)))
+
+    monkeypatch.setattr(grounded, "request", produce)
+    trace = {}
+    result = asyncio.run(grounded.read_affect(None, packet, trace))
+    if link is None:
+        assert result is None and trace["affect_status"] == "invalid"
+    else:
+        assert result["link"] == link and result["event"] == event.partition(":")[0]

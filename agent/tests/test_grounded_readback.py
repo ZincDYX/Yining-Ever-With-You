@@ -53,18 +53,20 @@ def test_relationship_and_scene_are_not_reduced_to_property_answers():
 
 @pytest.mark.parametrize("label", ["   ", "item_key", "domain", "55", "GENERAL"])
 def test_wire_categories_are_not_property_names(label):
-    data = dict(subject="我", value="油畫", operation="add", previous="", attribute=label,
+    data = dict(subject="我", value="油畫", operation="add", attribute=label,
                 quote="u0", antecedent="", kind="property")
-    assert grounded_records.candidate(data) is None
-    assert grounded_records.candidate(dict(data, attribute="繪畫媒介"))["domain"] == "attribute"
+    assert grounded_records.candidate(grounded_records.Claim(**data)) is None
+    assert grounded_records.candidate(grounded_records.Claim(**dict(data, attribute="繪畫媒介")))["domain"] == "attribute"
 
 
-def test_personal_reader_cannot_overwrite_via_an_unknown_operation():
-    data = dict(subject="我", value="油畫", operation="add", previous="e1", attribute="繪畫媒介",
-                quote="u0", antecedent="", kind="property")
-    assert grounded_records.candidate(data) is None
-    assert grounded_records.candidate(dict(data, operation="correct", previous="")) is None
-    assert grounded_records.candidate(dict(data, operation="correct", attribute=""))["previous"] == "e1"
+@pytest.mark.parametrize("choice", ["add:e1", "update", "correct", "correct:e0", "update:e99", "retire:e1"])
+def test_reader_can_only_choose_a_revision_with_an_active_visible_predecessor(choice):
+    record, _ = grounded_records.records_contract(("e1",))
+    data = dict(subject="我", value="油畫", attribute="", quote="u0", antecedent="", kind="property")
+    with pytest.raises(ValueError):
+        record(**data, operation=choice)
+    item = grounded_records.candidate(record(**data, operation="correct:e1"))
+    assert item["previous"] == "e1" and item["operation"] == "correct"
 
 
 def test_correcting_a_value_does_not_require_regenerating_a_field_name(tmp_path):
@@ -118,9 +120,9 @@ def test_independent_personal_read_failure_preserves_the_approved_reply():
     ("music", "铜管乐", "音樂偏好"), ("book", "游记", "閱讀偏好"), ("drink", "酸梅汤", "飲品偏好"),
 ])
 def test_preference_type_and_literal_are_distinct(kind, value, expected):
-    row = dict(subject="我室友", value=value, operation="add", previous="", attribute="property",
+    row = dict(subject="我室友", value=value, operation="add", attribute="property",
                quote="u0", antecedent="", kind=kind)
-    item = grounded_records.candidate(row)
+    item = grounded_records.candidate(grounded_records.Claim(**row))
     assert (item["attribute"], item["domain"], item["value"]) == (expected, kind, value)
 
 
@@ -132,11 +134,11 @@ def test_preference_type_and_literal_are_distinct(kind, value, expected):
     ("我室友也爱听歌，你偏爱铜管乐。", ""),
 ])
 def test_pointer_repair_requires_a_supplied_owner_and_a_singular_continuation(player, expected):
-    row = dict(subject="我室友", value="铜管乐", operation="add", previous="", attribute="",
+    row = dict(subject="我室友", value="铜管乐", operation="add", attribute="",
                quote="u1", antecedent="", kind="music")
     packet = dict(player=player, units=grounded.source_units(player))
-    assert grounded_records.candidate(row, packet)["antecedent"] == expected
-    assert grounded_records.candidate(dict(row, subject="我同学"), packet)["antecedent"] == ""
+    assert grounded_records.candidate(grounded_records.Claim(**row), packet)["antecedent"] == expected
+    assert grounded_records.candidate(grounded_records.Claim(**dict(row, subject="我同学")), packet)["antecedent"] == ""
 
 
 def test_first_sentence_needs_separate_approval_and_cannot_leak_an_anecdote():
@@ -172,6 +174,7 @@ def test_replacement_and_review_keep_history_but_observers_see_only_player():
         rows = dict(logs)
         assert trace["repairs"] == 1 and rows["Turn"]["recent"]
         assert rows["Review"]["recent"] == rows["Line"]["recent"] == rows["Turn"]["recent"]
+        assert rows["Review"]["roles"] == rows["Line"]["roles"] == rows["Turn"]["roles"]
         assert "rejected_speech" not in rows["Line"]
         assert rows["PersonalRecords"]["recent_player"] == ["陪我到阳台坐坐？"]
         assert rows["Observations"]["recent_player"] == rows["PersonalRecords"]["recent_player"]
@@ -189,3 +192,49 @@ def test_independent_owner_must_be_a_literal_in_the_selected_antecedent(monkeypa
     monkeypatch.setattr(grounded_records, "request", check)
     [result] = asyncio.run(grounded_records.resolve_people(None, packet, [fact], {}))
     assert result["subject"] == (owner if allowed else "他")
+
+
+def test_projection_preserves_testimony_and_marks_each_speaker():
+    previous = [{"player": "我在找书。", "yining": "等一下。", "outcomes": ["received"]}]
+    packet = dict(memory={**properties(), "e2": dict(event="care", source="我答应你了。")},
+                  units={"u0": "现在呢"}, recent=previous, player="现在呢")
+    actor = grounded.actor_view(packet)
+    assert actor["roles"]["e0"] == "player" and actor["roles"]["e1"] == "other"
+    assert actor["roles"]["e2"] == "player"
+    assert actor["recent"] == [["玩家", "我在找书。"], ["以寧", "等一下。"], ["場景回執", ["received"]]]
+    assert actor["memory"]["e2"]["玩家原話"] == packet["memory"]["e2"]["source"]
+    assert "units" not in actor and packet["memory"]["e0"]["subject"] == "我"
+    assert grounded_records.recent_player(packet) == ["我在找书。"]
+
+
+def test_abstaining_on_one_clause_cannot_discard_another(monkeypatch):
+    row = dict(quote="u0", subject="我", antecedent="", kind="skip", attribute="行为",
+               value="散步", operation="add")
+    keep = dict(row, quote="u1", value="七月", kind="property", attribute="生日月")
+
+    async def extract(*args, **kwargs):
+        return json.dumps(dict(facts=[row, keep]))
+
+    monkeypatch.setattr(grounded_records, "request", extract)
+    text = "我正散步，我的生日在七月。"
+    packet = dict(player=text, units=grounded.source_units(text), memory={})
+    trace = {}
+    result = asyncio.run(grounded_records.read_records(None, packet, trace))
+    assert result == [grounded_records.candidate(grounded_records.Claim(**keep), packet)] and not trace
+
+
+def test_unknown_version_does_not_authorize_a_change_or_erase_an_unrelated_claim(monkeypatch):
+    row = dict(quote="u0", subject="我", antecedent="", kind="property", attribute="专业",
+               value="考古学", operation="correct:e0")
+    other = dict(row, quote="u1", operation="add", value="七月", attribute="生日月")
+
+    async def extract(*args, **kwargs):
+        return json.dumps(dict(facts=[row, other]))
+
+    monkeypatch.setattr(grounded_records, "request", extract)
+    text = "我读的是考古学，我的生日在七月。"
+    prior = {"e0": dict(status="active", subject="我", temporary=True, value="数学"),
+             "e1": dict(status="superseded", subject="我", value="化学")}
+    packet = dict(player=text, units=grounded.source_units(text), memory=prior)
+    bad, good = asyncio.run(grounded_records.read_records(None, packet, {}))
+    assert bad is None and good["operation"] == "add" and good["value"] == "七月"
