@@ -71,7 +71,9 @@ kind 饮品偏好用 drink，音乐偏好用 music，阅读偏好用 book。只�
 value 只摘原文中直接回答“是什么”的具体名词或内容，不含人称、动作、偏好的程度或判断词。没有具体新值就不记。
 operation 新事实用 add，明确以前讲错用 correct，情况发生改变用 update，仅本次用 temporary。
 更正与改变的 operation 由 correct 或 update 加冒号和 memory 中同人同属性的编号组成。attribute 留空。
-过去确实发生的个人经历才用 past_occurrence。明确邀请双方一起做的活动才用 shared_proposal。
+past_occurrence 是已经发生的个人经历，包括一次性的意外或糗事。情绪和玩笑语气不抹去本人明确讲述的经历。
+只有这一类允许 value 摘录发生了什么的短语，attribute 填该经历的主题。即使动作分句省略主语，只要整段明确是玩家亲述自己的经历，subject 填我，quote 选核心事件的分句。多人或转述不猜。
+明确邀请双方一起做的活动才用 shared_proposal。
 个人长期属性必须稳定、能在将来复用。一次行动、一次说过的话、当天的安排都不能充当长期属性。
 不要把意愿写成已做过的事，不要把同一条更正又写成新增。所有字段必须填齐。
 

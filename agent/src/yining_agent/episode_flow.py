@@ -7,7 +7,7 @@ import httpx
 from pydantic import ValidationError
 
 from . import acting, adjudication, agenda, dates, episodes, interpret, live, perspective, resolution, semantic, working
-from . import answer_parts, life_history, oral, reactions, reading_recovery, recall
+from . import answer_parts, life_history, oral, portrayal, reactions, reading_recovery, recall
 from .adjudication import InputAudit, SpeechAudit
 from .contracts import CATALOG, Proposal
 from .dialogue import check_pending, elapsed
@@ -56,6 +56,8 @@ def snapshot(dialogue, req, trace):
             book.event_history = event_scope.snapshot(db, req, book)
         expiry = None if blind else core.store.last_expiry(db, req.profile_id)
         previous, avoid = working.phrasing(db, req, expiry) if consent else ([], [])
+        motifs = (portrayal.recent_motifs(db, req.profile_id, ACTIVE.get()[0].revision, expiry)
+                  if consent and text else [])
         history, immediate = ((dict(recent=[], earlier=[]), None) if blind
                               else dialogue.working.view(req, expiry=expiry))
         if consent and req.input.source == "ambient" and not req.world.senses.handed:
@@ -85,6 +87,8 @@ def snapshot(dialogue, req, trace):
     packet = dict(scene=scene, player_profile=profile, state=layers(state), continuity=continuity, evidence=book.evidence,
                   recent=history["recent"], earlier=history["earlier"], player=text, notes=consent,
                   delivery=history.get("delivery", []))
+    if motifs:
+        packet["acting_motifs"] = motifs
     trace.update(window=len(history["recent"]), pool_size=len(book.handles), embodied=True,
                  retriever="episode_directory", agenda_size=len(book.goals), notes=consent)
     return book, packet, previous, avoid, now
@@ -831,10 +835,14 @@ async def run(dialogue, req, trace, confirmed):
     author = card.pop("author")
     card.pop("motive", None)
     card["author"] = {k: author[k] for k in ("meeting", "turning", "past", "repair") if k in author}
+    motifs = packet.pop("acting_motifs", [])
     base = dict(packet, character=card, avoid_phrasing=avoid)
     from . import grounded
     if grounded.enabled(req, core):
-        exchange = grounded.Exchange(dialogue, req, book, grounded.context(base, book), trace)
+        context = grounded.context(base, book)
+        if motifs:
+            context["portrayal"]["recent_motifs"] = motifs
+        exchange = grounded.Exchange(dialogue, req, book, context, trace)
         result = await exchange.run(confirmed)
         if result is not None:
             return result

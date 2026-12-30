@@ -64,12 +64,28 @@ def questionable_tail(text, quote):
                 and not _asserted_span(text, start, end))
 
 
+def personal_account(fact, text):
+    """A candidate for a separate ownership check, never authority by itself."""
+    if (fact.domain != "experience" or fact.operation != "add" or fact.previous
+            or fact.subject != "我" or fact.antecedent or len(text) > 96
+            or not bound_to("我", text) or not _asserted_span(text, 0, len(text))
+            or re.search(r"[?？「」『』“”他她你妳]|我們|我们", text)):
+        return False
+    clauses = [m.group().strip() for m in _CLAUSE.finditer(text)]
+    return (1 < len(clauses) <= 4 and text.count(fact.value) == 1
+            and any(fact.value in part and "我" not in part for part in clauses))
+
+
 def _source(fact, text, grants):
     """Check the clause containing the value, including context omitted by a short quote."""
     quote = locate(fact.quote.strip(), text)
     value = locate(fact.value.strip(), quote)
     if not value or text.count(quote) != 1 or quote.count(value) != 1:
         return None
+    if (quote == text and assertion_key(fact) in grants and personal_account(fact, text)):
+        # Preserve the whole verified utterance, including its first-person
+        # context. Never insert a guessed pronoun into the player's words.
+        return "我", value, text, text
     start = text.index(quote)
     left, right = text[:start].rstrip(), text[start + len(quote):].lstrip()
     if ((left and _CLAUSE.fullmatch(left[-1]))

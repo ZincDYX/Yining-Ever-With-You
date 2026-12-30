@@ -752,6 +752,7 @@ namespace Yining
             var voiceSamples = FullVoice ? new float[512] : null;
             var camera = Camera.main;
             var expressionNames = new[] { "happy", "sad", "angry", "surprised", "relaxed" };
+            bool samplePortraits = Array.IndexOf(Environment.GetCommandLineArgs(), "--sample-portraits") >= 0;
             int index = 0;
             foreach (var raw in lines)
             {
@@ -862,6 +863,7 @@ namespace Yining
             IEnumerator Observe(CourseTurn info, double start, bool revoke)
             {
                 bool quiet = info.source == "ambient";
+                int portraits = 0;
                 var head = actor ? actor.Head : null;
                 var initial = head ? head.rotation : Quaternion.identity;
                 var baseline = face ? Array.ConvertAll<string, float>(expressionNames, face.GetWeight) : null;
@@ -909,7 +911,20 @@ namespace Yining
                         if (lips && lips.Weight > .1f)
                         {
                             info.voicedFrames++;
-                            if (face && face.Delivery != null) info.expressiveFrames++;
+                            if (face && face.Delivery != null)
+                            {
+                                info.expressiveFrames++;
+                                // Opt-in only. A render readback would skew normal benchmark timings.
+                                if (samplePortraits && !quiet && info.firstSignalSeconds >= 0 && portraits < 2 &&
+                                    face.Progress >= (portraits == 0 ? .15f : .63f))
+                                {
+                                    string frame = $"portrait-turn-{info.index}-{++portraits}";
+                                    Debug.Log($"COURSE_FACE {frame} delivery={face.Delivery} progress={face.Progress:F3} " +
+                                              $"audio={actor.Voice.timeSamples} smile={face.GetWeight("happy"):F3} " +
+                                              $"sad={face.GetWeight("sad"):F3} lips={lips.Weight:F3}");
+                                    Capture(frame);
+                                }
+                            }
                         }
                     }
                     if (revoke && !removed && client.State == DialogueState.Acting &&

@@ -40,7 +40,8 @@ CONVERSATION = """
 玩家没提问时，接玩笑、表达偏心或介意、简短拒绝、针对当下细节追问，都能独立完成一次回应。
 分清这次有几个请求。每个都得有回应，包括后半句问的意愿和邀请。只回答事实漏了态度、只重复词语不接问题都判 missing。
 拒绝或迟疑可以很短，不要求说明心理活动。问她本人的意愿却只反问对方希望听什么，属于漏答。玩笑和明确的猜想不等于对往事作证。
-自己的愿望不等于对方已同意。含有未经证实的具体往事、人物、动作或指控，即使说成问句也要核查。
+当下的愿望可以很奇怪，不要求符合普通恋人的反应。关心对方的话也可能隐含未经证实的共同生活习惯。把愿望、邀请说成惯例、已经交接或亲身做过，需要单独的证据。台词夹杂动作旁白不是口语，判 missing。
+谁向谁道歉、谁在考虑是否原谅，必须与原话一致。自己的愿望不等于对方已同意。含有未经证实的具体往事、人物、动作或指控，即使说成问句也要核查。
 """
 
 
@@ -109,6 +110,11 @@ available 仅用于找漏答，不给回答授权。不能借问题的预设虚�
 """
 
 
+# Reject serialization residue before speculative speech synthesis. Never join
+# fragments here: the resulting composite would not be the reviewed utterance.
+_FRAGMENT = re.compile(r"""['"]\s*[,，]\s*['"]|[\r\n]|\*[^*]+\*""")
+
+
 def needs_current_report(line):
     return line.kind == "now" and not line.refs and bool(planning.TIME_MARKER.search(line.speech))
 
@@ -118,6 +124,8 @@ def bind(line, book, req, *, review_tense=False):
     if (len(line.refs) != len(set(line.refs)) or not set(line.refs) <= book.handles.keys()
             or bool(line.refs) != (line.kind in ("memory", "history"))):
         raise ValueError("unsupported")
+    if _FRAGMENT.search(line.speech):
+        raise ValueError("untrusted_speech")
     if not re.search("[一-鿿]", line.speech) or not acting.safe_text(line.speech):
         raise ValueError("unsafe")
     chosen = []

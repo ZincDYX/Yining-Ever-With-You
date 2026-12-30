@@ -76,6 +76,7 @@ def ratings(raw, model):
 AFFECT_GUIDE = """
 無新感受或事件填 affect=null。只評玩家此刻直接對以寧說的話（scope=direct，quote 填該事件的 u 編號，涉及多個分句時填 player 表示本輪整段，confidence 0..1）。
 轉述、假設、回顧、提問、歸屬不清填 null，否定不算承認。只有感受用 event=none。
+同一段同時說明感受、理由和決定，event 優先記錄直接改變兩人關係的言語行為，背景感受只影響評估。伴侶本人當面提出結束關係用 breakup，引用做出決定的分句；擔心、詢問或假設都不算。
 betrayal 限本人承認戀愛不忠，attraction 限對第三人心動，向伴侶示愛用 care。recall/forgot/mistake 限已聽過的物件故事。
 disclosure 僅限玩家明確坦白自己已做了影響雙方、需要面對的事，且不屬於上述事件或失約。不得推定不忠、違約或第三者威脅。
 須同時確認玩家本人是行為人、事情確已發生、對兩人關係有影響。普通近況、意願、承諾、計畫、假設、否認、轉述都不算。

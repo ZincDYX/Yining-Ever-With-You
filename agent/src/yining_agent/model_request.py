@@ -127,6 +127,12 @@ async def request(model, instruction, packet, limit, review=None, *, retry_trace
                   schema=None):
     job = live.payload(model, instruction, packet, limit)
     job["response_format"] = response_format(model, schema)
+    # Relays may default to high sampling even for attribution votes. Keep some
+    # variation for spoken dialogue, but use greedy decoding for factual checks.
+    if (schema and job["response_format"]["type"] == "json_schema"
+            and model.model.lower().rsplit("/", 1)[-1].startswith("deepseek-")
+            and not job.get("reasoning_effort")):
+        job["temperature"] = .4 if stage == "response" else 0
     window = window or RequestBudget(model)
     admission = Admission(model)
     content_started = False

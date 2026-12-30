@@ -78,7 +78,7 @@ namespace Yining
             releaseAt = deliveryStart + (source ? 31 : deliveryLength + AfterBeat);
         }
 
-        float AfterBeat => Delivery == "still" ? .55f : 0;
+        float AfterBeat => Delivery switch { "still" => .55f, "clinging" => .36f, _ => 0 };
 
         public void ReleaseDelivery(bool completed = false)
         {
@@ -110,10 +110,11 @@ namespace Yining
             }
         }
 
-        void SetEyeDetails(float cold)
+        void SetEyeDetails(float cold, float lingering = 0)
         {
             if (!face) return;
-            face.SetBlendShapeWeight(highlight, 98 * cold);
+            // A lingering smile loses some light in the eyes without the angry brow of a cold delivery.
+            face.SetBlendShapeWeight(highlight, 98 * cold + 62 * lingering);
             if (upperLid >= 0) face.SetBlendShapeWeight(upperLid, 32 * cold);
             if (brow >= 0) face.SetBlendShapeWeight(brow, 24 * cold);
         }
@@ -127,7 +128,7 @@ namespace Yining
                 return Envelope * (new Vector2(-1.6f * emphasis, 0) + (Delivery switch
                 {
                     "still" => new Vector2(7.5f + 1.5f * settle, -1.5f),
-                    "clinging" => new Vector2(3 * settle, 10 - 3 * settle),
+                    "clinging" => new Vector2(3.5f * settle, 6 - 5 * settle),
                     "fond" => new Vector2(-1, -5),
                     "relieved" => new Vector2(3 * (1 - settle), 2),
                     "soft" => new Vector2(1.2f + 2 * settle, -1),
@@ -163,12 +164,12 @@ namespace Yining
                 return Delivery switch
                 {
                     "still" => 0,
-                    "clinging" => .79f - .51f * turn,
+                    "clinging" => .62f - .28f * turn,
                     "fond" => .62f - .3f * turn,
                     _ => .24f + .39f * turn
                 };
             if (key == ExpressionPreset.angry && Delivery == "still") return .21f;
-            if (key == ExpressionPreset.sad && Delivery == "clinging") return .4f * turn;
+            if (key == ExpressionPreset.sad && Delivery == "clinging") return .09f * turn;
             if (key == ExpressionPreset.relaxed && Delivery == "relieved") return .58f - .24f * turn;
             return 0;
         }
@@ -269,7 +270,7 @@ namespace Yining
             float strength = Envelope;
             float turn = Mathf.SmoothStep(0, 1, (Progress - .34f) / .19f);
             float hold = Delivery == "still" ? strength : Delivery == "clinging" ? strength * turn : 0;
-            SetEyeDetails(Delivery == "still" ? strength : 0);
+            SetEyeDetails(Delivery == "still" ? strength : 0, Delivery == "clinging" ? hold : 0);
             mixer = vrm.Runtime.Expression;
             elapsed += Time.deltaTime;
             float t = duration > 0 ? Mathf.SmoothStep(0, 1, elapsed / duration) : 1;
