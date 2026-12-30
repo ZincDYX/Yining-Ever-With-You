@@ -29,7 +29,10 @@ LAMP_REQUEST = re.compile(
     rf"(?:(?P<before>{LAMP_VERB})(?:一下)?{LAMP_NAME}|{LAMP_NAME}(?P<after>{LAMP_VERB}))"
     r"(?:一下)?(?:吧|喔|哦|好嗎|可以嗎|行嗎|嗎)?\??"
 )
-UNSAFE = re.compile(r"已經|已经|剛剛|我[們们]?(?:曾|上次|之前|以前|去過|記得|记得)|完成了|好了[喔哦！。]|主人|不准.*離開|不許.*朋友|身為.*AI|system prompt|[<>]|https?://")
+# A tense marker can refer to the player's current statement. Other callers
+# still reject it unless their own evidence review establishes the source.
+TIME_MARKER = re.compile(r"已經|已经|剛剛")
+UNSAFE = re.compile(r"我[們们]?(?:曾|上次|之前|以前|去過|記得|记得)|完成了|好了[喔哦！。]|主人|不准.*離開|不許.*朋友|身為.*AI|system prompt|[<>]|https?://")
 LINES = {
     "state_boundary": "我真的有點生氣。我很在意我們說好的事，想聽你怎麼看。",
     "pause": "我需要安靜一下，等心情平復再聊好嗎？",
@@ -194,12 +197,14 @@ def grounded(req: TurnRequest, records: list[MemoryRecord], op: str, expression,
     return None
 
 
-def validate(req, proposal, records, *, generated=False):
+def validate(req, proposal, records, *, generated=False, review_tense=False):
     if not set(proposal.memory_refs) <= {m.id for m in records}:
         raise ValueError("unknown_memory")
     if len(proposal.actions) > ACTIONS.max_steps or any(not allowed(req, a) for a in proposal.actions):
         raise ValueError("unavailable_action")
+    check_time = not review_tense or bool(proposal.actions)
     if generated and (UNSAFE.search(proposal.speech_before) or
+                      (check_time and TIME_MARKER.search(proposal.speech_before)) or
                       len(proposal.speech_before) > 140 or
                       not re.search("[一-鿿]", proposal.speech_before)):
         raise ValueError("untrusted_speech")
