@@ -743,13 +743,16 @@ class Exchange:
                 await finish(repair.task)
 
     def shorter_line(self):
-        """A private alternative must stand on exactly the same sources.
+        """The model may nominate a complete opening, never insert new words.
 
         Local validation happens before spending the one remaining vote.
         Never shorten a scene, relax a citation or retry an identical line.
         """
         if (not self.continuous or not self.line or self.line.kind == "scene"
                 or not self.brief or len(self.brief) >= len(self.line.speech)
+                or not self.line.speech.startswith(self.brief)
+                or not self.brief.endswith(("。", "！", "？", "!", "?"))
+                or re.search(r"""[「」『』“”"《》]|(?<!\d)[:：]|[:：](?!\d)""", self.brief)
                 or semantic.norm(self.brief) == semantic.norm(self.line.speech)):
             return None
         alternative = self.line.model_copy(update={"speech": self.brief})

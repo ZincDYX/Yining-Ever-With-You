@@ -116,3 +116,23 @@ def test_missing_answer_needs_a_new_decision():
         assert trace["second_delivery"] == "rewrite"
         assert frames[-1]["speech_before"] == answer
         assert [v["speech"] for name, v in calls if name == "PresentReview"] == ["你真的想去嗎？好遠喔。", answer]
+
+
+@pytest.mark.parametrize("full,short", [
+    ("我還是想去。你一定也很期待吧。", "她回答：想去。"),
+    ("我還是想去。你一定也很期待吧。", "我不想去。"),
+    ("我不確定。下次我想去。", "下次我想去。"),
+    ("我想去的地方還遠著呢。", "我想去"),
+    ("我想去的地方還遠著呢。", "我想去。"),
+    ("你想過「你願意嗎？」這個問題嗎？", "你想過「你願意嗎？"),
+    ("回答：等一等。她有點猶豫。", "回答：等一等。"),
+])
+def test_shortcut_cannot_add_stage_directions_or_change_the_decision(full, short):
+    with app() as (client, model):
+        answer = "我想再等等。"
+        with performance(model, full, votes=["unsupported", "ok"], replacement=answer) as calls:
+            add_alternative(model, short)
+            trace, frames, _ = ask(client, model, "你想去嗎？")
+        assert trace["second_delivery"] == "rewrite"
+        assert [v["speech"] for name, v in calls if name == "PresentReview"] == [full, answer]
+        assert frames[-1]["speech_before"] == answer
