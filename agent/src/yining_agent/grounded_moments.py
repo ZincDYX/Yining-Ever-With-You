@@ -11,6 +11,13 @@ from .memory.subjects import possessive
 
 _SENTENCE = re.compile(r"[^。！？.!?\n]+[。！？.!?]?")
 _TRANSITION = re.compile(r"但是|而是|反而|随后|隨後|然后|然後|接着|接著|却|卻|但|就|便")
+# A negated relative clause can describe an object of an affirmative
+# predicate. Only offer the split for an explicit first-person construction
+# and a separate completed predicate. Never strip an initial denial.
+_MODIFIED_OBJECT = re.compile(
+    r"我(?:把|将|將|拿|用)[^没沒未不]*[没沒未不][^的了没沒未不]+的"
+    r"(?=[^你妳他她我没沒未不]{2,}了[^没沒未不]*$)"
+)
 
 
 def action_parts(unit: str) -> dict[str, str]:
@@ -22,6 +29,9 @@ def action_parts(unit: str) -> dict[str, str]:
     """
     if not re.search(r"[没沒未不]", unit):
         return {}
+    modifier = _MODIFIED_OBJECT.match(unit)
+    if modifier:
+        return dict(first=modifier.group(), second=unit[modifier.end():])
     parts = _TRANSITION.split(unit)
     if len(parts) != 2 or any(len(p.strip()) < 2 for p in parts):
         return {}

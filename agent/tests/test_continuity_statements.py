@@ -34,6 +34,80 @@ def snapshot(core, db, req):
     return book
 
 
+@pytest.mark.parametrize("text", [
+    "我室友要去試鏡，特別緊張。",
+    "假如我明天要上台，應該會很慌。",
+    "我不是說過我擔心複試嗎？",
+    "我怕明天失手。這句話是假的。",
+    "我說「我很期待演出」。",
+    "我有點擔心，" + "好" * 95,
+])
+def test_personal_context_must_be_a_single_direct_statement(text):
+    assert not grounded.personal_source(turn(text))
+
+
+@pytest.mark.parametrize("consent,confidence,expected", [
+    (True, .9, True), (False, .9, False), (True, .6, False),
+])
+def test_personal_context_never_grants_an_event_or_a_plan(tmp_path, consent, confidence, expected):
+    core = coordinator(tmp_path / "first-person.db", notes=consent)
+    req = turn("明天我要試鏡，有點緊張。")
+    req.input.source, req.input.confidence = "asr", confidence
+    with core.store.transaction() as db:
+        book = snapshot(core, db, req)
+        decision = grounded.settle(dict(facts=[], verified_personal=True), req, book, consent, {})
+        core.evidence(db, req, decision=decision)
+        assert decision.testimony_recorded is expected
+        assert not decision.event and not decision.mind and not decision.commitment
+        if expected:
+            stored, = core.store.list(db, req.profile_id)
+            assert stored.is_statement and stored.event_quote == req.input.text
+            assert core.store.delete(db, req.profile_id, stored.id)
+        assert not core.store.list(db, req.profile_id, history=True)
+
+
+@pytest.mark.parametrize("veto", [None, "firsthand", "specific_occasion", "personal_stakes", "safe_standalone",
+                                  "timeout", "invalid"])
+def test_personal_account_needs_independent_support(tmp_path, monkeypatch, veto):
+    from test_continuity_runtime import performance
+    from test_episodes import app, ask, command
+
+    monkeypatch.setenv("YINING_STREAM_REVIEWS", "0")
+    path = tmp_path / "personal.sqlite"
+    words = "周末我要跟裁判一起下場，超期待的。"
+    with app(path) as (client, model):
+        with performance(model, "那我想看。"):
+            base = model._complete
+
+            async def complete(job):
+                schema = job["response_format"]["json_schema"]
+                if schema["name"] == "Observations":
+                    assert "personal" in schema["schema"]["properties"]
+                    return json.dumps(dict(affect=None, personal=True))
+                if schema["name"] == "PersonalEvidence":
+                    assert json.loads(job["messages"][-1]["content"]) == {"player": words}
+                    if veto == "timeout":
+                        raise asyncio.TimeoutError
+                    if veto == "invalid":
+                        return '{"firsthand":true}'
+                    return json.dumps({k: k != veto for k in grounded_records.PersonalEvidence.model_fields})
+                return await base(job)
+
+            model._complete = complete
+            trace, _, _ = ask(client, model, words, receipt=True)
+        assert not trace["error"] and trace["personal_verified"] is (veto is None)
+        assert trace["input_receipt"].get("testimony_recorded", False) is (veto is None)
+        command(client, 1, "end")
+    with app(path, day=2) as (client, model):
+        with performance(model, "嗯？") as calls:
+            ask(client, model, "早。", day=2)
+        evidence = dict(calls)["ContinuousTurn"]["memory"]
+        if veto is None:
+            assert evidence["e0"]["event"] == "statement" and evidence["e0"]["玩家原話"] == words
+        else:
+            assert not evidence
+
+
 @pytest.mark.parametrize("words,event,target", [
     ("我對隔壁樂團的主唱有點心動。", "attraction", "主唱"),
     ("我对我们今后要住在哪儿还很犹豫。", "uncertainty", ""),
@@ -263,6 +337,14 @@ def test_testimony_only_does_not_replay_and_can_be_deleted(tmp_path, consent, co
     ("我没和你商量就改了收件时间。", "second", True),
     ("我沒問你便替你答應了。", "second", True),
     ("我寄出了申请但没留下副本。", "first", True),
+    ("我把你沒整理好的行李寄走了。", "second", True),
+    ("我用你不公开的资料报了名。", "second", True),
+    ("我用你不公开的邮箱注册了账号。", "second", False),  # Existing sensitive-input veto.
+    ("我拿没过期的凭证换了现金。", "neither", False),
+    ("我把你没整理好的行李寄走了。", "first", False),
+    ("我没把你没整理好的行李寄走。", None, False),
+    ("我把你没整理好的行李放着没动。", None, False),
+    ("我把你沒整理好的行李寄走了。這是假的。", "second", False),
     ("我今天没替她做这件事。", None, False),
     ("我没有帮你交申请。", None, False),
     ("我没问过你就没提交申请。", "second", False),

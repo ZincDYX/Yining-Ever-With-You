@@ -198,6 +198,21 @@ def _self_report(text, quote, target):
             and _speaker(folded(semantic.norm(candidates[0])), target))
 
 
+def personal_source(req):
+    """One intact first-person statement, never an extracted or generated summary."""
+    player = req.input
+    text = player.text
+    if (player.source not in ("text", "asr") or not safe_text(text)
+            or player.confidence is not None and player.confidence < .7
+            or len(text) > 96 or list(statements(text).values()) != [text]
+            or not _quotation(text, text) or not _asserted_quote(text, text)
+            or _withdrawn(text, text, "")):
+        return False
+    units = [folded(semantic.norm(v)) for v in source_units(text).values()]
+    return bool(units and _speaker(units[0])
+                and not any(re.match(r"(?:但|而|后来|然后)?[你妳他她]", unit) for unit in units[1:]))
+
+
 def _personal_admission(text, quote):
     """A shared agreement does not by itself name the person who acted."""
     if quote not in statements(text).values() or not _asserted_quote(text, quote):

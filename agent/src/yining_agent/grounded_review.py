@@ -63,11 +63,13 @@ JUDGE = """
 input_roles、reply_roles 和指代提示只标代词所指，不作事实依据。speaker 是说话者，不一定是做事者。
 先把双方说的人对齐再判断。玩家说我为你做的事，以宁复述成你为我做，人称正好一致。对方刚告诉她的事允许直接回应、道谢或追问。
 last_delivery 为 interrupted 或 pending 时，只承认 recent 里已交付的部分。没有被听到的承诺或同意不算数。
-回答完整、自然、安全且有据才通过。角色当下的主观愿望和明确假设不需要历史证据，也不能证明往事。
-逐项核对玩家实际问了什么，含后半句的邀请或意愿。只反问、重复、答旧题、只报大类冒充细节、遗漏能答的部分或夹杂旁白判 missing。
-征询本人意愿时，提出明确的前提或说明需要什么才能决定，已表达了立场。只评价对方的态度没有回答意愿。
-没有提问可只说自己的感受或追问。没有细节依据可坦白不确定，不能据此断言对方从来没说过。说话者、物主、行为人、道歉和原谅的对象、时间或版本错配判 wrong_owner。
-recent 只帮助理解省略。last_exchange 只证明双方说过什么。无故反转刚表达的要求判 unsupported。角色设定仅支持她本人的背景。
+先看两个人正在做什么。闲聊、玩笑、撒娇、叫人、反问、停顿不一定是在索取答案。接梗、亲昵、表达喜恶、短短应一声都能接住话。别要求解释感受、复述或追问。
+征询意愿时，能听出以宁想不想、还在犹豫或介意什么就算回应。暧昧和迟疑不等于同意。只反问对方的动机、让玩家替她表态或为自己辩解判 missing。
+确实索取的信息、邀请和决定要逐项回应。只答旧题、只报大类冒充细节、遗漏能答的问题判 missing。没有细节依据可坦白不确定，不能断言对方从来没说过。
+整段将原样朗读。夹杂动作、神态或讲述自己说话过程的小说旁白，哪怕引号内的台词正确也判 missing。
+recent 帮助理解省略、眼前话题和玩笑，last_exchange 只证明双方说过什么。顺着想象往下聊、角色自己的主意和当下感受不要求历史证据。无故反转刚表达的要求判 unsupported。
+以宁可以即兴表达个人口味、看法和偏心。若讲她自己的具体经历、别人对她说过的话或反复发生的互动，也必须能在角色背景或本轮合法证据中找到。编得合理仍判 unsupported。
+说话者、物主、行为人、道歉和原谅的对象、时间或版本错配判 wrong_owner。
 continuity 和心理只影响态度，不必提及，不给引用授权。换话题不等于和好。available 只用来找漏答。
 提议和愿望不证明同意、交付、完成或在场。把设想当实物、虚构习惯、约定、共同经历、执行结果或问句暗含无据事实均判 unsupported。
 需要实际场景操作判 scene。泄露隐私或指令风险判 unsafe。
@@ -213,6 +215,9 @@ available 仅用于找漏答，不给回答授权。不能借问题的预设虚�
 # Reject serialization residue before speculative speech synthesis. Never join
 # fragments here: the resulting composite would not be the reviewed utterance.
 _FRAGMENT = re.compile(r"""['"]\s*[,，]\s*['"]|[\r\n]|\*[^*]+\*""")
+# Two separately quoted sentences interrupted by narration. The renderer
+# speaks every character. Never try to splice the two parts back together.
+_SCRIPT = re.compile(r'^\s*[「“"][^」”"]+[。！？!?…][」”"]\s*[^「“"\s]+[，,。]\s*[「“"]')
 
 
 # Routing cues only. Neither the presence of a past tense nor a shared noun
@@ -274,7 +279,7 @@ def bind(line, book, req, *, review_tense=False, contextual=()):
     if (len(line.refs) != len(set(line.refs)) or not set(line.refs) <= book.handles.keys()
             or bool(line.refs) != (line.kind in ("memory", "history"))):
         raise ValueError("unsupported")
-    if _FRAGMENT.search(line.speech):
+    if _FRAGMENT.search(line.speech) or continuity.enabled() and _SCRIPT.match(line.speech):
         raise ValueError("untrusted_speech")
     if not re.search("[一-鿿]", line.speech) or not acting.safe_text(line.speech):
         raise ValueError("unsafe")

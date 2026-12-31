@@ -44,15 +44,91 @@ def test_vote_preserves_distinct_authority_and_vetoes():
             schema.model_validate(vote)
 
 
-def test_retry_retains_sources_and_removes_delivery_examples():
+def test_retry_retains_spoken_style_and_sources_without_stage_directions():
     actor = dict(player="還會想一起去嗎？", memory={"e1": {"event": "statement"}},
-                 portrayal={"avoid_phrasing": ["舊台詞"]}, character=dict(life={}, voice={}, delivery={}),
+                 portrayal={"avoid_phrasing": ["舊台詞"]}, character=dict(life={}, voice="私下愛捉弄人", delivery="轉頭"),
                  continuity={"stance": {}}, history_index={"last_turn": {"handles": ["e1"]}})
     retry = grounded.delivery_retry(actor, "wrong_owner")
     assert retry["memory"] == actor["memory"] and retry["history_index"] == actor["history_index"]
-    assert retry["continuity"] == actor["continuity"] and retry["character"] == {"life": {}}
+    assert retry["continuity"] == actor["continuity"] and retry["character"] == {"life": {}, "voice": "私下愛捉弄人"}
     assert "portrayal" not in retry and "delivery" in actor["character"]
     assert list(retry)[-1] == "player" and retry["issue"] == "wrong_owner"
+
+
+def test_rhythm_only_looks_at_uninterrupted_adjacent_exchanges():
+    a = dict(player="出門散步了", yining="出門散步喔？")
+    b = dict(player="路過甜品店", yining="甜品店？")
+    assert len(continuity.conversation_rhythm([a, b])) == 2
+    assert not continuity.conversation_rhythm([a])
+    for gap in (dict(a, cut=True), dict(b, pending=True), dict(a, player=""), dict(b, yining="")):
+        assert not continuity.conversation_rhythm([a, gap, b])
+    assert not continuity.conversation_rhythm([a, b, dict(b, yining="我餓了。")])
+
+
+def test_only_unspoken_authorised_fields_guide_a_local_repair():
+    actor = dict(player="想知道", character={"voice": "玩笑"}, memory={
+        "e1": dict(attribute="專長", value="木工"),
+        "e2": dict(attribute="專長", value="剪紙"),
+        "e3": dict(attribute="興趣", value="桌遊"),
+        "e4": dict(attribute="經歷", value="渡江", experience=True)})
+    line = SimpleNamespace(speech="剪纸和手藝。", refs=["e1", "e2", "e4", "e5"])
+    retry = grounded.delivery_retry(actor, "missing", local_draft=line)
+    assert retry["cited_words"] == {"e1": "木工"}
+    assert line.speech not in str(retry) and "cited_words" not in actor
+    assert "cited_words" not in grounded.delivery_retry(actor, "missing")
+    assert "cited_words" not in grounded.delivery_retry(actor, "wrong_owner", local_draft=line)
+
+
+def test_rhythm_does_not_reach_the_judge_or_create_evidence():
+    with app() as (client, model):
+        for question, reply in [("我想去釣魚", "你想去釣魚？"), ("也想去划船", "也想去划船？")]:
+            with performance(model, reply):
+                assert not ask(client, model, question, receipt=True)[0]["error"]
+        with performance(model, "那我選後面那個。") as calls:
+            assert not ask(client, model, "你呢？")[0]["error"]
+        payloads = dict(calls)
+        speaker = payloads["ContinuousTurn"]
+        assert list(speaker)[-2:] == ["recent", "player"]
+        assert len(speaker["rhythm"]) == 2
+        assert all("rhythm" not in v for name, v in calls if name != "ContinuousTurn")
+        assert not payloads["PresentReview"]["evidence"]
+        assert "voice" not in payloads["PresentReview"]["character"]
+
+
+def test_private_aim_cannot_reach_review_playback_or_a_future_exchange():
+    with app() as (client, model):
+        preview = client.app.state.core.preview = Preview()
+        with performance(model, "這次換我。") as calls:
+            trace, frames, _ = ask(client, model, "輪到誰？", receipt=True)
+        assert not trace["error"] and frames[-1]["speech_before"] == "這次換我。"
+        with performance(model, "嗯。") as later:
+            ask(client, model, "好。")
+        # The fixture always supplies this direction before speech on the wire.
+        for output in (trace, frames, calls, later, preview.commits):
+            assert "逗他一下" not in str(output)
+
+
+@pytest.mark.parametrize("script", [
+    "「怎麼了？」她低下頭，「不想去嗎？」",
+    "“好呀！”我轉身。“出發吧。”",
+])
+def test_spliced_narration_never_enters_synthesis_or_history(script):
+    with app() as (client, model):
+        preview = client.app.state.core.preview = Preview()
+        with performance(model, script, replacement="走吧。") as calls:
+            trace, frames, _ = ask(client, model, "要出發嗎？", receipt=True)
+        assert trace["draft_rejection_stage"] == "local"
+        assert trace["speech_issue"] == "untrusted_speech"
+        assert frames[-1]["speech_before"] == "走吧。"
+        assert script not in str(calls) and script not in str(preview.commits)
+
+
+def test_short_quotes_inside_speech_are_still_spoken():
+    with app() as (client, model):
+        line = "你說的「還好」到底是多好？"
+        with performance(model, line):
+            trace, frames, _ = ask(client, model, "還好。")
+        assert not trace["error"] and frames[-1]["speech_before"] == line
 
 
 @pytest.mark.parametrize("transport", ["stream", "failure", "buffered"])
