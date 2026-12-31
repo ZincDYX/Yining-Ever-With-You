@@ -5,6 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
+from test_api import feedback
 from test_episodes import app, ask
 from test_live import body
 from yining_agent import grounded_review, scene_delivery as scene
@@ -65,7 +66,8 @@ def test_a_preference_needs_a_matching_live_record_and_spoken_value():
     assert scene.resolve(req, view, order, reply) is None
 
 
-def test_verified_action_uses_parallel_readers_and_unmodified_actor_speech(monkeypatch):
+@pytest.mark.parametrize("status", ["succeeded", "failed"])
+def test_verified_action_uses_parallel_readers_and_unmodified_actor_speech(monkeypatch, status):
     monkeypatch.setenv("YINING_AGENT_RUNTIME", "continuity")
     monkeypatch.setenv("YINING_STREAM_REVIEWS", "0")
     req, _, order, reply = example()
@@ -91,11 +93,30 @@ def test_verified_action_uses_parallel_readers_and_unmodified_actor_speech(monke
     monkeypatch.setattr(scene, "request", respond)
     with app() as (client, model):
         model.live_format = "json_schema"
-        trace, frames, _ = ask(client, model, req.input.text)
+        trace, frames, body_sent = ask(client, model, req.input.text)
+        plan = frames[-1]
+        assert not plan["speech_before"]
+        result = feedback(plan, status=status)
+        result.update(profile_id=body_sent["profile_id"], session_id=body_sent["session_id"])
+        response = client.post("/v1/actions/results", json=result).json()
+        assert response["status"] == status
+        assert (response["speech_after"] == reply.speech) == (status == "succeeded")
+        assert client.post("/v1/actions/results", json=result).json() == response
     assert not trace["error"] and trace["action_path"] == "direct"
-    assert frames[-1]["speech_before"] == reply.speech
     assert [s["target_id"] for s in frames[-1]["actions"]] == ["tea_black"]
     assert len(calls) == 3
+
+
+def test_success_line_is_bound_to_actual_state_and_current_turn():
+    event = NS(action="toggle", target_id="lamp_01", active=True)
+    trace = dict(action_path="direct", receipt_only=True, action_authorized=True,
+                 action_reply=dict(text="這樣看得清楚一點嗎？", target="lamp_01", verb="toggle", active=True))
+    assert scene.result_line(trace, event) == trace["action_reply"]["text"]
+    assert not scene.result_line(dict(trace, error="expired_evidence"), event)
+    assert not scene.result_line(dict(trace, action_path="full"), event)
+    assert not scene.result_line({}, event)
+    event.active = False
+    assert not scene.result_line(trace, event)
 
 
 @pytest.mark.parametrize("verdict", ["empty", "premature", "unsupported", "mismatch", "mixed"])

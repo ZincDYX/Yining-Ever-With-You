@@ -347,6 +347,10 @@ class Coordinator:
                         "inspect": f"以寧和玩家一起看過{name}。",
                         "look_at": f"以寧看向了{name}，玩家在場。",
                     }[action.type]
+                if (not late and action.type != "inspect" and not plan.speech_before
+                        and len(plan.actions) == 1 and t["trace"]):
+                    from .scene_delivery import result_line
+                    speech = result_line(json.loads(t["trace"]), event) or speech
                 if self.mode != "NoMemory":
                     if (t["date_number"] and action.type == "inspect" and action.target_id in DATES.objects
                             and not late and "player" in event.participants):
