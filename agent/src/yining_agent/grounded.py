@@ -859,6 +859,17 @@ class Exchange:
     async def run(self, confirmed):
         trace, model, book = self.trace, self.core.provider, self.book
         trace.update(review_path="continuity" if self.continuous else "grounded", phase="understand")
+        # A reply can answer the question while overlooking a simultaneous
+        # request to act. Check before any speech, observations or preview.
+        if self.continuous and not self.retry and grounded_review.scene_candidate(self.actor):
+            try:
+                route = await asyncio.wait_for(
+                    grounded_review.confirm_scene(model.reviewer or model, self.actor, trace), timeout=3.)
+            except (ValueError, OSError, asyncio.TimeoutError, httpx.HTTPError):
+                trace["scene_probe_failed"] = True
+            else:
+                if route == "scene":
+                    return None
         consent = model.notes and self.core.mode == "FullSystem"
         # A single local inference worker would queue both background readers
         # ahead of the vote that gates playback. Reserve it until the vote ends.
