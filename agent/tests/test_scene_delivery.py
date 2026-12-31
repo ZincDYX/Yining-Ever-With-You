@@ -17,51 +17,50 @@ def example():
     req = TurnRequest.model_validate(data)
     view = dict(player=req.input.text, pointing=None, preferences={},
                 objects={o.id: dict(name=o.name, active=o.active, actions=o.actions) for o in req.world.objects})
-    target = dict(operation="point_at", target="tea_black", ref="")
+    target = dict(choice="point_at")
     order = scene.Order(**target, quote=req.input.text, immediate=True, sole_request=True)
     reply = scene.Reply(**target, speech="紅茶呀，你想喝一口嗎？", face="happy", tone="fond")
     return req, view, order, reply
 
 
 @pytest.mark.parametrize("change", [
-    {"target": "water"}, {"quote": "指一下紅茶"}, {"immediate": False},
-    {"sole_request": False}, {"operation": "inspect"}, {"ref": "e9"},
+    {"choice": "other"}, {"quote": "指一下紅茶"}, {"immediate": False},
+    {"sole_request": False}, {"choice": "inspect"}, {"choice": "preference_1"},
 ])
 def test_independent_reader_must_match_entire_request(change):
     req, view, order, reply = example()
-    assert scene.resolve(req, view, order, reply).target_id == "tea_black"
+    assert scene.resolve(req, view, order, reply)[0].target_id == "tea_black"
     assert scene.resolve(req, view, order.model_copy(update=change), reply) is None
 
 
 @pytest.mark.parametrize("conflict", ["hidden", "permission", "target", "ambiguous", "inactive"])
 def test_both_models_agreeing_cannot_override_the_world(conflict):
     req, view, order, reply = example()
-    obj = next(o for o in req.world.objects if o.id == order.target)
+    obj = next(o for o in req.world.objects if o.id == "tea_black")
     if conflict == "hidden":
         obj.visible = False
     elif conflict == "permission":
         req.world.capabilities.remove("point_at")
     elif conflict == "target":
-        order.target = reply.target = "water"
+        req.input.text = order.quote = "指給我看吧。"
     elif conflict == "ambiguous":
         req.input.text = order.quote = "紅茶跟烏龍茶都指給我。"
     else:
         req.input.text = order.quote = "關掉檯燈。"
-        order.operation = reply.operation = "power_off"
-        order.target = reply.target = "lamp_01"
+        order.choice = reply.choice = "power_off"
     assert scene.resolve(req, view, order, reply) is None
 
 
 def test_a_preference_needs_a_matching_live_record_and_spoken_value():
     req, view, order, reply = example()
-    order.operation = reply.operation = "preference"
-    order.ref = reply.ref = "e1"
+    order.choice = reply.choice = "preference_0"
     req.input.text = order.quote = "請指給我看我最常喝的飲料。"
     assert scene.resolve(req, view, order, reply) is None
     view["preferences"]["e1"] = dict(target="water", name="水")
     assert scene.resolve(req, view, order, reply) is None
     view["preferences"]["e1"] = dict(target="tea_black", name="紅茶")
-    assert scene.resolve(req, view, order, reply)
+    intent, ref = scene.resolve(req, view, order, reply)
+    assert ref == "e1" and intent.target_id == "tea_black"
     reply.speech = "你喜歡的是烏龍茶。"
     assert scene.resolve(req, view, order, reply) is None
 
@@ -95,7 +94,7 @@ def test_verified_action_uses_parallel_readers_and_unmodified_actor_speech(monke
         trace, frames, _ = ask(client, model, req.input.text)
     assert not trace["error"] and trace["action_path"] == "direct"
     assert frames[-1]["speech_before"] == reply.speech
-    assert [s["target_id"] for s in frames[-1]["actions"]] == [order.target]
+    assert [s["target_id"] for s in frames[-1]["actions"]] == ["tea_black"]
     assert len(calls) == 3
 
 
