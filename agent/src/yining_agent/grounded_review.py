@@ -34,15 +34,19 @@ SCENE = """
 _GESTURE = re.compile(r"指(?:一?下|一?指|着|向|给|出|示)|给我指|指哪|指那|指这")
 _INTERACT = re.compile(r"看|瞧|瞅|翻|查看|检查|介绍|打开|开|关|切换|点亮|熄灭|选|挑|指")
 _DEICTIC = re.compile(r"[这那哪](?:一?[个件样本杯盏边里]|儿)|它|眼前|手里|面前")
+# A request addressed to the character may use an unfamiliar verb. Require a
+# concrete prop or a live pointer before paying for the independent reading.
+_REQUEST = re.compile(r"(?:^|[，,。！？!?])\s*(?:请|麻烦|劳驾|拜托|帮我|能否|能不能|你(?:先|能不能|可不可以|帮|把|将))")
 
 
 def scene_candidate(actor):
     text = folded(actor["player"])
     if _GESTURE.search(text):
         return True
-    if not _INTERACT.search(text):
+    verb = _INTERACT.search(text)
+    if not verb and not _REQUEST.search(text):
         return False
-    if actor.get("pointing") or _DEICTIC.search(text):
+    if actor.get("pointing") or (verb and _DEICTIC.search(text)):
         return True
     for key, name in (actor.get("objects") or {}).items():
         aliases = CATALOG[key].aliases if key in CATALOG else ()

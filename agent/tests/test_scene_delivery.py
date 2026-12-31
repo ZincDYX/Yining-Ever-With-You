@@ -12,6 +12,19 @@ from yining_agent import grounded_review, scene_delivery as scene
 from yining_agent.contracts import TurnRequest
 
 
+@pytest.mark.parametrize("words,expected", [
+    ("請朝窗台那盆薄荷點點頭。", True),
+    ("你把臉側向那盞壁燈吧。", True),
+    ("幫我挪一下薄荷。", True),
+    ("那盆薄荷是奶奶送我的。", False),
+    ("請你猜猜我剛剛遇到了誰。", False),
+    ("你先聽聽這個故事。", False),
+])
+def test_request_form_only_nominates_real_scene_references(words, expected):
+    actor = dict(player=words, objects={"pot": "薄荷", "sconce": "壁燈"})
+    assert grounded_review.scene_candidate(actor) is expected
+
+
 def example():
     data = body()
     data["input"]["text"] = "可以指一下紅茶嗎？"
