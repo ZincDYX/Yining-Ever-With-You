@@ -112,6 +112,15 @@ async def read_input(model, packet, trace, review):
     system = episodes.OBSERVE
     if isinstance(review, JointStream):
         system = (oral.SYSTEM if review.opening else episodes.JOINT) + reactions.instruction()
+    if trace.get("scene_requested"):
+        # The handoff is a planning hint only. Both independent audits still
+        # have to read the original input, and can veto the proposed action.
+        system += """
+本輪可能有當場操作，請逐句核對 player。邀請一起查看、翻閱、觀察具體物件，應提出
+action=inspect 並從 objects 選取明確的 target，不能只答應或把操作寫成日後計畫。
+按玩家偏好當場展示實物時用 recommend、recall=true，target 留空，引用有效的偏好。
+直接點名指示物品、轉頭或開關設備則依現有動作表。無明確請求、回顧、拒絕或撤回都填 none。
+"""
     try:
         for attempt in range(2):
             field = "structure"
@@ -558,14 +567,36 @@ async def authorize_named_inspection(judge, req, read, decision, source, trace, 
     return True
 
 
-async def gesture_intent(judge, text, trace):
+async def gesture_intent(judge, text, trace, *, display_only=False):
     """Confirm the whole utterance without showing a proposed prop or action."""
+    prompt = adjudication.DISPLAY if display_only else adjudication.GESTURE
     try:
         return await asyncio.wait_for(audit(
-            judge, adjudication.GESTURE, dict(player=text), adjudication.GestureRequest,
-            trace, "intent_review_ms"), timeout=3.)
+            judge, prompt, dict(player=text), adjudication.GestureRequest,
+            trace, "display_review_ms" if display_only else "intent_review_ms"), timeout=3.)
     except RECOVERY_ERRORS:
         return None
+
+
+async def display_permitted(judge, req, read, source, action, trace):
+    """One independent check for an omitted display label, never a veto override."""
+    if not source or source.presentation == "voice":
+        return False
+    if source.presentation == "show":
+        return True
+    text = req.input.text
+    if (source.presentation != "unspecified" or source.owner != "player" or source.disclosures
+            or not trace.get("scene_requested") or trace.get("action_check") != "cited"
+            or not trace.get("action_authorized") or trace.get("preference_request") != "choose"
+            or trace.get("gesture_confirmed") is False or trace.get("source_unavailable")
+            or action.type != "point_at" or read.action not in ("recommend", "point_at")
+            or read.period not in ("current", "usual") or read.facts or read.event != "none"
+            or not semantic.direct_request(text)):
+        return False
+    if "display_confirmed" not in trace:
+        vote = await gesture_intent(judge, text, trace, display_only=True)
+        trace["display_confirmed"] = bool(vote and vote.owner == "player" and vote.confirms(text))
+    return trace["display_confirmed"]
 
 
 async def reconcile_gesture(judge, req, read, review, decision, chosen, trace):
@@ -952,7 +983,14 @@ async def read_source(judge, text, trace, recent=()):
     budget = min(9., getattr(judge, "budget", 9.))
     deadline = perf_counter() + budget
     try:
-        answer = await observe(source_scope.PROMPT, source_scope.SourceScope, budget)
+        prompt = source_scope.PROMPT
+        if trace.get("scene_requested"):
+            prompt += """
+請逐句獨立判斷 presentation。優先核對有無明示禁止或撤回（explicit_veto）。
+否則，要求實際指示、一起查看或操作實物時填 request_display，即使以禮貌問句提出，
+或同時要求依記憶選擇。只有口頭詢問、回憶、計畫或沒有明確展示要求時填 unspecified。
+"""
+        answer = await observe(prompt, source_scope.SourceScope, budget)
     except RECOVERY_ERRORS as exc:
         if model_request.is_overloaded(exc) or _client_error(exc):
             raise
@@ -1529,7 +1567,7 @@ async def deliver(core, judge, req, packet, base, book, read, decision, line, ve
             if decision.action and (source and source.presentation == "voice"
                                     or (read.recall or read.action == "recommend")
                                     and req.input.source in ("text", "asr")
-                                    and (not source or source.presentation != "show")):
+                                    and not await display_permitted(judge, req, read, source, decision.action, trace)):
                 decision.action = None
                 trace["action_check"] = "no_independent_permission"
             action = decision.action

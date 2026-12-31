@@ -7,7 +7,7 @@ import pytest
 
 from test_continuity_runtime import performance
 from test_episodes import app, ask
-from yining_agent import grounded, grounded_review
+from yining_agent import adjudication, episode_flow, grounded, grounded_review
 
 
 @pytest.fixture(autouse=True)
@@ -74,3 +74,39 @@ def test_normal_chat_does_not_wait_for_a_routing_vote(monkeypatch):
     with app() as (client, model), performance(model, "那你先坐會兒。"):
         trace, frames, _ = ask(client, model, "剛下班，累壞了。")
         assert not trace["error"] and not frames[-1]["actions"]
+
+
+@pytest.mark.parametrize("change,verified,calls", [
+    ({}, True, 1), ({"presentation": "voice"}, False, 0), ({"source": None}, False, 0),
+    ({"owner": "character"}, False, 0), ({"action_authorized": False}, False, 0),
+    ({"action_check": "conflicting_reference"}, False, 0), ({"gesture_confirmed": False}, False, 0),
+    ({"preference_request": "decline"}, False, 0), ({"period": "former"}, False, 0),
+    ({"scene_requested": False}, False, 0), ({"quote": "指一指"}, False, 1),
+    ({"voter_owner": "other"}, False, 1), ({"immediate": False}, False, 1),
+    ({"intent": "recall"}, False, 1), ({"timeout": True}, False, 1),
+])
+def test_only_an_independent_full_display_request_can_fill_an_omission(monkeypatch, change, verified, calls):
+    change = change.copy()
+    text = "按我平常的口味，能指一指適合我的嗎？"
+    source = SimpleNamespace(owner=change.pop("owner", "player"), disclosures=[],
+                             presentation=change.pop("presentation", "unspecified"))
+    req = SimpleNamespace(input=SimpleNamespace(text=text, source="text"))
+    read = SimpleNamespace(action="recommend", period=change.pop("period", "current"), facts=[], event="none")
+    action = SimpleNamespace(type="point_at")
+    observed = []
+
+    async def inspect(judge, message, view, schema, trace, timer):
+        observed.append(view)
+        assert message == adjudication.DISPLAY
+        if change.get("timeout"):
+            raise asyncio.TimeoutError
+        return schema(owner=change.get("voter_owner", "player"), intent=change.get("intent", "choose"),
+                      immediate=change.get("immediate", True), quote=change.get("quote", text))
+
+    monkeypatch.setattr(episode_flow, "audit", inspect)
+    trace = dict(scene_requested=True, action_check="cited", preference_request="choose", action_authorized=True)
+    trace.update({k: v for k, v in change.items() if k in trace or k == "gesture_confirmed"})
+    for _ in range(2):
+        assert asyncio.run(episode_flow.display_permitted(
+            None, req, read, change.get("source", source), action, trace)) is verified
+    assert observed == [{"player": text}] * calls

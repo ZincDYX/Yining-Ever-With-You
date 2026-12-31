@@ -690,6 +690,16 @@ quote 逐字複製完整 player（含全部標點、前後句及限定條件，�
 """
 
 
+DISPLAY = """
+只讀 player 本輪完整原話。獨立核對是否明確要求以寧現在用手指出按本人偏好選出的實物。
+只有上述明確的實際指示才填 intent=choose、immediate=true。口頭推薦、詢問名稱、
+純粹挑選、回憶、假設、引用、否定、撤回、條件或未來情況都填 intent=other、immediate=false。
+owner 為偏好的所有人，玩家本人填 player，以寧填 yining，別人填 other，不明填 unclear。
+quote 必須逐字複製全部 player，含所有標點與限制，不能只摘動作分句。只輸出 JSON，
+欄位為 owner、intent、quote、immediate。
+"""
+
+
 class FeelingDraft(Data):
     event_ref: str = Field(max_length=16)
     speech: str = Field(max_length=80)
