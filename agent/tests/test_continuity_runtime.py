@@ -65,12 +65,11 @@ def performance(model, speech, *, facts=(), affect=None, refs=(), interest="none
         if name == "RevisionCheck":
             return dict(supported=[True])
         if name in ("ContinuousTurn", "ContinuousLine", "Turn"):
-            line = dict(face="relaxed", aim="逗他一下", kind="memory" if refs else "now", refs=list(refs),
+            line = dict(face="relaxed", kind="memory" if refs else "now", refs=list(refs),
                         speech=speech, tone="gentle", strength=.55, gaze="player", gesture="nod",
                         speaking_face="happy", interest=interest)
             if name == "Turn":
                 line.pop("interest")
-                line.pop("aim")
             elif name == "ContinuousLine":
                 return dict(line, speech=replacement)
             else:

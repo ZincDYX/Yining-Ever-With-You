@@ -95,19 +95,6 @@ def test_rhythm_does_not_reach_the_judge_or_create_evidence():
         assert "voice" not in payloads["PresentReview"]["character"]
 
 
-def test_private_aim_cannot_reach_review_playback_or_a_future_exchange():
-    with app() as (client, model):
-        preview = client.app.state.core.preview = Preview()
-        with performance(model, "這次換我。") as calls:
-            trace, frames, _ = ask(client, model, "輪到誰？", receipt=True)
-        assert not trace["error"] and frames[-1]["speech_before"] == "這次換我。"
-        with performance(model, "嗯。") as later:
-            ask(client, model, "好。")
-        # The fixture always supplies this direction before speech on the wire.
-        for output in (trace, frames, calls, later, preview.commits):
-            assert "逗他一下" not in str(output)
-
-
 @pytest.mark.parametrize("script", [
     "「怎麼了？」她低下頭，「不想去嗎？」",
     "“好呀！”我轉身。“出發吧。”",
@@ -129,6 +116,35 @@ def test_short_quotes_inside_speech_are_still_spoken():
         with performance(model, line):
             trace, frames, _ = ask(client, model, "還好。")
         assert not trace["error"] and frames[-1]["speech_before"] == line
+
+
+def test_only_the_first_spoken_take_gets_more_sampling_variation():
+    with app() as (client, model):
+        model.model = "deepseek-ai/DeepSeek-Flash"
+        model.effort = ""
+        seen = []
+        with performance(model, "你呢？", votes=("missing", "ok"), replacement="好啊。"):
+            original = model.events
+            complete = model._complete
+
+            def note(job):
+                seen.append((job["response_format"]["json_schema"]["name"], job["temperature"]))
+
+            async def stream(job):
+                note(job)
+                async for part in original(job):
+                    yield part
+
+            async def buffered(job):
+                note(job)
+                return await complete(job)
+
+            model.events, model._complete = stream, buffered
+            trace, _, _ = ask(client, model, "要去嗎？")
+        assert not trace["error"]
+        assert ("ContinuousTurn", .55) in seen and ("ContinuousLine", .4) in seen
+        assert ("PresentReview", 0) in seen
+        assert all(temp == 0 for schema, temp in seen if not schema.startswith("Continuous"))
 
 
 @pytest.mark.parametrize("transport", ["stream", "failure", "buffered"])

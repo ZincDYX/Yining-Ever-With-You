@@ -94,7 +94,8 @@ def test_either_reader_can_finish_its_proof_without_the_other(monkeypatch, slow)
                 await asyncio.wait_for(arrived.wait(), 1)
             return []
 
-        async def affect(*args):
+        async def affect(*args, personal=False):
+            assert not personal  # No continuity packet or excerpt consent in this fixture.
             if slow == "affect":
                 await asyncio.wait_for(arrived.wait(), 1)
             return None

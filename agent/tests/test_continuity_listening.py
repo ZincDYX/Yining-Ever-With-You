@@ -105,10 +105,12 @@ def test_the_actor_and_reviewer_see_the_same_receipt_without_the_unheard_suffix(
         for view in (packets["ContinuousTurn"], packets["PresentReview"]):
             assert view["last_delivery"] == dict(status=status, characters=len(confirmed))
             assert view["recent"] == [["玩家", question]] + ([["以寧", confirmed]] if confirmed else [])
-            if status == "delivered":
+            if status == "delivered" and view is packets["PresentReview"]:
                 assert view["last_exchange"] == dict(player=question, yining=full)
             else:
-                assert "last_exchange" not in view and suffix not in str(view)
+                assert "last_exchange" not in view
+                if status != "delivered":
+                    assert suffix not in str(view)
 
 
 @pytest.mark.parametrize("runtime,mode,notes", [
