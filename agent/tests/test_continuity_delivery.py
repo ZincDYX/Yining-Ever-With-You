@@ -110,6 +110,46 @@ def test_spliced_narration_never_enters_synthesis_or_history(script):
         assert script not in str(calls) and script not in str(preview.commits)
 
 
+@pytest.mark.parametrize("kind,refs,votes,issue", [
+    ("scene", [], ("ok",), None),
+    ("scene", [], ("unsupported", "ok"), "unsupported"),
+    ("scene", ["e5"], ("ok",), "unsupported"),
+    ("now", ["e5"], ("ok",), "unsupported"),
+    ("uncertain", ["e5"], ("ok",), "unsupported"),
+    ("memory", [], ("ok",), "unsupported"),
+    ("history", [], ("ok",), "unsupported"),
+])
+def test_tag_recovery_still_requires_valid_handles_and_oral_review(monkeypatch, kind, refs, votes, issue):
+    async def dialogue(judge, actor, trace):
+        trace["scene_requested"] = False
+        return "dialogue"
+
+    monkeypatch.setattr(grounded_review, "confirm_scene", dialogue)
+    with app() as (client, model):
+        first, second = "我想去。", "還在考慮啦。"
+        preview = client.app.state.core.preview = Preview()
+        with performance(model, first, votes=votes, replacement=second) as calls:
+            initial = model.events
+
+            async def mistag(job):
+                if job["response_format"]["json_schema"]["name"] == "ContinuousTurn":
+                    raw = json.loads("".join([x async for x in initial(job)]))
+                    raw["line"].update(kind=kind, refs=refs)
+                    yield json.dumps(raw, ensure_ascii=False)
+                else:
+                    async for x in initial(job):
+                        yield x
+
+            model.events = mistag
+            trace, frames, _ = ask(client, model, "要去嗎？", receipt=True)
+        assert not trace["error"] and trace.get("speech_issue") == issue
+        assert ("scene_requested" in trace) == (kind == "scene")
+        assert trace.get("draft_route") == ("memory" if refs else "now" if kind == "scene" else None)
+        assert sum(name == "PresentReview" for name, _ in calls) == len(votes)
+        assert frames[-1]["speech_before"] == (second if issue else first)
+        assert len(preview.commits) == 1 and (not issue or first not in str(preview.commits))
+
+
 def test_short_quotes_inside_speech_are_still_spoken():
     with app() as (client, model):
         line = "你說的「還好」到底是多好？"
