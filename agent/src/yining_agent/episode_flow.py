@@ -900,6 +900,14 @@ async def run(dialogue, req, trace, confirmed):
         # Spoken requests for a physical action still go through the scene
         # authority. Never reuse a draft or write from the routing pass.
         trace.update(phase="understand", review_path="scene", repairs=0)
+        if exchange.continuous and trace.get("scene_requested"):
+            from . import scene_delivery
+            result = await scene_delivery.deliver(core, req, packet["scene"], exchange.actor, book, now, trace)
+            if result is not None:
+                confirmed.retain(book, result[1])
+                trace["pipeline_ms"] = elapsed(started)
+                return result
+            trace["action_path"] = "full"
     # Only the proposal sees characterization. Independent evidence review
     # receives the bounded sensor, input and ledger projection below.
     recent = packet["recent"][-2:]
